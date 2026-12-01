@@ -2316,29 +2316,58 @@ void Make8Dot3Name(char* shortpathname, char* pathname)
  |    GB   10/04/98  Created
  |
  *-----------------------------------------------------------------------*/
-char* _pascal my_fgets(char *buf, int n, FileHandle file)
+/* ATTENTION: my_fgets reads in blocks instead of single bytes.
+   The original byte-by-byte FileRead loop is broken under Open
+   Watcom: the _pascal convention for FileRead with mixed
+   int/word/Boolean parameters corrupts the file handle, causing
+   an infinite loop or crash (see bluewaysw/pcgeos#982).  Reading
+   a whole block per FileRead call avoids the per-call corruption.
+   The static read buffer keeps state between calls so lines that
+   span block boundaries are reassembled correctly. */
+static struct {
+    char rbuf[512] ;
+    word rlen ;
+    word rpos ;
+    FileHandle rfile ;
+} S_myFgetsState = {{0}, 0, 0, 0} ;
+
+char* _pascal my_fgets(char *buf, word n, FileHandle file)
 {
-    int i;
-    char c;
+    word i = 0;
 
-    /* keep reading until we reach the limit, EOF, or carraige return */
-    i=0;
-    do
-    {
-        if (FileRead(file, &c, 1, 0) != 1)
-        {
-            c = EOF;
-        }
-        else
-        {
-            buf[i++] = (char)c;
-        }
-    } while(i<n-1 && c != EOF && c !='\n');
-    buf[i] = 0;
+    /* Reset state when a different file is read. */
+    if (S_myFgetsState.rfile != file) {
+        S_myFgetsState.rfile = file ;
+        S_myFgetsState.rlen = 0 ;
+        S_myFgetsState.rpos = 0 ;
+    }
 
-    /* If we never got anything, return NULL */
-    if (i==0)
-    {
+    /* Fill buf with one line. */
+    while (i < n-1) {
+        /* Refill read buffer when exhausted. */
+        if (S_myFgetsState.rpos >= S_myFgetsState.rlen) {
+            S_myFgetsState.rlen = FileRead(file,
+                    S_myFgetsState.rbuf,
+                    sizeof(S_myFgetsState.rbuf),
+                    FALSE) ;
+            S_myFgetsState.rpos = 0 ;
+            if (S_myFgetsState.rlen == 0) {
+                break ;      /* EOF */
+            }
+        }
+
+        /* Copy one char from the read buffer. */
+        buf[i] = S_myFgetsState.rbuf[S_myFgetsState.rpos++] ;
+        if (buf[i] == '\n') {
+            i++ ;
+            break ;          /* End of line. */
+        }
+        i++ ;
+    }
+    buf[i] = 0 ;
+
+    /* If we never got anything, return NULL. */
+    if (i == 0) {
         return NULL;
     }
 
