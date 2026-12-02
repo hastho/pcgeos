@@ -1,12 +1,17 @@
-rem Batch file to make .goc resource files with the segment2.exe
-rem file for installers.
-
-segment2 ftpc.geo A
-segment2 ftphelp.000 B
-segment2 ftplib.geo C
-segment2 flllib.geo D
-segment2 sitelist.geo E
-segment2 extui.geo F
-segment2 ansic.geo G
-segment2 borlandc.geo H
-segment2 parentc.geo I
+rem Batch file to make .goc resource files for the ftpc installer.
+rem
+rem On the modern Linux SDK, use the bin/segment2 tool instead of
+rem the historical segment2.exe.  Run from Appl/Installers/ftpinst
+rem with the NC geodes built in the Installed tree:
+rem
+rem   segment2 <Installed>/Appl/Breadbox/ftpc/ftpc.geo A
+rem   segment2 Release/FTPHELP.000 B
+rem   segment2 <Installed>/Library/Breadbox/ftplib/ftplib.geo C
+rem   segment2 <Installed>/Library/Breadbox/flllib/flllib.geo D
+rem   segment2 <Installed>/Library/Breadbox/sitelist/sitelist.geo E
+rem   segment2 <Installed>/Library/AnsiC/ansic.geo F
+rem   segment2 <Installed>/Library/Math/math.geo G
+rem   segment2 <Installed>/Library/Math/Compiler/WatcomC/watcomc.geo H
+rem
+rem The block size must stay in sync with BLOCK_SIZE in install.goc
+rem (default 4000 bytes).
