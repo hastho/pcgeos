@@ -27,8 +27,9 @@
 
 /**********
  *    Prototypes
- **********/
+  **********/
 word InstallFile(word fileNum) ;
+void InstallRegisterIniEntries(void) ;
 
 /**********
  *    Externals
@@ -87,8 +88,7 @@ extern optr arrayA[],   /*  <------  ADD OR DELETE AS NEEDED  */
     }
 
     /* Install box:                                                        */
-    @object GenInteractionClass InstallMessageBox = {
-         GI_comp = @LeftColumn, @RightColumn;
+    @object GenInteractionClass InstallMessageBox = {         GI_comp = @LeftColumn, @RightColumn;
          HINT_ORIENT_CHILDREN_HORIZONTALLY;
          HINT_EXPAND_WIDTH_TO_FIT_PARENT;
          HINT_DIVIDE_WIDTH_EQUALLY;
@@ -129,16 +129,22 @@ extern optr arrayA[],   /*  <------  ADD OR DELETE AS NEEDED  */
 		 GI_visMoniker = "Breadbox Computer Company LLC" ;
     }
 
-	 /* Status box:                    */
+    /* Status box:                    */
     @object GenInteractionClass InstallStatusBox = {
 	    GI_visMoniker = "Status" ;
-	    GI_comp = @InstallMessage ;
+	    GI_comp = @InstallMessage, @InstallErrorText ;
 	    HINT_DRAW_IN_BOX ;
 	    HINT_EXPAND_WIDTH_TO_FIT_PARENT ;
 	    HINT_CENTER_CHILDREN_HORIZONTALLY ;
     }
     @object GenGlyphClass InstallMessage = {
 	    GI_visMoniker = "Ready to install. Click on Install button to start." ;
+    }
+    /* Shows the failing file and its error code. */
+    @object GenTextClass InstallErrorText = {
+	    GI_attrs = @default | GA_READ_ONLY ;
+	    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT ;
+	    HINT_EXPAND_WIDTH_TO_FIT_PARENT ;
     }
 
     /* Triggers to start everything.                                        */
@@ -282,6 +288,20 @@ char g_fileNames[NUMBER_FILES][13] = {
 	 "ansic.geo",
 	 "math.geo",
 	 "watcomc.geo"
+} ;
+
+/* Spare names for files that are in use while being replaced.
+   A loaded library cannot be deleted, but it can be renamed;
+   the leftover is removed by a later install after reboot. */
+char g_oldFileNames[NUMBER_FILES][13] = {
+	 "ftpc.old",
+	 "ftphelp.old",
+	 "ftplib.old",
+	 "flllib.old",
+	 "sitelist.old",
+	 "ansic.old",
+	 "math.old",
+	 "watcomc.old"
 } ;
 
 @start Interface ;    /* <------  MESSAGES TO SHOW IN THE INSTALL WINDOW  */
@@ -541,6 +561,42 @@ void InstallRegisterIniEntries(void)
 }
 
 /* --------------------------------------------------- */
+/* Build "Error <n> installing <file>!" without using
+   the ANSI C library (the installer replaces ansic.geo,
+   so it must not depend on it). */
+void InstallBuildErrText(char *dest, word err, char *file)
+{
+    char digits[6] ;
+    word i ;
+    char *p ;
+
+    p = dest ;
+    *p++ = 'E' ; *p++ = 'r' ; *p++ = 'r' ; *p++ = 'o' ; *p++ = 'r' ;
+    *p++ = ' ' ;
+    i = 0 ;
+    if (err == 0) {
+        digits[i++] = '0' ;
+    } else {
+        while ((err > 0) && (i < 5)) {
+            digits[i++] = (char)('0' + (err % 10)) ;
+            err /= 10 ;
+        }
+    }
+    while (i > 0) {
+        *p++ = digits[--i] ;
+    }
+    *p++ = ' ' ;
+    *p++ = 'i' ; *p++ = 'n' ; *p++ = 's' ; *p++ = 't' ; *p++ = 'a' ;
+    *p++ = 'l' ; *p++ = 'l' ; *p++ = 'i' ; *p++ = 'n' ; *p++ = 'g' ;
+    *p++ = ' ' ;
+    while (*file) {
+        *p++ = *file++ ;
+    }
+    *p++ = '!' ;
+    *p = '\0' ;
+}
+
+/* --------------------------------------------------- */
 word InstallFile(word fileNum)
 {
     FileHandle fout ;     /* File to write out. */
@@ -582,8 +638,15 @@ word InstallFile(word fileNum)
 	 /* Move into the subdirectory. */
 	 FileSetCurrentPath(drive, subdir) ;
 
-	 /* If the file was there before, delete it.  This makes it start fresh. */
-	 FileDelete(file) ;
+	 /* If the file was there before, remove it.  A file that is
+	    in use (a loaded library, for example) cannot be deleted,
+	    but it can be renamed: set it aside under its spare name
+	    and create the new file fresh under the original name.
+	    Leftovers are removed by a later install, after reboot. */
+	 FileDelete(g_oldFileNames[fileNum]) ;
+	 if (FileDelete(file) != 0) {
+		FileRename(file, g_oldFileNames[fileNum]) ;
+	 }
 	 /* Open the file. */
     fout    = FileCreate(file,
 		    FILE_CREATE_TRUNCATE |
@@ -643,8 +706,12 @@ word InstallFile(word fileNum)
            been completed. */
 		  @send process::MSG_INSTALL_STEP_COMPLETED(g_whichInstall) ;
 	 } else {
-	   /* Something went wrong.   */
-        /* Stop installing and report an error. */
+	   /* Something went wrong.  Report the failing file and its
+	      error code so the failure can be diagnosed. */
+	   char errText[60] ;
+	   InstallBuildErrText(errText, ThreadGetError(), file) ;
+	   @call InstallErrorText::MSG_VIS_TEXT_REPLACE_ALL_PTR(errText, 0) ;
+         /* Stop installing and report an error. */
 	   @send InstallMessage::MSG_GEN_REPLACE_VIS_MONIKER_OPTR(
 			   @ErrorGeneral,
 			   VUM_DELAYED_VIA_UI_QUEUE) ;
