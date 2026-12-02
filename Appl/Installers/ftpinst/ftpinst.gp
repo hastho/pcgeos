@@ -35,8 +35,8 @@ platform geos201
 #
 # Resources
 #
-resource APPRESOURCE ui-object
-resource INTERFACE ui-object
+resource AppResource ui-object
+resource Interface ui-object
 
 
 usernotes "Copyright 1994-2002 Breadbox Computer Company LLC All Rights Reserved"

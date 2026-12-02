@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+###############################################################################
+#
+# segment2 - Linux replacement for the historical DOS segment2.exe tool
+#
+# Bundles a binary file into a GOC resource file for Breadbox-style
+# installers (see Appl/Installers/*).  The generated RES<letter>.GOC
+# holds the file in LMem chunks and exports the optr array the installer
+# walks when writing the file out:
+#
+#   chunk 1 : 4-byte little-endian file size + BLOCK_SIZE data bytes
+#   chunk n : BLOCK_SIZE data bytes (last one holds the remainder)
+#
+# The C installer side reads the size dword from the first chunk and
+# copies BLOCK_SIZE bytes per loop iteration (BLOCK_SIZE in INSTALL.GOC
+# must match the value used here).
+#
+# Usage:   segment2 <file> <letter> [blocksize] [outputdir]
+#
+# Example (same calls as the old Release/SEG.BAT):
+#   segment2 ftpc.geo A
+#   segment2 ftphelp.000 B
+#
+###############################################################################
+
+import sys
+import os
+
+DEFAULT_BLOCK_SIZE = 4000
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.stderr.write(
+            "Usage: segment2 <file> <letter> [blocksize] [outputdir]\n"
+        )
+        return 1
+
+    path = sys.argv[1]
+    letter = sys.argv[2].upper()
+    block_size = int(sys.argv[3]) if len(sys.argv) > 3 else DEFAULT_BLOCK_SIZE
+    out_dir = sys.argv[4] if len(sys.argv) > 4 else "."
+
+    if not os.path.isfile(path):
+        sys.stderr.write(f"segment2: cannot open {path}\n")
+        return 1
+
+    with open(path, "rb") as f:
+        data = f.read()
+
+    file_size = len(data)
+    if file_size == 0:
+        sys.stderr.write(f"segment2: {path} is empty\n")
+        return 1
+
+    # Build the chunk list: first chunk carries the size dword.
+    chunks = []
+    first = bytearray(file_size.to_bytes(4, "little"))
+    first += data[:block_size]
+    chunks.append(bytes(first))
+    pos = block_size
+    while pos < file_size:
+        chunks.append(data[pos : pos + block_size])
+        pos += block_size
+
+    out_name = os.path.join(out_dir, f"RES{letter}.GOC")
+    with open(out_name, "w") as out:
+        out.write("@include <stdapp.goh>\n\n")
+
+        for i, chunk in enumerate(chunks, start=1):
+            out.write(f"@start Resource{letter}{i};\n")
+            out.write(f"@chunk unsigned char resource{letter}{i}[] = {{")
+            for j, b in enumerate(chunk):
+                if j % 20 == 0:
+                    out.write("\n")
+                out.write(f"{b},")
+            out.write("\n};\n")
+            out.write(f"@end Resource{letter}{i};\n\n")
+
+        out.write(f"optr array{letter}[] = {{\n")
+        for i in range(1, len(chunks) + 1):
+            out.write(f"  @resource{letter}{i},\n")
+        out.write("};\n")
+
+    print(
+        f"segment2: {path} ({file_size} bytes, {len(chunks)} chunks) "
+        f"-> {out_name}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

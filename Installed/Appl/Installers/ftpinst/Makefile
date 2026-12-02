@@ -6,10 +6,10 @@
 GEODE           = ftpinst
 ASM_TO_OBJS     =
 UI_TO_RDFS      =
-SRCS            = INSTALL.GOC RESA.GOC RESB.GOC RESC.GOC RESD.GOC RESE.GOC\
-                  RESF.GOC RESG.GOC RESH.GOC RESI.GOC INSTICO.GOH
-OBJS            = INSTALL.obj RESA.obj RESB.obj RESC.obj RESD.obj RESE.obj\
-                  RESF.obj RESG.obj RESH.obj RESI.obj
+SRCS            = install.goc resa.goc resb.goc resc.goc resd.goc rese.goc\
+                  resf.goc resg.goc resh.goc instico.goh
+OBJS            = install.obj resa.obj resb.obj resc.obj resd.obj rese.obj\
+                  resf.obj resg.obj resh.obj
 LOBJS           =
 
 SYSMAKEFILE     = geode.mk

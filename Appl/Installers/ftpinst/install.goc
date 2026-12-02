@@ -21,8 +21,8 @@
 
 
 /* Definitions and Macros */
-#define NUMBER_FILES 9   /*  <------  CHANGE AS NEEDED  */
-#define SPACE_NEEDED 98500    /* <-------  CHANGE AS NEEDED  */
+#define NUMBER_FILES 8   /*  <------  CHANGE AS NEEDED  */
+#define SPACE_NEEDED 140000    /* <-------  CHANGE AS NEEDED  */
 #define BLOCK_SIZE 4000
 
 /**********
@@ -32,7 +32,7 @@ word InstallFile(word fileNum) ;
 
 /**********
  *    Externals
- **********/
+  **********/
 extern optr arrayA[],   /*  <------  ADD OR DELETE AS NEEDED  */
 				arrayB[],              /* (1 PER FILE TO BE INSTALLED) */
 				arrayC[],
@@ -40,8 +40,7 @@ extern optr arrayA[],   /*  <------  ADD OR DELETE AS NEEDED  */
 				arrayE[],
 				arrayF[],
 				arrayG[],
-				arrayH[],
-				arrayI[];
+				arrayH[];
 
 /**********
  *    Class & Message Definitions
@@ -229,8 +228,7 @@ optr *g_arrays[] = {
 	 arrayE,
 	 arrayF,
 	 arrayG,
-	 arrayH,
-	 arrayI
+	 arrayH
 } ;
 DiskHandle g_diskDrives[NUMBER_FILES] = {
     SP_APPLICATION,     /* <------ THE NEAREST STANDARD PATH FOR EACH FILE */
@@ -240,12 +238,10 @@ DiskHandle g_diskDrives[NUMBER_FILES] = {
 	 SP_SYSTEM,
 	 SP_SYSTEM,
 	 SP_SYSTEM,
-	 SP_SYSTEM,
 	 SP_SYSTEM
 } ;
 char g_subdirectories[NUMBER_FILES][80] = {
-	 ".",             /* <------  ANY NON-GPC SUBDIRS FROM THE ABOVE STANDARD PATH */
-	 ".",
+	 "INTERNET",      /* <------  ANY NON-GPC SUBDIRS FROM THE ABOVE STANDARD PATH */
 	 ".",
 	 ".",
 	 ".",
@@ -263,14 +259,12 @@ char g_gpcPaths[NUMBER_FILES][80] = {
 	 "c:\\GLOBALPC\\SYSTEM",
 	 "c:\\GLOBALPC\\SYSTEM",
 	 "c:\\GLOBALPC\\SYSTEM",
-	 "c:\\GLOBALPC\\SYSTEM",
 	 "c:\\GLOBALPC\\SYSTEM"
 } ;
 
 char g_fPaths[NUMBER_FILES][80] = {
 	 "\\GEOWORKS\\WORLD",     /*  <------  ABSOLUTE PATHS FOR GEOBOOKS */
 	 "\\GEOWORKS\\USERDATA\\HELP",
-	 "\\GEOWORKS\\SYSTEM",
 	 "\\GEOWORKS\\SYSTEM",
 	 "\\GEOWORKS\\SYSTEM",
 	 "\\GEOWORKS\\SYSTEM",
@@ -285,10 +279,9 @@ char g_fileNames[NUMBER_FILES][13] = {
 	 "ftplib.geo",
 	 "flllib.geo",
 	 "sitelist.geo",
-	 "extui.geo",
 	 "ansic.geo",
-	 "borlandc.geo",
-	 "parentc.geo"
+	 "math.geo",
+	 "watcomc.geo"
 } ;
 
 @start Interface ;    /* <------  MESSAGES TO SHOW IN THE INSTALL WINDOW  */
@@ -307,7 +300,6 @@ char g_fileNames[NUMBER_FILES][13] = {
 optr g_messages[NUMBER_FILES] = {
     @Message1,    /* <------  TIE THE ABOVE MESSAGES TO EACH INSTALLED FILE */
 	 @Message2,
-	 @Message3,
 	 @Message3,
 	 @Message3,
 	 @Message3,
@@ -400,6 +392,12 @@ optr g_messages[NUMBER_FILES] = {
     } else {
         /* When the program is done, put up a message stating so.  When
 		 OK is clicked on the dialog, the installer will close itself */
+
+		/* Register ftpc as an internet application so the dial-up
+		   integration can find it.  Only append the entry when it
+		   is not listed yet (re-install must not duplicate it). */
+		InstallRegisterIniEntries();
+
         @send InstallMessage::MSG_GEN_REPLACE_VIS_MONIKER_OPTR(
 						@MessageX,
                   VUM_NOW) ;
@@ -454,17 +452,17 @@ word			size;
 
 	 /* if we're on a Yago machine set the flag */
 	 initReadErr = InitFileReadStringBuffer("ui",
-								 "specific",
-								 &uiStr,
-								 50,
-								 &size);
+							 "specific",
+							 uiStr,
+							 50,
+							 &size);
 	 if (!initReadErr)  {
 	  if (!mystrcmp(uiStr, "yago.geo")) {
 		/* it is a Bro UI...
 		 * now check to see if it is BroWorks on a PC */
 		initReadErr = InitFileReadStringBuffer("ui",
 								 "productName",
-								 &uiStr,
+								 uiStr,
 								 50,
 								 &size);
 
@@ -474,10 +472,10 @@ word			size;
 
 	 /* if we're on a GPC machine set the flag */
 	 initReadErr = InitFileReadStringBuffer("ui",
-								 "productName",
-								 &uiStr,
-								 50,
-								 &size);
+							 "productName",
+							 uiStr,
+							 50,
+							 &size);
 	 if (!initReadErr)  {
 	  if (!mystrcmp(uiStr, "GlobalPC")) {
 		/* it is a GPC...  */
@@ -502,6 +500,45 @@ word			size;
 /*-------------------------------------------------------------------------*/
 /*  Subroutines:                                                           */
 /*-------------------------------------------------------------------------*/
+
+/* --------------------------------------------------- */
+/* Callback for InitFileEnumStringSection: stops the
+   enumeration when the "ftpc" section is found. */
+Boolean _pascal InstallCheckFtpcSection(const char *stringSection,
+		word sectionNum, void *enumData)
+{
+	/* Check the first four chars of the section string. */
+	if (stringSection[0] == 'f' &&
+		stringSection[1] == 't' &&
+		stringSection[2] == 'p' &&
+		stringSection[3] == 'c') {
+		*((Boolean *)enumData) = TRUE;
+		return TRUE;    /* stop the enumeration */
+	}
+	return FALSE;
+}
+
+/* --------------------------------------------------- */
+/* Add ftpc to the [idialup] internetapplications list
+   unless it is already there.  NewDeal Office 2000 and
+   Breadbox Ensemble both keep this key. */
+void InstallRegisterIniEntries(void)
+{
+	Boolean found = FALSE;
+
+	InitFileEnumStringSection("idialup",
+			"internetapplications",
+			0,
+			InstallCheckFtpcSection,
+			&found);
+
+	if (!found) {
+		InitFileWriteStringSection("idialup",
+				"internetapplications",
+				"ftpc");
+		InitFileCommit();
+	}
+}
 
 /* --------------------------------------------------- */
 word InstallFile(word fileNum)
