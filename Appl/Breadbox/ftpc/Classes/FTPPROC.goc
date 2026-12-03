@@ -1070,7 +1070,6 @@ void FileRenameIfGEOS(char *from, char *to)
     optr list2 = GeodeGetOptrNS(@LocalFileSelector) ;
     char *p_path ;
     char end[2] ;
-    FtpReplyCode replyCode ;
     MemHandle mem = MemAlloc(4000, HF_DYNAMIC | HF_SHARABLE, 0) ;
     p_path = MemLock(mem) ;
     @call list::MSG_GEN_FILE_LIST_CONSTRUCT_PATH_STRING(p_path, 3500, FALSE, FALSE) ;
