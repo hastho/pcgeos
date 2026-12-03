@@ -66,15 +66,14 @@ jobs:
 
       - name: Debug tool module build
         run: |
-          echo "== environment =="
-          env | sort | grep -vE "^GITHUB_|^RUNNER_" || true
-          echo "== which pmake =="
-          which pmake
-          file bin/pmake || true
-          echo "== syspath candidates =="
-          ls Include/ Include/Win32/ | head -5 || true
-          echo "== single module, full output =="
-          ( cd Installed/Tools/compat && pmake -k -I"$PWD" all ) || true
+          echo "== tool.mk / geos.mk candidates =="
+          ls -la Include/tool.mk Include/Win32/tool.mk Include/geos.mk Include/Win32/geos.mk 2>&1 || true
+          echo "== compiled-in syspath hints =="
+          strings bin/pmake | grep -iE "Include" | head -5 || true
+          echo "== single module, parse debug (first 60 lines) =="
+          ( cd Installed/Tools/compat && pmake -k -I"$PWD" -d ms all 2>&1 | head -60 ) || true
+          echo "== retry with explicit -I $ROOT_DIR/Include =="
+          ( cd Installed/Tools/compat && pmake -k -I"$PWD" -I"$ROOT_DIR/Include" all 2>&1 | tail -5 ) || true
 
       - name: Build SDK tools
         run: |
