@@ -55,7 +55,9 @@ jobs:
           echo "WATCOM=$HOME/watcom" >> "$GITHUB_ENV"
           echo "ROOT_DIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
           echo "LOCAL_ROOT=$HOME" >> "$GITHUB_ENV"
-          echo "$WATCOM/binl:$GITHUB_WORKSPACE/bin" >> "$GITHUB_PATH"
+          # PATH entries must use literal values here: variables written
+          # to GITHUB_ENV only apply to later steps.
+          echo "$HOME/watcom/binl:$GITHUB_WORKSPACE/bin" >> "$GITHUB_PATH"
 
       - name: Build pmake
         run: |
