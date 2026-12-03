@@ -64,6 +64,18 @@ jobs:
           ( cd Tools/pmake/pmake && wmake install )
           test -x bin/pmake
 
+      - name: Debug tool module build
+        run: |
+          echo "== environment =="
+          env | sort | grep -vE "^GITHUB_|^RUNNER_" || true
+          echo "== which pmake =="
+          which pmake
+          file bin/pmake || true
+          echo "== syspath candidates =="
+          ls Include/ Include/Win32/ | head -5 || true
+          echo "== single module, full output =="
+          ( cd Installed/Tools/compat && pmake -k -I"$PWD" all ) || true
+
       - name: Build SDK tools
         run: |
           ( cd Installed/Tools && pmake -L "$(nproc)" install )
