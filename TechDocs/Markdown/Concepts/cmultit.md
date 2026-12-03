@@ -1,3 +1,10 @@
+---
+title: "B Threads and Semaphores"
+description: "One of the most impressive features of GEOS is its ability to perform several tasks simultaneously, even on the least powerful PCs. Of course, the PC has only one processor and can execute only one instruction at a time. GEOS keeps track"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # B Threads and Semaphores
 
 One of the most impressive features of GEOS is its ability to perform 

@@ -1,3 +1,10 @@
+---
+title: "2.5 Routines M-Q"
+description: "Creates a block and assigns a handle to it. This block can be discardable, swapable, fixed or movable. A passed flag determines whether heap compaction or discarding of objects should be used to generate free space."
+category: "Asmref"
+tags: [sdk-docs, asmref]
+---
+
 ## 2.5 Routines M-Q
 
 ----------

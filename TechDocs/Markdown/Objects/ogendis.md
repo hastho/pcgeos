@@ -1,3 +1,10 @@
+---
+title: "4 GenDisplay / GenPrimary"
+description: "Applications communicate with users through a \"user interface.\" The system needs a way of grouping the user-interface components together. For this reason, most applications will have a GenPrimary object. This object serves as the"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 4 GenDisplay / GenPrimary
 
 Applications communicate with users through a "user interface." The system 

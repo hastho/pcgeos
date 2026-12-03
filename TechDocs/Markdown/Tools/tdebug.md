@@ -1,3 +1,10 @@
+---
+title: "6 Debug Utility"
+description: "The Debug application allows the user to quickly change the debugging environment on the target machine. It works with the target's .ini to simulate the UI of different kinds of machines. It also allows for an easy way to switch back and"
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 # 6 Debug Utility
 
 The Debug application allows the user to quickly change the debugging 

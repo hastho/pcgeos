@@ -1,3 +1,10 @@
+---
+title: "2.2 Routines E-F"
+description: "Verifies that a pointer is in bounds (ds is a valid segment and si is a valid offset)."
+category: "Asmref"
+tags: [sdk-docs, asmref]
+---
+
 ## 2.2 Routines E-F
 
 ----------

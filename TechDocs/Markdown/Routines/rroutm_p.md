@@ -1,3 +1,10 @@
+---
+title: "3.5 Routines M-P"
+description: "This macro casts a floating-point or integer number to a WWFixedAsDWord value."
+category: "Routines"
+tags: [sdk-docs, routines]
+---
+
 ## 3.5 Routines M-P
 ----------
 ### MakeWWFixed()

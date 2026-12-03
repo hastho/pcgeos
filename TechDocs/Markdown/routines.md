@@ -1,6 +1,11 @@
 ---
 nav_order: 4
+title: "Routines"
+description: "1 Goc Keywords"
+category: "overview"
+tags: [sdk-docs, overview]
 ---
+
 ### Routines
 
 **[1 Goc Keywords](Routines/rgoc.md)**

@@ -1,3 +1,10 @@
+---
+title: "4 First Steps: Hello World"
+description: "This chapter provides you with an application shell to which you can add as you learn more about GEOS programming. It describes each portion of the introductory (and compulsory) \"Hello World\" sample program. All programmers new to GEOS"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 4 First Steps: Hello World
 
 This chapter provides you with an application shell to which you can add as 

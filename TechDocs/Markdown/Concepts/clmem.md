@@ -1,3 +1,10 @@
+---
+title: "16 Local Memory"
+description: "The GEOS memory manager is well suited to dealing with blocks of memory in the 2K-6K range. However, for small amounts of memory, the manager's overhead becomes significant. For this reason, GEOS provides local memory (or LMem) routines."
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 16 Local Memory
 
 The GEOS memory manager is well suited to dealing with blocks of memory 

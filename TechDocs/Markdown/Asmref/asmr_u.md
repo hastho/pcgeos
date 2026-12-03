@@ -1,3 +1,10 @@
+---
+title: "2.6 Routines R-U"
+description: "Enumerate all cells in a range of cells, calling a callback routine on each."
+category: "Asmref"
+tags: [sdk-docs, asmref]
+---
+
 ## 2.6 Routines R-U
 
 ----------

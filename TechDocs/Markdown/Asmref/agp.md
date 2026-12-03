@@ -1,3 +1,10 @@
+---
+title: "1 Parameters File Keywords"
+description: "Keywords used in the .gp file of a geode are shown in alphabetical order in this section. These keywords define how the Glue linker will link the geode."
+category: "Asmref"
+tags: [sdk-docs, asmref]
+---
+
 # 1 Parameters File Keywords
 
 Keywords used in the .gp file of a geode are shown in 

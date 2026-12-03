@@ -1,3 +1,10 @@
+---
+title: "10 The Text Objects"
+description: "Text support is one of the integral and most important pieces of the GEOS system software. Many text formatting, editing, publishing, and advanced features are built into the system; therefore, many applications will never need to deal"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 10 The Text Objects
 Text support is one of the integral and most important pieces of the GEOS 
 system software. Many text formatting, editing, publishing, and advanced 

@@ -1,3 +1,10 @@
+---
+title: "3.5 Structures N-R"
+description: "NAAFSETDATAONREPLACE If replacing an existing name set, set data for the name to the data passed."
+category: "Asmref"
+tags: [sdk-docs, asmref]
+---
+
 ## 3.5 Structures N-R
 
 ----------

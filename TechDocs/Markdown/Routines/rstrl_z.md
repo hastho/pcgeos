@@ -1,3 +1,10 @@
+---
+title: "4.3 Data Structures L-Z"
+description: "This type is used by library entry point routines. Library entry point routines take a value of this enumerated type to determine what, if anything, is to be done."
+category: "Routines"
+tags: [sdk-docs, routines]
+---
+
 ## 4.3 Data Structures L-Z
 ----------
 ### Language

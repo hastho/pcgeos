@@ -1,3 +1,10 @@
+---
+title: "5 Data Structures and UI"
+description: "In this chapter we add some UI gadgetry to the application. By creating some objects and writing some procedural code, we will construct a cluster of gadgetry which enables the user to maintain a list of data."
+category: "Tutorial"
+tags: [sdk-docs, tutorial]
+---
+
 # 5 Data Structures and UI
 
 In this chapter we add some UI gadgetry to the application. By creating some 

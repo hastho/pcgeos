@@ -1,3 +1,10 @@
+---
+title: "7 Icon Editor"
+description: "The Icon Editor allows you to create icons and graphics for your application, including both file icons used by file manager applications and graphical monikers that can be used for Geode UI objects. In addition, the images can be saved as"
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 # 7 Icon Editor
 
 The Icon Editor allows you to create icons and graphics for your application, including both file

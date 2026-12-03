@@ -1,3 +1,10 @@
+---
+title: "9 GenView"
+description: "The GenView provides a means of displaying data on the screen in a scrollable, sizeable, scalable window. This data may be in the form of a graphics document, a generic object tree, or a visible object tree. If your geode requires a means"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 9 GenView
 The GenView provides a means of displaying data on the screen in a 
 scrollable, sizeable, scalable window. This data may be in the form of a 

@@ -1,3 +1,10 @@
+---
+title: "15 Help Object Library"
+description: "On-line help is important for many applications, especially in the world of graphical interfaces and consumer devices. Many users will opt for exploration of an application rather than reading through the manual, and on-line help can"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 15 Help Object Library
 On-line help is important for many applications, especially in the world of 
 graphical interfaces and consumer devices. Many users will opt for 

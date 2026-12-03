@@ -1,3 +1,10 @@
+---
+title: "1 GOC Keywords"
+description: "Table of Contents &nbsp;&nbsp; --> 2 Classes: Arc - GenTrigger"
+category: "QuickRef"
+tags: [sdk-docs, quickref]
+---
+
 # 1 GOC Keywords
 
     @alias(<protoMsg>) <messageDef>;

@@ -1,3 +1,10 @@
+---
+title: "18 Virtual Memory"
+description: "Most disk-operating systems provide minimal file functionality. A file is simply treated as a sequence of bytes; applications can copy data from files to memory or vice versa, but nothing more elaborate. GEOS provides much more elaborate"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 18 Virtual Memory
 
 Most disk-operating systems provide minimal file functionality. A file is 

@@ -1,3 +1,10 @@
+---
+title: "3 Swat Introduction"
+description: "Most programmers are familiar with the process of debugging code. Many, however, will not be familiar with the issues of debugging programs in an entirely object-oriented, multithreaded system in which memory is often sharable by multiple"
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 # 3 Swat Introduction
 
 Most programmers are familiar with the process of debugging code. Many, 

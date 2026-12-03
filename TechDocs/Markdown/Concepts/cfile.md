@@ -1,3 +1,10 @@
+---
+title: "17 File System"
+description: "Every operating system needs a way to interact with files. Files are used to hold both data and executable code. They are also the simplest way of transferring data from one computer to another."
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 17 File System
 
 Every operating system needs a way to interact with files. Files are used to 

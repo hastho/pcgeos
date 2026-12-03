@@ -1,3 +1,10 @@
+---
+title: "19 Database Library"
+description: "Some applications need to keep track of many small pieces of data. For example, a database might use thousands of items of data, each of them only a paragraph long; in a spreadsheet, the data size might be only a few bytes. GEOS provides a"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 19 Database Library
 
 Some applications need to keep track of many small pieces of data. For 

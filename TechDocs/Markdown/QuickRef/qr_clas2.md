@@ -1,3 +1,10 @@
+---
+title: "3 Classes: GenValue - ZoomPointer"
+description: "Instance Data"
+category: "QuickRef"
+tags: [sdk-docs, quickref]
+---
+
 # 3 Classes: GenValue - ZoomPointer
 ## GenValueClass
 

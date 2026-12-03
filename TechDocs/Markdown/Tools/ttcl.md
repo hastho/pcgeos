@@ -1,3 +1,10 @@
+---
+title: "5 Tool Command Language"
+description: "Before using this chapter one should have a good understanding of how the Swat commands function \"Swat Introduction,\" Chapter 3, and of how the GEOS system works as a whole."
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 # 5 Tool Command Language
 
 Before using this chapter one should have a good understanding of how the 

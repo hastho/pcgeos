@@ -1,3 +1,10 @@
+---
+title: "4 The Primary Window"
+description: "In this chapter, we will explore our first stage in constructing a charting application. This first stage consists of a primary window, which we will use to hold the rest of the program's UI gadgetry. So far, our application consists of"
+category: "Tutorial"
+tags: [sdk-docs, tutorial]
+---
+
 # 4 The Primary Window
 
 In this chapter, we will explore our first stage in constructing a charting 

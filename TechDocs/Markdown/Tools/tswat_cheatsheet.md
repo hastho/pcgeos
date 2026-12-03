@@ -1,3 +1,10 @@
+---
+title: "Useful SWAT Commands"
+description: "Use help command for more info."
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 # Useful SWAT Commands
 
 Use `help command` for more info.

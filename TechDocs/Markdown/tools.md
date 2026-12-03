@@ -1,6 +1,11 @@
 ---
 nav_order: 3
+title: "Tools"
+description: "1 Welcome"
+category: "overview"
+tags: [sdk-docs, overview]
 ---
+
 ### Tools
 
 **[1 Welcome](Tools/twelcome.md)**

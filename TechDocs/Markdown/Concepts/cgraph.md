@@ -1,3 +1,10 @@
+---
+title: "23 Graphics Environment"
+description: "The GEOS graphics system provides many powerful tools to enhance your geode's appearance and graphical capabilities."
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 23 Graphics Environment
 
 The GEOS graphics system provides many powerful tools to enhance your 

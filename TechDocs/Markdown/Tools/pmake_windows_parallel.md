@@ -1,3 +1,10 @@
+---
+title: "Native Windows parallel builds in pmake"
+description: "The native Windows backend supports Windows 10 and Windows 11. It uses the existing 32-bit Open Watcom toolchain. The default is one job."
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 # Native Windows parallel builds in pmake
 
 ## Scope

@@ -1,3 +1,10 @@
+---
+title: "3 PCMCIA Drivers"
+description: "This chapter explains the fundamentals associated with writing a PCMCIA driver for GEOS . Life for a PCMCIA driver— as with a human being— begins and ends with traumatic events. The driver’s birth begins with the insertion of a card into"
+category: "Ddk"
+tags: [sdk-docs, ddk]
+---
+
 
 # 3 PCMCIA Drivers
 

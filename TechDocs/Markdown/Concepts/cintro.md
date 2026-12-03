@@ -1,3 +1,10 @@
+---
+title: "1 Introduction"
+description: "Congratulations on taking the first step towards programming for GEOS. This system will most likely be unlike anything you have programmed for before; among the main goals of the system design were to simplify development of applications"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 1 Introduction
 
 Congratulations on taking the first step towards programming for GEOS. 

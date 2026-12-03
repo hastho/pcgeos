@@ -1,3 +1,10 @@
+---
+title: "18 Graphic Object Library"
+description: "The grobj (short for \"Graphic Object,\" sometimes capitalized GrObj) library allows an application to include a graphic layer. This graphic layer provides an interactive graphics environment, allowing the user to create, move, and alter"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 18 Graphic Object Library
 The grobj (short for "Graphic Object," sometimes capitalized GrObj) library 
 allows an application to include a graphic layer. This graphic layer provides 

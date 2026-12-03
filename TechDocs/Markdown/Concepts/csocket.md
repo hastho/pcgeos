@@ -1,3 +1,10 @@
+---
+title: "25 Socket Library"
+description: "This chapter describes interactions with the Socket library, used for managing communications between threads -- threads on different machines or two GEOS threads on the same machine (via the \"loopback\" communication domain). It provides"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 25 Socket Library
 
 This chapter describes interactions with the Socket library, used for managing communications between threads -- threads on different machines or two GEOS threads on the same machine (via the "loopback" communication domain). It provides an API which is mostly independent of the medium used for inter-machine communication.

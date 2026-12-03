@@ -1,3 +1,10 @@
+---
+title: "4.3 Swat Reference J-Z"
+description: "Usage: keyboard [<object>]"
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 ## 4.3 Swat Reference J-Z
 
 ----------

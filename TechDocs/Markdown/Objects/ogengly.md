@@ -1,3 +1,10 @@
+---
+title: "6 GenGlyph"
+description: "The GenGlyph object allows you to easily display single lines of text without using a more complex GenText object. A GenGlyph can be thought of as a label in which you can display text but which offers no other functionality."
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 6 GenGlyph
 
 The GenGlyph object allows you to easily display single lines of text without 

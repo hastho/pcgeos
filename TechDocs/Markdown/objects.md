@@ -1,6 +1,11 @@
 ---
 nav_order: 5
+title: "Objects"
+description: "1 System Classes 1.1 MetaClass 1.1.1 Special Messages 1.1.2 Utility Messages 1.1.3 Exported Message Ranges 1.2 ProcessClass 1.3 GenProcessClass 1.3.1 Starting and Stopping 1.3.2 Undo Mechanism"
+category: "overview"
+tags: [sdk-docs, overview]
 ---
+
 ### Objects
 **[1 System Classes](Objects/osyscla.md)**  
 [1.1 MetaClass](Objects/osyscla.md#11-metaclass)  

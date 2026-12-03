@@ -1,3 +1,10 @@
+---
+title: "3.6 Routines Q-T"
+description: "This is a standard quicksort routine. The callback routine must be decared _pascal."
+category: "Routines"
+tags: [sdk-docs, routines]
+---
+
 ## 3.6 Routines Q-T
 ----------
 ### qsort

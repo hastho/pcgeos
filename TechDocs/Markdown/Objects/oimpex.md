@@ -1,3 +1,10 @@
+---
+title: "16 Impex Library"
+description: "Most applications which write data files should be compatible with other applications. For example, applications will want to be able to import data, i.e. open a file written by another application and translate its data into a format the"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 16 Impex Library
 Most applications which write data files should be compatible with other 
 applications. For example, applications will want to be able to import data, 

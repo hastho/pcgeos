@@ -1,3 +1,10 @@
+---
+title: "3.7 Routines U-Z"
+description: "This routine adds an application to the list of those, like Welcome, that are automatically started by the UI when it loads. It is passed one argument:"
+category: "Routines"
+tags: [sdk-docs, routines]
+---
+
 ## 3.7 Routines U-Z
 ----------
 ### UserAddAutoExec()

@@ -1,3 +1,10 @@
+---
+title: "3.4 Structures H-M"
+description: "Library: grobj.def"
+category: "Asmref"
+tags: [sdk-docs, asmref]
+---
+
 ## 3.4 Structures H-M
 
 ----------

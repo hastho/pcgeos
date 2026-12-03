@@ -1,3 +1,10 @@
+---
+title: "3.3 Routines G-G"
+description: "This routine adds an object pointer (optr) to a GCN list interested in a particular change. The routine must be passed the optr to add, along with the manufID and the type of the list to add it to. If no list of the specified manufacturer"
+category: "Routines"
+tags: [sdk-docs, routines]
+---
+
 ## 3.3 Routines G-G
 ----------
 ### GCNListAdd()

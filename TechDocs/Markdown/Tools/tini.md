@@ -1,3 +1,10 @@
+---
+title: "9 The INI File"
+description: "Most programmers are familiar with the structure and function of an initialization file, or INI file. GEOS uses one or more INI files depending on the setup (network users may have two or more INI files; standalone users may have only one)."
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 # 9 The INI File
 
 Most programmers are familiar with the structure and function of an 

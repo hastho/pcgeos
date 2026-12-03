@@ -1,6 +1,11 @@
 ---
 nav_order: 2
+title: "Concepts"
+description: "1 Introduction"
+category: "overview"
+tags: [sdk-docs, overview]
 ---
+
 ### Concepts
 
 **[1 Introduction](Concepts/cintro.md)**  

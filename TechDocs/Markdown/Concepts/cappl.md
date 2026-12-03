@@ -1,3 +1,10 @@
+---
+title: "6 Applications and Geodes"
+description: "This chapter discusses the life of an application as well as several topics most application programmers will want to cover at one time or another. Before reading this chapter, you should have read each of the previous chapters; this"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 6 Applications and Geodes
 
 This chapter discusses the life of an application as well as several topics most 

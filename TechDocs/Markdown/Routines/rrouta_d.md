@@ -1,3 +1,10 @@
+---
+title: "3 Routines"
+description: "All routines in the kernel and the supplied libraries are listed alphabetically in the following sections. In many cases, data structures are listed with certain routines. Global data structures and data types are listed in the following"
+category: "Routines"
+tags: [sdk-docs, routines]
+---
+
 # 3 Routines
 All routines in the kernel and the supplied libraries are 
 listed alphabetically in the following sections. In many 

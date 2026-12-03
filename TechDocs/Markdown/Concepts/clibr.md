@@ -1,3 +1,10 @@
+---
+title: "C Libraries"
+description: "If you write more than one application, you may find yourself repeating a lot of effort. You may end up writing the same routines several times, or defining very similar classes for different applications."
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # C Libraries
 
 If you write more than one application, you may find yourself repeating a 

@@ -1,3 +1,10 @@
+---
+title: "26 Generic System Classes"
+description: "The Generic System Objects (GenSystem, GenScreen, and GenField) act as the root objects in the GEOS UI. Every application you create will be in a generic tree headed by these objects; however, you will rarely need to interact with these"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 26 Generic System Classes
 The Generic System Objects (GenSystem, GenScreen, and GenField) act as 
 the root objects in the GEOS UI. Every application you create will be in a 

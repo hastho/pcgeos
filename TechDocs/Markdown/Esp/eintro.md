@@ -1,3 +1,10 @@
+---
+title: "1 Introduction to Esp"
+description: "This software development kit is geared towards C programmers. The SDK is based around the GEOS-specific language Goc, which is based on C. Very few programmers will ever need to use anything else. However, a few programmers will want to"
+category: "Esp"
+tags: [sdk-docs, esp]
+---
+
 # 1 Introduction to Esp
 
 This software development kit is geared towards C programmers. The SDK is 

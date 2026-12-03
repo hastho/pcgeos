@@ -1,3 +1,10 @@
+---
+title: "5 GEOS Programming"
+description: "Because GEOS implements its own messaging and object system, standard C programming must be supplemented with GEOS-specific programming. This chapter describes the syntax and commands available to GEOS programmers in the Goc preprocessor."
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 5 GEOS Programming
 
 Because GEOS implements its own messaging and object system, standard C 

@@ -1,3 +1,10 @@
+---
+title: "7 GenInteraction"
+description: "GenInteraction is a high-level object whose purpose is to manage groups of other generic objects. These groups of objects can appear as part of a window, as their own menu or even as a separate dialog box. GenInteractionClass also provides"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 7 GenInteraction
 
 GenInteraction is a high-level object whose purpose is to manage groups of 

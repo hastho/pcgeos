@@ -1,3 +1,10 @@
+---
+title: "3.3 Structures G-G"
+description: "Library: Objects/genC.def"
+category: "Asmref"
+tags: [sdk-docs, asmref]
+---
+
 ## 3.3 Structures G-G
 
 ----------

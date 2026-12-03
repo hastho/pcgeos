@@ -1,3 +1,10 @@
+---
+title: "3.4 Routines H-L"
+description: "This macro is provided for use with HugeArrayLock(). It extracts the lower word of the HugeArrayLock() return value. This is the number of elements in the Huge Array block after the locked one (counting that locked one)."
+category: "Routines"
+tags: [sdk-docs, routines]
+---
+
 ## 3.4 Routines H-L
 ----------
 ### HAL_COUNT()

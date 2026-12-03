@@ -1,3 +1,10 @@
+---
+title: "11 The List Objects"
+description: "The GenItemGroup and GenBooleanGroup objects manage lists of objects (GenItems or GenBooleans, respectively) that contain user-selectable options. GenDynamicListClass is a subclass of GenItemGroupClass which allows efficient dynamic and"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 11 The List Objects
 The GenItemGroup and GenBooleanGroup objects manage lists of objects 
 (GenItems or GenBooleans, respectively) that contain user-selectable 

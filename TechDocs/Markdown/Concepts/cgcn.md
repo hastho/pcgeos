@@ -1,3 +1,10 @@
+---
+title: "9 General Change Notification"
+description: "In a multitasking environment, threads may need to know of condition changes that might affect them. In most cases where shared resources or multiple threads of execution exist, processes and objects must be sure of the integrity of data"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 9 General Change Notification
 
 In a multitasking environment, threads may need to know of condition 

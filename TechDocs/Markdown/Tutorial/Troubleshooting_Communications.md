@@ -1,3 +1,10 @@
+---
+title: "Troubleshooting Communications"
+description: "The SDK install scripts work well for those programmers who know which COM ports and IRQ levels their machines will use when communicating. However, when something goes wrong with this process, it can be very difficult to determine the"
+category: "Tutorial"
+tags: [sdk-docs, tutorial]
+---
+
 # Troubleshooting Communications
 
 The SDK install scripts work well for those programmers who know which 

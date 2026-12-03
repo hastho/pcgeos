@@ -1,3 +1,10 @@
+---
+title: "4 Swat Reference"
+description: "This chapter is intended to provide documentation for the majority of useful Swat commands. The general structure of the descriptions in this chapter will be as follows:"
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 # 4 Swat Reference
 
 This chapter is intended to provide documentation for the majority of useful 

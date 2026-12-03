@@ -1,3 +1,10 @@
+---
+title: "Nokia 9000/9000i/9110 Communicator Fact Sheet"
+description: "The device dimensions are:"
+category: "Devices"
+tags: [sdk-docs, devices]
+---
+
 # Nokia 9000/9000i/9110 Communicator Fact Sheet
 
 ![](Art/p_9000.gif)

@@ -1,3 +1,10 @@
+---
+title: "2 Mouse Driver"
+description: "Most GEOS platforms will use some kind of pointing device. On desktop machines, this is most commonly a mouse; in any event, these pointing devices share many similarities with mice. Accordingly, all these devices are driven by drivers"
+category: "Ddk"
+tags: [sdk-docs, ddk]
+---
+
 # 2 Mouse Driver
 
 Most GEOS platforms will use some kind of pointing device. On desktop

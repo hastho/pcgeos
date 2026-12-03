@@ -1,3 +1,10 @@
+---
+title: "12 Managing UI Geometry"
+description: "One of the more difficult aspects of programming a graphically oriented application is positioning the user interface components on the screen. Developers often have to manually place buttons, size dialog boxes, and draw frames and titles."
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 12 Managing UI Geometry
 
 One of the more difficult aspects of programming a graphically oriented 

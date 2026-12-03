@@ -1,3 +1,10 @@
+---
+title: "7 The Clipboard"
+description: "For an application to survive in the GUI world today, it must support at least the ever-present \"Cut, Copy, and Paste\" functions to which users have grown so attached. GEOS makes this very simple through the Clipboard and Quick-Transfer"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 7 The Clipboard
 
 For an application to survive in the GUI world today, it must support at least 

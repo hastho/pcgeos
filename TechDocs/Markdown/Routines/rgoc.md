@@ -1,3 +1,10 @@
+---
+title: "1 Goc Keywords"
+description: "The @alias keyword is used for messages which take conditional parameters in an assembly handler. For example, if the assembly handler takes a word parameter normally and a dword only if a certain flag is set, you will need to have two C"
+category: "Routines"
+tags: [sdk-docs, routines]
+---
+
 # 1 Goc Keywords
 
 ----------

@@ -1,3 +1,10 @@
+---
+title: "11 Input"
+description: "Nearly all applications will in some way handle user input. User input can come from a keyboard, a mouse, or a stylus. (Other types of input are generally considered data input.) For the most part, GEOS hides the actual mechanics of input"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 11 Input
 
 Nearly all applications will in some way handle user input. User input can 

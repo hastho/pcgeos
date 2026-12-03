@@ -1,3 +1,10 @@
+---
+title: "2 System Configuration"
+description: "This chapter details how your software layout should look after installation. This information is provided both so that you can confirm your setup and so that you can make appropriate modifications later."
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 # 2 System Configuration
 
 This chapter details how your software layout should look after installation. This information is provided both so that you can confirm your setup and so that you can make appropriate modifications later.

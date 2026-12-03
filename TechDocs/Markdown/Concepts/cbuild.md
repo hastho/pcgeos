@@ -1,3 +1,10 @@
+---
+title: "2 Building Your Application"
+description: "The GEOS system is complex and provides so many services that the documentation at first may seem rather daunting. This chapter is meant to help you through the application process by directing you to the proper chapters for various"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 2 Building Your Application
 
 The GEOS system is complex and provides so many services that the 

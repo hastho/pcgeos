@@ -1,3 +1,10 @@
+---
+title: "22 PCCom Library"
+description: "The PCCom library provides a simple way to allow a geode to provide and monitor a PCCom connection. If you are familiar with the SDK, you probably think of pccom as a tool which allows the target machine to receive commands from the host"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 22 PCCom Library
 
 The PCCom library provides a simple way to allow a geode to provide and 

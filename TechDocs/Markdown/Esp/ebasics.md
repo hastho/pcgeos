@@ -1,3 +1,10 @@
+---
+title: "2 Esp Basics"
+description: "Esp is an assembly language for 80x86 microprocessors. It is designed for creating applications, libraries, and drivers that will run under GEOS. As such, it is very similar to other common 80x86 assembly languages (such as MASM), but has"
+category: "Esp"
+tags: [sdk-docs, esp]
+---
+
 # 2 Esp Basics
 
 Esp is an assembly language for 80x86 microprocessors. It is designed for 

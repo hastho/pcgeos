@@ -1,3 +1,10 @@
+---
+title: "Zoomer Programmer's Guide"
+description: "This booklet is a storehouse of advice for Zoomer programmers. We assume you know a reasonable amount about GEOS - as much as you might pick up from the System Software Overview. We also assume you have some knowledge of Zoomer."
+category: "Devices"
+tags: [sdk-docs, devices]
+---
+
 # Zoomer Programmer's Guide
 
 This booklet is a storehouse of advice for Zoomer 

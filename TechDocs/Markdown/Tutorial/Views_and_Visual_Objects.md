@@ -1,3 +1,10 @@
+---
+title: "6 Views and Visual Objects"
+description: "In this chapter, we'll learn about some more common program activities, such as drawing shapes and working with VM files. We'll see an example of the advanced activity of creating an object at run-time. Finally, we'll see how we can make"
+category: "Tutorial"
+tags: [sdk-docs, tutorial]
+---
+
 # 6 Views and Visual Objects
 
 In this chapter, we'll learn about some more common program activities, such 

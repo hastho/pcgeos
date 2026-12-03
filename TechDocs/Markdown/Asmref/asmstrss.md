@@ -1,3 +1,10 @@
+---
+title: "3.6 Structures S-S"
+description: "Library: sound.def"
+category: "Asmref"
+tags: [sdk-docs, asmref]
+---
+
 ## 3.6 Structures S-S
 
 ----------

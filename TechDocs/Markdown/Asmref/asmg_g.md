@@ -1,3 +1,10 @@
+---
+title: "2.3 Routines G-G"
+description: "Add an object or process to a GCN list. The object will be notified the next time the list's notification is sent out."
+category: "Asmref"
+tags: [sdk-docs, asmref]
+---
+
 ## 2.3 Routines G-G
 
 ----------

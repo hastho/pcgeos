@@ -1,3 +1,10 @@
+---
+title: "2 GenClass"
+description: "GenClass provides the basic functionality, via message handlers and instance data, for all objects in the generic object library. All generic objects are subclassed off this master class. Therefore, all generic objects will contain common"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 2 GenClass
 
 **GenClass** provides the basic functionality, via message handlers and 

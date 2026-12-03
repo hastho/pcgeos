@@ -1,3 +1,10 @@
+---
+title: "15 Memory Management"
+description: "Managing memory in a multitasking system is complex because many different entities-the kernel, libraries, and applications-are all trying to use the same memory space. To ensure that each gets all the memory it needs, without having to"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 15 Memory Management
 
 Managing memory in a multitasking system is complex because many 

@@ -1,3 +1,10 @@
+---
+title: "20 Spreadsheet Objects"
+description: "The spreadsheet objects provide most of the functionality that any spreadsheet will need. They let the user enter information in cells without direct involvement by the application. They also manage all interaction with the Parse library."
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 20 Spreadsheet Objects
 The spreadsheet objects provide most of the functionality that any 
 spreadsheet will need. They let the user enter information in cells without 

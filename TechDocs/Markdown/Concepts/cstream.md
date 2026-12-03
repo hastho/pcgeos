@@ -1,3 +1,10 @@
+---
+title: "21 Using Streams"
+description: "It is often useful for an application to be able to write out data in an orderly manner to be read by another program or sent to a device such as a printer or modem. GEOS provides a mechanism called a stream to allow an orderly flow of"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 21 Using Streams
 
 It is often useful for an application to be able to write out data in an orderly 

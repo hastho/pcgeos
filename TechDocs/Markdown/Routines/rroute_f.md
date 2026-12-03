@@ -1,3 +1,10 @@
+---
+title: "3.2 Routines E-F"
+description: "This macro defines a line of code that will only be compiled into the error-checking version of the geode. The line parameter of the macro is the actual line of code. When the EC version of the program is compiled, the line will be treated"
+category: "Routines"
+tags: [sdk-docs, routines]
+---
+
 ## 3.2 Routines E-F
 ----------
 ### EC()

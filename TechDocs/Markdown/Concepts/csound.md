@@ -1,3 +1,10 @@
+---
+title: "13 Sound Library"
+description: "GEOS includes a powerful sound library. The library allows users to play individual notes, sequences of notes, and sampled sounds. It also provides support for those sound devices which allow the sampling and playback of digitized sounds."
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 13 Sound Library
 
 GEOS includes a powerful sound library. The library allows users to play 

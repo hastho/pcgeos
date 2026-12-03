@@ -1,3 +1,10 @@
+---
+title: "2 Parameters File Keywords"
+description: "The appobj field indicates the name of the application object. All geodes with appl set under type (see below) must have an appobj entry. The name argument should be the name of the object of GenApplicationClass specified in the"
+category: "Routines"
+tags: [sdk-docs, routines]
+---
+
 # 2 Parameters File Keywords
 
 ----------

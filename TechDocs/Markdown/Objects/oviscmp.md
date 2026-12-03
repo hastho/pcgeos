@@ -1,3 +1,10 @@
+---
+title: "24 VisComp"
+description: "VisCompClass allows visible objects to have children. VisComp objects are the grouping elements within visible object trees."
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 24 VisComp
 **VisCompClass** allows visible objects to have children. VisComp objects are 
 the grouping elements within visible object trees.

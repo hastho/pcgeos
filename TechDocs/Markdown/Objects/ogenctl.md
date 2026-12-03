@@ -1,3 +1,10 @@
+---
+title: "12 Generic UI Controllers"
+description: "Many applications will create their menus and dialog boxes from scratch, using various GenInteraction and GenTrigger objects. Several system components, however, use a standard base format across all applications. For these components,"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 12 Generic UI Controllers
 Many applications will create their menus and dialog boxes from scratch, 
 using various GenInteraction and GenTrigger objects. Several system 

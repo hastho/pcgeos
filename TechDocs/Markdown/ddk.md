@@ -1,6 +1,11 @@
 ---
 nav_order: 9
+title: "Driver Development"
+description: "1 Driver Development Basics"
+category: "overview"
+tags: [sdk-docs, overview]
 ---
+
 ### Driver Development
 
 **[1 Driver Development Basics](Ddk/ddkbasics.md)**  
