@@ -66,12 +66,9 @@ jobs:
 
       - name: Debug tool module build
         run: |
-          echo "== resolution chain for bcmp.o (normal syspath) =="
-          ( cd Installed/Tools/compat && pmake -k -I"$PWD" -d ms all 2>&1 \
-            | grep -nE "Found (geos|gpath|tool)\.mk|Suff_FindDeps \(linux\.md/bcmp\.o\)|trying bcmp|applying \.c|\.PATH|Undefined variable|Suffix '.*' not defined" \
-            | head -25 ) || true
-          echo "== variables as pmake sees them =="
-          ( cd Installed/Tools/compat && pmake -k -I"$PWD" -V INSTALL_DIR -V DEVEL_DIR -V ROOT_DIR all 2>&1 | head -6 ) || true
+          printf '#include <geos.mk>\n#include <gpath.mk>\nprobe:\n\t@echo "PROBE INSTALL_DIR=$(INSTALL_DIR)"\n\t@echo "PROBE SUBDIR=$(SUBDIR)"\n\t@echo "PROBE DEVEL_DIR=$(DEVEL_DIR)"\n\t@ls -la "$(INSTALL_DIR)/bcmp.c" 2>&1 || true\n' > Installed/Tools/compat/probe.mk
+          ( cd Installed/Tools/compat && pmake -k -I"$PWD" -f probe.mk probe 2>&1 | head -20 ) || true
+          rm -f Installed/Tools/compat/probe.mk
 
       - name: Build SDK tools
         run: |
