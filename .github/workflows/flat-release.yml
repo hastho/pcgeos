@@ -1,0 +1,140 @@
+name: Flat ensemble artifact
+
+# Builds the classic flat NC ensemble and publishes it as the
+# pcgeos-ensemble_nc.zip release asset (tag CI-latest). Upstream
+# publishes the GFS install under the same name since the split-setup
+# rework; this workflow keeps the classic flat artifact available for
+# pipelines that expect the flat layout (for example pigeos).
+#
+# Flat contract, asserted by bin/verify-flat.sh after assembly:
+#   plain system/userdata/world directories, ENSEMBLE.BAT boots the
+#   loader directly, exactly one editable GEOS.INI, no NET.INI or
+#   GFS.INI, no INI includes, no GFS image files.
+#
+# Artifact contract (matches the pre-rework flat artifact):
+#   lowercase ensemble/ root; ENSEMBLE.BAT, GO.BAT and VERSION.TXT keep
+#   their case, everything else is lowercased after assembly.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths-ignore:
+      - 'TechDocs/**'
+      - '*.md'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: flat-artifact
+  cancel-in-progress: false
+
+jobs:
+  flat-nc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+
+    steps:
+      - name: Check out fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Host prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y perl sed wget unzip
+
+      - name: Open Watcom (pinned snapshot)
+        run: |
+          mkdir -p "$HOME/watcom"
+          wget -q -O /tmp/ow.tar.gz \
+            https://github.com/open-watcom/open-watcom-v2/releases/download/2020-12-01-Build/ow-snapshot.tar.gz
+          tar -xzf /tmp/ow.tar.gz -C "$HOME/watcom"
+          echo "WATCOM=$HOME/watcom" >> "$GITHUB_ENV"
+          echo "ROOT_DIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "LOCAL_ROOT=$HOME" >> "$GITHUB_ENV"
+          echo "$WATCOM/binl:$GITHUB_WORKSPACE/bin" >> "$GITHUB_PATH"
+
+      - name: Build pmake
+        run: |
+          ( cd Tools/pmake/pmake && wmake install )
+          test -x bin/pmake
+
+      - name: Build SDK tools
+        run: |
+          ( cd Installed/Tools && pmake install -L "$(nproc)" )
+          for t in pmake glue goc uic makedpnd mkmf esp loc grev cvtpcx; do
+            test -x "bin/$t" || { echo "missing tool: $t"; exit 1; }
+          done
+
+      - name: Build target tree (EC pass for library definitions)
+        run: |
+          ( cd Installed && pmake -L "$(nproc)" )
+
+      - name: Build target tree (NC pass)
+        run: |
+          ( cd Installed && pmake -n -L "$(nproc)" )
+
+      - name: Assemble flat NC ensemble
+        run: |
+          mkdir -p "$HOME/gbuild"
+          rm -rf "$HOME/gbuild"
+          ( cd Tools/build/product/bbxensem/Scripts && \
+            printf 'nt\nn\nn\ny\nn\n%s\n' "$HOME/gbuild" | perl -I. buildbbx.pl )
+          test -f "$HOME/gbuild/localpc/ENSEMBLE/ENSEMBLE.BAT"
+
+      - name: Lowercase to the artifact contract
+        run: |
+          python3 - << 'EOF'
+          import os
+          root = os.path.join(os.environ['LOCAL_ROOT'], 'gbuild/localpc/ENSEMBLE')
+          keep = {'ENSEMBLE.BAT', 'GO.BAT', 'VERSION.TXT'}
+          for dirpath, dirnames, filenames in os.walk(root, topdown=False):
+              for name in filenames + dirnames:
+                  if name in keep:
+                      continue
+                  low = name.lower()
+                  if low != name:
+                      src = os.path.join(dirpath, name)
+                      dst = os.path.join(dirpath, low)
+                      if os.path.exists(dst):
+                          print('COLLISION:', src, '->', dst)
+                          continue
+                      os.rename(src, dst)
+          os.rename(root, os.path.join(os.path.dirname(root), 'ensemble'))
+          EOF
+          test -f "$HOME/gbuild/localpc/ensemble/geos.ini"
+
+      - name: Verify the flat invariant
+        run: |
+          bin/verify-flat.sh "$HOME/gbuild/localpc/ensemble"
+
+      - name: Package
+        run: |
+          ( cd "$HOME/gbuild/localpc" && \
+            zip -qr "$GITHUB_WORKSPACE/pcgeos-ensemble_nc.zip" ensemble )
+          unzip -l "$GITHUB_WORKSPACE/pcgeos-ensemble_nc.zip" | tail -2
+          unzip -l "$GITHUB_WORKSPACE/pcgeos-ensemble_nc.zip" | \
+            grep -E "ensemble/ENSEMBLE.BAT|ensemble/geos.ini|ensemble/loader.exe|ensemble/system/ui.geo|ensemble/world/write.geo" \
+            || { echo "artifact contract check failed"; exit 1; }
+
+      - name: Publish CI-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete CI-latest --yes --cleanup-tag || true
+          sleep 3
+          gh release create CI-latest \
+            --title "CI-latest (classic flat build)" \
+            --notes "Automated classic flat NC ensemble.
+
+          Replaces the upstream GFS-based artifact of the same name for
+          pipelines that expect the flat layout: lowercase ensemble/
+          root, plain system/userdata/world directories, one editable
+          GEOS.INI, no NET.INI/GFS.INI, no GFS image or setup step.
+          VGA loader with splash screen. Generated from fork master
+          ${GITHUB_SHA}." \
+            --prerelease \
+            "$GITHUB_WORKSPACE/pcgeos-ensemble_nc.zip"
