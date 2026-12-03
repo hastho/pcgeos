@@ -1558,12 +1558,6 @@ IF (nt && fg == "") {
 
 
 		#
-		#
-		# NET.INI
-		#
-
-		TEMPLATE Tools/build/product/bbxensem/Template/{dbcs}/net{ec}.ini LOCALPC
-
 
 		#
 		# Classic root boot files
