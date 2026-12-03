@@ -35,11 +35,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
 
+    defaults:
+      run:
+        # The geos.mk DEVEL_DIR/SUBDIR arithmetic (greedy expr over
+        # ROOT_DIR:T) breaks when the checkout root name appears twice
+        # in the path, as with the Actions default work/<repo>/<repo>.
+        # A checkout path named "geos" keeps the root tail unique.
+        working-directory: geos
+
     steps:
       - name: Check out fork
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          path: geos
 
       - name: Host prerequisites
         run: |
@@ -53,22 +62,16 @@ jobs:
             https://github.com/open-watcom/open-watcom-v2/releases/download/2020-12-01-Build/ow-snapshot.tar.gz
           tar -xzf /tmp/ow.tar.gz -C "$HOME/watcom"
           echo "WATCOM=$HOME/watcom" >> "$GITHUB_ENV"
-          echo "ROOT_DIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "ROOT_DIR=$GITHUB_WORKSPACE/geos" >> "$GITHUB_ENV"
           echo "LOCAL_ROOT=$HOME" >> "$GITHUB_ENV"
           # PATH entries must use literal values here: variables written
           # to GITHUB_ENV only apply to later steps.
-          echo "$HOME/watcom/binl:$GITHUB_WORKSPACE/bin" >> "$GITHUB_PATH"
+          echo "$HOME/watcom/binl:$GITHUB_WORKSPACE/geos/bin" >> "$GITHUB_PATH"
 
       - name: Build pmake
         run: |
           ( cd Tools/pmake/pmake && wmake install )
           test -x bin/pmake
-
-      - name: Debug tool module build
-        run: |
-          printf '#include <geos.mk>\n#include <gpath.mk>\nprobe:\n\t@echo "PROBE INSTALL_DIR=$(INSTALL_DIR)"\n\t@echo "PROBE SUBDIR=$(SUBDIR)"\n\t@echo "PROBE DEVEL_DIR=$(DEVEL_DIR)"\n\t@ls -la "$(INSTALL_DIR)/bcmp.c" 2>&1 || true\n' > Installed/Tools/compat/probe.mk
-          ( cd Installed/Tools/compat && pmake -k -I"$PWD" -f probe.mk probe 2>&1 | head -20 ) || true
-          rm -f Installed/Tools/compat/probe.mk
 
       - name: Build SDK tools
         run: |
