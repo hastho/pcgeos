@@ -66,14 +66,12 @@ jobs:
 
       - name: Debug tool module build
         run: |
-          echo "== tool.mk / geos.mk candidates =="
-          ls -la Include/tool.mk Include/Win32/tool.mk Include/geos.mk Include/Win32/geos.mk 2>&1 || true
-          echo "== compiled-in syspath hints =="
-          strings bin/pmake | grep -iE "Include" | head -5 || true
-          echo "== single module, parse debug (first 60 lines) =="
-          ( cd Installed/Tools/compat && pmake -k -I"$PWD" -d ms all 2>&1 | head -60 ) || true
-          echo "== retry with explicit -I $ROOT_DIR/Include =="
-          ( cd Installed/Tools/compat && pmake -k -I"$PWD" -I"$ROOT_DIR/Include" all 2>&1 | tail -5 ) || true
+          echo "== resolution chain for bcmp.o (normal syspath) =="
+          ( cd Installed/Tools/compat && pmake -k -I"$PWD" -d ms all 2>&1 \
+            | grep -nE "Found (geos|gpath|tool)\.mk|Suff_FindDeps \(linux\.md/bcmp\.o\)|trying bcmp|applying \.c|\.PATH|Undefined variable|Suffix '.*' not defined" \
+            | head -25 ) || true
+          echo "== variables as pmake sees them =="
+          ( cd Installed/Tools/compat && pmake -k -I"$PWD" -V INSTALL_DIR -V DEVEL_DIR -V ROOT_DIR all 2>&1 | head -6 ) || true
 
       - name: Build SDK tools
         run: |
