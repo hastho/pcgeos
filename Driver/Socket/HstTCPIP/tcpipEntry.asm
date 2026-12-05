@@ -1283,16 +1283,31 @@ EC <		call	ECCheckIPAddr				>
 		pop	bx
 
 		cmp	al, 0
-		jz	ok
-		stc
-		jc	errorDestroy
+		jne	hostFailed
 			
-	; 
-	; Send confirmation of data connect request.  Okay to 
-	; keep socket info block locked.  Client should not be
-	; calling us back for anything.
 	;
-ok:
+	; The host accepted the connect request, but acceptance is not
+	; completion: the connection may already have failed (refused
+	; ports fail instantly on a local stack).  Ask the host whether
+	; the connection is actually up before we confirm it.  Only
+	; confirming a verified connection stops SocketConnect from
+	; reporting success for a dead connection, and later sends on
+	; it from silently discarding data.
+	;
+		push	bx
+		mov	si, bx
+		mov	ax, HIF_NC_CONNECTED
+		call	HostIfCall
+		pop	bx
+
+		tst	al				; host says failure?
+		jnz	hostFailed
+
+	; 
+	; Verified connection: send confirmation of data connect
+	; request.  Okay to keep socket info block locked.  Client
+	; should not be calling us back for anything.
+	;
 		push	bx
 		mov	ax, bx
 		mov	bx, handle dgroup
@@ -1303,16 +1318,16 @@ ok:
 		call	PROCCALLFIXEDORMOVABLE_PASCAL
 		pop	bx
 
-		mov	si, bx
-		mov	ax, HIF_NC_CONNECTED
-		call	HostIfCall
-
 		clc
 		jmp	exit	
 
-errorDestroy:
-		mov	cx, bx				; cx = connection handle
-		;call	TSocketDestroyConnection
+hostFailed:
+		;
+		; Replace the raw HostIf status (meaningless as a
+		; SocketDrError) with a real driver error so the Socket
+		; library maps a sane SocketError for the client.
+		;
+		mov	ax, SDE_CONNECTION_TIMEOUT
 		stc
 exit:		
 		.leave
