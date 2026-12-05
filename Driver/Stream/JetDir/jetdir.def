@@ -1,0 +1,77 @@
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+PROJECT:	PC GEOS
+MODULE:	JetDirect port driver
+FILE:		jetdir.def
+
+AUTHOR:	Thomas Hass, Dec 2026
+
+DESCRIPTION:
+	Header for the jetdir driver.  Modeled on the file stream
+	driver (filestr), which is the closest working template for
+	a spooler port driver.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+_Driver		= 1
+
+;
+; Standard include files
+;
+include	geos.def
+include	heap.def
+include	geode.def
+include	resource.def
+include	ec.def
+include	driver.def
+include	system.def
+include	sysstats.def
+include	timer.def
+
+include	Internal/semInt.def
+include	Internal/interrup.def
+include	Internal/dos.def
+DefDriver	Internal/fileStDr.def
+UseDriver	Internal/strDrInt.def
+
+	.ioenable		; We're a driver, so we can use these things
+
+;------------------------------------------------------------------------------
+;			     Structures
+;------------------------------------------------------------------------------
+
+JETDIR_HOST_SIZE	equ 16		; dotted-quad host string (max 15
+					;  chars plus null)
+
+JetDirData	struct	
+    JDD_engine	word	-1		; unit number to use with stream
+					;  driver (-1 when slot free)
+    JDD_host	byte	JETDIR_HOST_SIZE dup(0) ; host from customPortData
+    JDD_port	word	0		; TCP port from customPortData
+JetDirData	ends
+
+NUM_JDD_ENTRIES	equ 4			; 4 should be plenty
+
+JETDIR_DEFAULT_PORT	equ 9100	; JetDirect/raw TCP port
+
+; customPortData is typed by a person: size of the block the spooler
+; hands to DR_STREAM_OPEN (size CPP_info), and the reasons a value is
+; rejected (jdParseErr).
+JETDIR_PARAM_SIZE	equ	128
+
+JETDIR_PE_OK		equ	0	; accepted
+JETDIR_PE_BAD_HOST	equ	1	; not four dotted decimal octets
+JETDIR_PE_OCTET_RANGE	equ	2	; octet above 255 or over 3 digits
+JETDIR_PE_PORT_RANGE	equ	3	; port above 65535 or over 5 digits
+JETDIR_PE_BAD_PORT	equ	4	; port missing its digits or zero
+JETDIR_PE_TRAILING	equ	5	; other text after the value
+JETDIR_PE_NO_END	equ	6	; no NUL inside the parameter block
+
+;------------------------------------------------------------------------------
+;			     FATAL ERRORS
+;------------------------------------------------------------------------------
+
+if	ERROR_CHECK
+CANNOT_READ_FROM_JETDIRECT_STREAM				enum FatalErrors
+
+INVALID_FUNCTION						enum FatalErrors
+endif

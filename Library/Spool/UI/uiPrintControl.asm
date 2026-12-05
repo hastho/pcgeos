@@ -3719,6 +3719,7 @@ portTable	PortInfo	\
 	<"LP", PPT_PARALLEL>,
 	<"CO", PPT_SERIAL>,
 	<"CU", PPT_CUSTOM>,
+	<"HP", PPT_CUSTOM>,			; HPJD (raw TCP 9100) port
 	<"UN", PPT_NOTHING>
 
 
@@ -3887,12 +3888,22 @@ DESTROYED:	ax, bx, cx, dx
 SIDE EFFECTS:	
 
 PSEUDO CODE/STRATEGY:
-		
+	The value is read as text first.  Anything that does not start
+	with "{" is taken literally, so an address can be written in
+	plain ASCII ("127.0.0.1:9100").  A value that starts with "{" is
+	a hex blob, the form InitFileWriteData produces (used by the IR
+	port driver for a device nickname); it is decoded to binary by
+	InitFileReadData as before.
+
+	No local variables here: bp is the frame pointer and carries the
+	buffer size (IFRF_SIZE) during the kernel calls.
+
 
 REVISION HISTORY:
 	Name	Date		Description
 	----	----		-----------
 	ardeb	5/31/95		Initial version
+	Thomas Hass	12/2026		Plain text values, hex blob keeps working
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 customDataStr	char	'customPortData', 0
@@ -3914,12 +3925,34 @@ PrinterGetCustomPortData proc	near
 	endif
 		pop	di
 	;
-	; Now fetch the data from the ini file, if it's there.
+	; Fetch the value from the ini file, if it's there.
 	;
+		clr	bx				; first pass: read text
+start:
+		lea	di, ss:[JP_portInfo].PPI_params.PP_custom.CPP_info
+		mov	cx, size CPP_info/2
+		clr	ax
+		push	di
+		rep	stosw
+	if size CPP_info and 1
+		stosb
+	endif
+		pop	di
 		mov	cx, cs
-		mov	dx, offset customDataStr
 		mov	bp, size CPP_info
-		call	InitFileReadData
+		tst	bx
+		jnz	hexBlob
+		mov	dx, offset customDataStr
+		call	InitFileReadString		; es:di <- text, NUL ended
+		jc	done				; key not there
+		cmp	{char}es:[di], '{'
+		jne	done				; plain text: keep it
+		mov	bx, offset customDataStr	; second pass: hex blob
+		jmp	start
+hexBlob:
+		mov	dx, bx
+		call	InitFileReadData		; decode hex pairs to binary
+done:
 		.leave
 		ret
 PrinterGetCustomPortData endp

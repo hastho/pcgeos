@@ -429,6 +429,15 @@ DBCS <		cmp	{wchar} es:[di], 'L'				>
 SBCS <		cmp	{byte} es:[di]+1, 'U'				>
 DBCS <		cmp	{byte} es:[di][1*(size wchar)], 'U'		>
 		je	custom
+
+	;
+	; Compare 1st byte against "H" for HPJD (HP JetDirect raw
+	; TCP printer port), which rides the custom port mechanism.
+	;
+		
+SBCS <		cmp	{byte} es:[di], 'H'				>
+DBCS <		cmp	{wchar} es:[di], 'H'				>
+		je	custom
 		
 		mov	ax, PPT_SERIAL
 		add	bx, SERIAL_COM1 - PARALLEL_LPT1

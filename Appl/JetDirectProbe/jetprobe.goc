@@ -1,0 +1,654 @@
+/***********************************************************************
+ *
+ * PROJECT:      PC GEOS
+ * MODULE:       JetDirectProbe
+ * FILE:         jetprobe.goc
+ *
+ * AUTHOR:       Thomas Hass
+ *
+ * REVISION HISTORY:
+ *      Name            Date            Description
+ *      ----            ----            -----------
+ *      Thomas Hass    12/2026         Initial version
+ *
+ * DESCRIPTION:
+ *      Minimal TCP connectivity probe (Milestone 0 of the JetDirect
+ *      printer-port project). Opens a TCP client connection to a
+ *      numeric IPv4 address and port, sends one fixed payload line,
+ *      closes the connection, and reports the result on the status
+ *      line.
+ *
+ *      Two entry points share one code path:
+ *        - the "Send test payload" trigger (interactive, uses the
+ *          host/port fields, overridden by GEOS.INI keys when the
+ *          "JetDirectProbe" category defines them);
+ *        - JetProbeAutoRun(), a zero-argument function intended for
+ *          "swat: call-patient JetProbeAutoRun" so the whole probe
+ *          can run headless. It returns the numeric result code also
+ *          shown in the status line.
+ *
+ *      Result codes (word; 0 means success):
+ *        0      success, payload sent and connection closed
+ *        0xF001 host too long / invalid text (digits and dots only)
+ *        0xF002 port invalid (not 1-65535)
+ *        0xF003 SocketResolve failed
+ *        0xFF00 + SocketError    SocketConnect failed
+ *        0xFE00 + SocketError    SocketSend failed
+ *        0xFD00 + SocketError    SocketClose failed after a good send
+ *
+ *      This is a diagnostic tool. It is not a printer driver and it
+ *      does not interpret printer data. It uses only the verified
+ *      PC/GEOS socket API (CInclude/socket.goh), following the
+ *      patterns of Appl/SDK_C/Talk and Wmg3Ftp/wmg3ftp.goc.
+ *
+ ***********************************************************************/
+
+/***********************************************************************
+ *      Include files
+ ***********************************************************************/
+    @include <stdapp.goh>
+    @include <socket.goh>
+    #include <sockmisc.h>
+    #include <initfile.h>
+
+/***********************************************************************
+ *      Constants
+ ***********************************************************************/
+    /* SocketConnect timeout, in system ticks (10 seconds). The probe
+     * must never wait forever. */
+    #define JETPROBE_TIMEOUT          (10 * 60)
+
+    /* Default destination port in the resolved-address template. */
+    #define JETPROBE_DEFAULT_PORT     9100
+
+    /* Field length limits. Host buffer is sized to the INI string
+     * limit so a long INI value can never overflow it. */
+    #define JETPROBE_HOST_FIELD_MAX   46
+    #define JETPROBE_HOST_BUFFER_SIZE MAX_IP_ADDR_STRING_LENGTH_ZT
+
+    #define C_NULL_CHAR               0
+
+    /* Result-code bases. 16-bit target: no long arithmetic, so codes
+     * are encoded in a word (base + SocketError, 0 = success). */
+    #define JETPROBE_CODE_INVALID_HOST 0xF001
+    #define JETPROBE_CODE_INVALID_PORT 0xF002
+    #define JETPROBE_CODE_RESOLVE     0xF003
+    #define JETPROBE_CODE_CONNECT     0xFF00
+    #define JETPROBE_CODE_SEND        0xFE00
+    #define JETPROBE_CODE_CLOSE       0xFD00
+
+/***********************************************************************
+ *      Class definitions
+ ***********************************************************************/
+    @class JetProbeProcessClass, GenProcessClass;
+
+    /* Sent by the "Send test payload" trigger. Handler runs the whole
+     * probe sequence synchronously. */
+    @message void MSG_JETPROBE_SEND();
+
+    @endc;
+
+    @classdecl JetProbeProcessClass, neverSaved;
+
+/***********************************************************************
+ *      Address structures
+ *
+ *      The socket library resolves an "unresolved address" (link
+ *      parameters plus the IP as a dotted-quad string) into a
+ *      resolved address that follows the SocketAddress structure.
+ *      Verified pattern: Wmg3Ftp/wmg3ftp.goc lines 66-90, 634-673.
+ ***********************************************************************/
+typedef struct {
+    TcpAccPntExtendedAddress    UTA_link;
+    TCHAR                       UTA_ip[MAX_IP_ADDR_STRING_LENGTH];
+} UnresolvedTCPAddress;
+
+typedef struct {
+    SocketAddress               RTA_sock;
+    TcpAccPntResolvedAddress    RTA_addr;
+} ResolvedTCPAddress;
+
+char tcpDomain[] = "TCPIP";
+
+/* Access point 1 is the default LAN access point (Wmg3Ftp line 647). */
+ResolvedTCPAddress hostaddr = {
+    {
+        { JETPROBE_DEFAULT_PORT, MANUFACTURER_ID_SOCKET_16BIT_PORT },
+        (sizeof tcpDomain - 1),
+        tcpDomain,
+        0
+    }
+};
+
+UnresolvedTCPAddress hostname;
+
+/* Fixed payload. sizeof - 1 excludes the terminating null: the CRLF
+ * pair is part of the payload and must appear in the capture. */
+char payload[] = "PCGEOS-JETDIRECT-PROBE-001\r\n";
+
+/***********************************************************************
+ *      UI Object Resources
+ ***********************************************************************/
+
+/***********************************************************************
+ *      AppResource Resource
+ ***********************************************************************/
+@start AppResource;
+
+@object GenApplicationClass JetProbeApp = {
+    GI_visMoniker = list { @JetProbeTextMoniker };
+    GI_comp = @JetProbePrimary;
+    gcnList( MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS ) =
+        @JetProbePrimary;
+}
+
+@visMoniker JetProbeTextMoniker = "JetDirect Probe";
+
+@end AppResource;
+
+/***********************************************************************
+ *      Interface Resource
+ ***********************************************************************/
+@start Interface;
+
+@object GenPrimaryClass JetProbePrimary = {
+    GI_comp = @JetProbeHostLabel,
+              @JetProbeHostText,
+              @JetProbePortLabel,
+              @JetProbePortText,
+              @JetProbeSendTrigger,
+              @JetProbeStatusText;
+}
+
+@object GenInteractionClass JetProbeHostLabel = {
+    GI_visMoniker = "Host (numeric IPv4):";
+}
+
+@object GenTextClass JetProbeHostText = {
+    GTXI_text = "127.0.0.1";
+    GTXI_maxLength = JETPROBE_HOST_FIELD_MAX;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+}
+
+@object GenInteractionClass JetProbePortLabel = {
+    GI_visMoniker = "TCP port:";
+}
+
+@object GenTextClass JetProbePortText = {
+    GTXI_text = "9100";
+    GTXI_maxLength = 6;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+}
+
+@object GenTriggerClass JetProbeSendTrigger = {
+    GI_visMoniker = 'S', "Send test payload";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_JETPROBE_SEND;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+@object GenTextClass JetProbeStatusText = {
+    GTXI_text = "Ready. Press Alt-S to probe.";
+    GTXI_maxLength = 60;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+}
+
+@end Interface;
+
+/***********************************************************************
+ *      Helper code
+ ***********************************************************************/
+
+/***********************************************************************
+ *  FUNCTION:   JetProbeUtoa
+ *  SYNOPSIS:   Convert an unsigned value to decimal text. Avoids a
+ *              dependency on the AnsiC library. Returns the buffer.
+ ***********************************************************************/
+static char *
+JetProbeUtoa(word value, char *buffer)
+{
+    char work[6];
+    byte i;
+    byte j;
+
+    i = 0;
+    do {
+        work[i] = '0' + (char)(value % 10);
+        value = value / 10;
+        i++;
+    } while (value != 0);
+
+    j = 0;
+    while (i > 0) {
+        i--;
+        buffer[j] = work[i];
+        j++;
+    }
+    buffer[j] = C_NULL_CHAR;
+
+    return buffer;
+}
+
+/***********************************************************************
+ *  FUNCTION:   JetProbeCopyText
+ *  SYNOPSIS:   Copy a null-terminated string with a bound.
+ *  DESCRIPTION: Returns the number of characters copied (no null).
+ ***********************************************************************/
+static word
+JetProbeCopyText(char *dest, const char *src, word destSize)
+{
+    word count;
+
+    count = 0;
+    while ((count < destSize - 1) && (src[count] != C_NULL_CHAR)) {
+        dest[count] = src[count];
+        count++;
+    }
+    dest[count] = C_NULL_CHAR;
+
+    return count;
+}
+
+/***********************************************************************
+ *  FUNCTION:   JetProbeTrimInPlace
+ *  SYNOPSIS:   Strip leading and trailing blanks, tabs, CR and LF.
+ *  DESCRIPTION: InitFileReadStringBuffer hands back the raw value text;
+ *               padding and the line's CR must not reach the IPv4
+ *               validator or the port parser.
+ ***********************************************************************/
+static void
+JetProbeTrimInPlace(char *text)
+{
+    char *start;
+    char *end;
+
+    start = text;
+    while ((*start == ' ') || (*start == '\t')) {
+        start++;
+    }
+
+    end = start;
+    while (*end != C_NULL_CHAR) {
+        end++;
+    }
+    while ((end != start) && ((end[-1] == ' ') || (end[-1] == '\t') ||
+                              (end[-1] == '\r') || (end[-1] == '\n'))) {
+        end--;
+    }
+    *end = C_NULL_CHAR;
+
+    if (start != text) {
+        JetProbeCopyText(text, start, JETPROBE_HOST_BUFFER_SIZE);
+    }
+}
+
+/***********************************************************************
+ *  FUNCTION:   JetProbeValidIPv4Text
+ *  SYNOPSIS:   Reject anything that is not a plain dotted-quad string.
+ *  DESCRIPTION: The probe must not depend on DNS. Accepts digits and
+ *               dots only, with a sane length and at least one dot.
+ *               The TCPIP driver still performs the real parse.
+ ***********************************************************************/
+static Boolean
+JetProbeValidIPv4Text(char *text)
+{
+    char *p;
+    byte digits;
+    byte dots;
+
+    p = text;
+    digits = 0;
+    dots = 0;
+
+    while (*p != C_NULL_CHAR) {
+        if ((*p < '0') || (*p > '9')) {
+            if (*p != '.') {
+                return FALSE;
+            }
+            dots++;
+        } else {
+            digits++;
+        }
+        p++;
+    }
+
+    if ((digits == 0) || (dots == 0) || (dots > 3)) {
+        return FALSE;
+    }
+    if ((digits + dots) > 15) {
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/***********************************************************************
+ *  FUNCTION:   JetProbeParsePort
+ *  SYNOPSIS:   Parse a decimal TCP port from text.
+ *  DESCRIPTION: Returns the port (1-65535) or 0 when the text is not
+ *               a valid port number.
+ ***********************************************************************/
+static word
+JetProbeParsePort(char *text)
+{
+    char *p;
+    word value;
+
+    p = text;
+    value = 0;
+
+    if (*p == C_NULL_CHAR) {
+        return 0;
+    }
+
+    while (*p != C_NULL_CHAR) {
+        if ((*p < '0') || (*p > '9')) {
+            return 0;
+        }
+        value = (word)(value * 10 + (*p - '0'));
+        p++;
+    }
+
+    return value;
+}
+
+/***********************************************************************
+ *  FUNCTION:   JetProbeStatus
+ *  SYNOPSIS:   Show the probe result code on the status line.
+ *  DESCRIPTION: Pass the JetProbeRun result code. Codes with a text
+ *               base ending in a space also print the number.
+ ***********************************************************************/
+static void
+JetProbeStatus(word code)
+{
+    char buffer[40];
+    char number[8];
+    char *p;
+    char *q;
+
+    if (code == 0) {
+        p = "OK sent closed";
+    } else if (code == JETPROBE_CODE_INVALID_HOST) {
+        p = "Host invalid";
+    } else if (code == JETPROBE_CODE_INVALID_PORT) {
+        p = "Port invalid";
+    } else if (code == JETPROBE_CODE_RESOLVE) {
+        p = "Resolve failed";
+    } else if (code >= JETPROBE_CODE_CONNECT) {
+        p = "Connect failed ";
+    } else if (code >= JETPROBE_CODE_SEND) {
+        p = "Send failed ";
+    } else if (code >= JETPROBE_CODE_CLOSE) {
+        p = "Close failed ";
+    } else {
+        p = "Failure ";
+    }
+
+    q = buffer;
+    while (*p != C_NULL_CHAR) {
+        *q = *p;
+        q++;
+        p++;
+    }
+
+    if (*(q - 1) == ' ') {
+        JetProbeUtoa(code, number);
+        p = number;
+        while (*p != C_NULL_CHAR) {
+            *q = *p;
+            q++;
+            p++;
+        }
+    }
+    *q = C_NULL_CHAR;
+
+    /* No MSG_GEN_TEXT_SET_TEXT prototype exists for GOC; the verified
+     * pattern (SDK Talk) is the VisText message, length 0 means the
+     * string is null-terminated. */
+    @call JetProbeStatusText::MSG_VIS_TEXT_REPLACE_ALL_PTR(buffer, 0);
+}
+
+/***********************************************************************
+ *  FUNCTION:   JetProbeRun
+ *  SYNOPSIS:   Run one full probe cycle with the given destination.
+ *  DESCRIPTION: Resolve, connect, send the fixed payload, close.
+ *               Returns the numeric result code (see file header).
+ *  STRATEGY:   Synchronous. SocketConnect carries a finite tick
+ *               timeout, so the call always returns and the UI is
+ *               blocked only for a bounded time. The payload buffer
+ *               is a fixed global and stays valid until SocketSend
+ *               returns.
+ ***********************************************************************/
+static word
+JetProbeRun(char *hostText, word port, word ap)
+{
+    Socket sock;
+    SocketError err;
+    word hostChars;
+
+    /*
+     * Build the unresolved TCP address: default access point plus the
+     * dotted-quad string (verified pattern: Wmg3Ftp lines 641-649).
+     */
+    hostname.UTA_link.TAPEA_linkSize =
+        sizeof(hostname.UTA_link.TAPEA_linkType) +
+        sizeof(hostname.UTA_link.TAPEA_accPntID);
+    hostname.UTA_link.TAPEA_linkType = LT_ID;
+    hostname.UTA_link.TAPEA_accPntID = ap;
+
+    hostChars = JetProbeCopyText((char *)hostname.UTA_ip, hostText,
+                                 MAX_IP_ADDR_STRING_LENGTH);
+
+    hostaddr.RTA_sock.SA_port.SP_port = port;
+
+    /*
+     * Resolve. The returned size is 0 on failure; ThreadGetError is
+     * known to report stale values here (Wmg3Ftp line 673), so trust
+     * the size only.
+     */
+    hostaddr.RTA_sock.SA_addressSize = SocketResolve(
+        tcpDomain,
+        (byte *)&hostname,
+        sizeof(hostname.UTA_link) + hostChars * sizeof(TCHAR),
+        (byte *)&hostaddr.RTA_addr,
+        sizeof(hostaddr.RTA_addr));
+
+    if (hostaddr.RTA_sock.SA_addressSize == 0) {
+        return JETPROBE_CODE_RESOLVE;
+    }
+
+    /*
+     * Open the TCP connection. Blocking, finite timeout.
+     */
+    sock = SocketCreate(SDT_STREAM);
+
+    err = SocketConnect(sock, (SocketAddress *)&hostaddr,
+                        JETPROBE_TIMEOUT);
+    if (err != SE_NORMAL) {
+        SocketClose(sock);
+        return (word)(JETPROBE_CODE_CONNECT + (word)err);
+    }
+
+    /*
+     * Send the fixed payload once. SocketSend reports success only,
+     * no byte counts, so a clean return means the whole buffer was
+     * accepted.
+     */
+    err = SocketSend(sock, payload, sizeof(payload) - 1,
+                     (SocketSendFlags)0, (SocketAddress *)0);
+    if (err != SE_NORMAL) {
+        SocketClose(sock);
+        return (word)(JETPROBE_CODE_SEND + (word)err);
+    }
+
+    /*
+     * Half-close, then close fully. A failed half-close (for example
+     * SE_CLOSE_SEND_NOT_SUPPORTED) must not leak the socket.
+     */
+    SocketCloseSend(sock);
+    err = SocketClose(sock);
+    if (err != SE_NORMAL) {
+        return (word)(JETPROBE_CODE_CLOSE + (word)err);
+    }
+
+    return 0;
+}
+
+/***********************************************************************
+ *  FUNCTION:   JetProbeProbeNow
+ *  SYNOPSIS:   Read the UI fields, apply GEOS.INI overrides, probe.
+ *  DESCRIPTION: INI category "JetDirectProbe", keys "host", "port"
+ *               and "ap" (access point id) override the defaults. This is the shared core
+ *               of both entry points. Returns the result code.
+ ***********************************************************************/
+/* PC/GEOS thread stacks are tiny: the big text buffers live in the
+ * data group, not on the stack. Safe here, one probe runs at a time. */
+static char hostBuf[JETPROBE_HOST_BUFFER_SIZE];
+static char iniHost[JETPROBE_HOST_BUFFER_SIZE];
+
+static word
+JetProbeProbeNow(void)
+{
+    char portBuf[12];
+    word len;
+    word port;
+    word dataSize;
+    word ap;
+    word result;
+
+    /*
+     * Fetch the destination from the UI fields.
+     */
+    len = @call JetProbeHostText::MSG_VIS_TEXT_GET_ALL_PTR(hostBuf);
+    if (len >= JETPROBE_HOST_BUFFER_SIZE) {
+        JetProbeStatus(JETPROBE_CODE_INVALID_HOST);
+        return JETPROBE_CODE_INVALID_HOST;
+    }
+    hostBuf[len] = C_NULL_CHAR;
+
+    len = @call JetProbePortText::MSG_VIS_TEXT_GET_ALL_PTR(portBuf);
+    if (len >= sizeof(portBuf)) {
+        JetProbeStatus(JETPROBE_CODE_INVALID_PORT);
+        return JETPROBE_CODE_INVALID_PORT;
+    }
+    portBuf[len] = C_NULL_CHAR;
+
+    port = JetProbeParsePort(portBuf);
+
+    /*
+     * INI overrides for headless testing (GEOS.INI is a plain text
+     * file on the host filesystem, so a test harness can set the
+     * destination without touching the UI). TRUE means "not found /
+     * error", so the field value stays in effect.
+     */
+    /* The buffer size travels in the low 12 bits of the flags word
+     * (IFRF_SIZE); a zero size makes the kernel allocate its own
+     * block and leave the caller buffer untouched. The kernel
+     * null-terminates what it copies; dataSize excludes that NUL. */
+    if (InitFileReadStringBuffer("JetDirectProbe", "host",
+                                 iniHost,
+                                 (InitFileReadFlags)JETPROBE_HOST_BUFFER_SIZE,
+                                 &dataSize) == FALSE) {
+        JetProbeTrimInPlace(iniHost);
+        JetProbeCopyText(hostBuf, iniHost, JETPROBE_HOST_BUFFER_SIZE);
+    }
+    if (InitFileReadInteger("JetDirectProbe", "port", &port) == TRUE) {
+        port = JetProbeParsePort(portBuf);
+    }
+    ap = 1;
+    if (InitFileReadInteger("JetDirectProbe", "ap", &ap) == TRUE) {
+        ap = 1;
+    }
+
+    if (port == 0) {
+        JetProbeStatus(JETPROBE_CODE_INVALID_PORT);
+        return JETPROBE_CODE_INVALID_PORT;
+    }
+    if (JetProbeValidIPv4Text(hostBuf) == FALSE) {
+        JetProbeStatus(JETPROBE_CODE_INVALID_HOST);
+        return JETPROBE_CODE_INVALID_HOST;
+    }
+
+    result = JetProbeRun(hostBuf, port, ap);
+    JetProbeStatus(result);
+
+    return result;
+}
+
+/***********************************************************************
+ *  FUNCTION:   JetProbeAutoRun
+ *  SYNOPSIS:   Headless entry point for swat "call-patient".
+ *  DESCRIPTION: Runs one probe cycle from INI values only (no UI
+ *               reads, no message sends, so it is safe to invoke with
+ *               swat "call-patient") and returns the numeric result
+ *               code in the usual return register before
+ *               call-patient's restore-state.
+ ***********************************************************************/
+word
+JetProbeAutoRun(void)
+{
+    word port;
+    word dataSize;
+    word ap;
+
+    /*
+     * Deliberately message-free: swat call.tcl warns that calling code
+     * which sends messages through call-patient is hazardous (a fatal
+     * CheckHandleLegal in COBJMESSAGE was seen that way). The
+     * destination comes from GEOS.INI only; the UI fields are not read.
+     */
+    if (InitFileReadStringBuffer("JetDirectProbe", "host", iniHost,
+                                 (InitFileReadFlags)JETPROBE_HOST_BUFFER_SIZE,
+                                 &dataSize) != FALSE) {
+        JetProbeCopyText(iniHost, "127.0.0.1",
+                         JETPROBE_HOST_BUFFER_SIZE);
+    } else {
+        JetProbeTrimInPlace(iniHost);
+    }
+    port = 9100;
+    if (InitFileReadInteger("JetDirectProbe", "port", &port) == TRUE) {
+        port = 9100;
+    }
+    ap = 1;
+    if (InitFileReadInteger("JetDirectProbe", "ap", &ap) == TRUE) {
+        ap = 1;
+    }
+
+    if (port == 0) {
+        return JETPROBE_CODE_INVALID_PORT;
+    }
+    if (JetProbeValidIPv4Text(iniHost) == FALSE) {
+        return JETPROBE_CODE_INVALID_HOST;
+    }
+
+    return JetProbeRun(iniHost, port, ap);
+}
+
+/***********************************************************************
+ *      Message handlers
+ ***********************************************************************/
+
+/***********************************************************************
+ *
+ *  MESSAGE:     MSG_JETPROBE_SEND
+ *
+ *  DESCRIPTION: Run one probe cycle from the trigger: resolve,
+ *               connect, send the fixed payload, close. Report the
+ *               result on the status line.
+ *
+ *  PARAMETERS:  none
+ *
+ *  KNOWN BUGS/SIDE EFFECTS/CAVEATS/IDEAS:
+ *               The UI thread waits during connect. Acceptable for a
+ *               bounded probe; a printer driver needs chunked pacing.
+ *
+ *  REVISION HISTORY:
+ *      Name            Date            Description
+ *      ----            ----            -----------
+ *      Thomas Hass    12/2026         Initial version
+ *
+ ***********************************************************************/
+@method JetProbeProcessClass, MSG_JETPROBE_SEND
+{
+    JetProbeProbeNow();
+}

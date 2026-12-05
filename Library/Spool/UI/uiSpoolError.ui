@@ -28,7 +28,7 @@ chunk	CurSpoolFileString = data { byte size JP_fname dup(0) }
 
 chunk	CurAppString = data { byte size JP_parent dup(0) }
 
-chunk	CurPrinterString = data { byte size JP_deviceName dup(0) }
+chunk	CurPrinterString = data { byte (size JP_deviceName + size wchar) dup(0) }
 
 chunk	CurPortString = data { byte size JP_deviceName dup(0) }
 

@@ -170,7 +170,12 @@ portOK:
 	; now set the connection info for the printer driver
 	;
 		mov	di, DR_PRINT_SET_STREAM
-		mov	cx, bx
+	;
+	; The notify call above may not preserve bx (a port driver's
+	; SetNotify replaces it with its engine token), so fetch the
+	; unit we saved earlier, as the other InitXxxPort routines do.
+	;
+		mov	cx, customParams.CPP_unit
 		mov	si, curJob.SJI_info.JP_portInfo.PPI_type
 		mov	dx, curJob.SJI_sHan	; pass stream handle
 		mov	bx, curJob.SJI_pstate
