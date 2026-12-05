@@ -34,7 +34,14 @@ typedef struct {
 void ShowProgressDialog(void) ;
 void HideProgressDialog(void) ;
 void Make8Dot3Name( char* shortpathname, char* pathname );
-char* _pascal my_fgets(char *buf, word n, FileHandle file) ;
+/* Read-ahead state for my_fgets, owned and zeroed by the caller. */
+typedef struct {
+    char FLR_buf[512] ;       /* read-ahead block */
+    word FLR_len ;            /* valid bytes in FLR_buf */
+    word FLR_pos ;            /* next byte to deliver */
+} FtpLineReader ;
+char* _pascal my_fgets(char *buf, word n, FileHandle file,
+                      FtpLineReader *reader) ;
 void SetTitleAndData(optr text, optr title, char *p_string) ;
 
 /*************************************************************************

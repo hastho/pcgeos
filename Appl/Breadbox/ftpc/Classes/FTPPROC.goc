@@ -1705,6 +1705,7 @@ word ParseSkip(char **p)
     MemHandle bufMem ;
     const word sizeBuffer = 1024 ;
     char *buf ;
+    FtpLineReader *reader ;   /* read-ahead state for my_fgets */
     Boolean isDir ;
     char *              p;
     char *              start;
@@ -1713,8 +1714,12 @@ word ParseSkip(char **p)
     word count ;
 
     @call fileList::MSG_META_SUSPEND() ;
-    bufMem = MemAlloc(sizeBuffer, HF_DYNAMIC, 0) ;
+    /* The line buffer and the read-ahead state share one heap block,
+       so no fixed dgroup buffer is needed. */
+    bufMem = MemAlloc(sizeBuffer + sizeof(FtpLineReader),
+            HF_DYNAMIC, HAF_ZERO_INIT) ;
     buf = MemLock(bufMem) ;
+    reader = (FtpLineReader *)(buf + sizeBuffer) ;
 
     TimerGetDateAndTime(&datetime) ;
 
@@ -1723,7 +1728,7 @@ word ParseSkip(char **p)
     /* Analyse the file from the beginning. */
     FilePos(dirFile, 0, FILE_POS_START);
 
-    while (my_fgets(buf, sizeBuffer, dirFile))
+    while (my_fgets(buf, sizeBuffer, dirFile, reader))
     {
         if (!LocalCmpStringsNoCase(buf, "tota", 4)) 
             continue;
@@ -2316,48 +2321,39 @@ void Make8Dot3Name(char* shortpathname, char* pathname)
  |    GB   10/04/98  Created
  |
  *-----------------------------------------------------------------------*/
-/* ATTENTION: my_fgets reads in blocks instead of single bytes.
-   The original byte-by-byte FileRead loop is broken under Open
-   Watcom: the _pascal convention for FileRead with mixed
-   int/word/Boolean parameters corrupts the file handle, causing
-   an infinite loop or crash (see bluewaysw/pcgeos#982).  Reading
-   a whole block per FileRead call avoids the per-call corruption.
-   The static read buffer keeps state between calls so lines that
-   span block boundaries are reassembled correctly. */
-static struct {
-    char rbuf[512] ;
-    word rlen ;
-    word rpos ;
-    FileHandle rfile ;
-} S_myFgetsState = {{0}, 0, 0, 0} ;
+/* my_fgets reads in blocks instead of single bytes.  The original
+   byte-by-byte FileRead loop is broken under Open Watcom: the
+   _pascal convention for FileRead with mixed int/word/Boolean
+   parameters corrupts the file handle, causing an infinite loop
+   or crash (see bluewaysw/pcgeos#982).  Reading a whole block per
+   FileRead call avoids the per-call corruption.
 
-char* _pascal my_fgets(char *buf, word n, FileHandle file)
+   The caller owns the read-ahead state (FtpLineReader) so that no
+   fixed dgroup buffer is needed and the function stays thread safe.
+   Zero the reader once per file, then call my_fgets per line; the
+   state carries bytes of the next line over a block boundary. */
+
+char* _pascal my_fgets(char *buf, word n, FileHandle file,
+                      FtpLineReader *reader)
 {
     word i = 0;
-
-    /* Reset state when a different file is read. */
-    if (S_myFgetsState.rfile != file) {
-        S_myFgetsState.rfile = file ;
-        S_myFgetsState.rlen = 0 ;
-        S_myFgetsState.rpos = 0 ;
-    }
 
     /* Fill buf with one line. */
     while (i < n-1) {
         /* Refill read buffer when exhausted. */
-        if (S_myFgetsState.rpos >= S_myFgetsState.rlen) {
-            S_myFgetsState.rlen = FileRead(file,
-                    S_myFgetsState.rbuf,
-                    sizeof(S_myFgetsState.rbuf),
+        if (reader->FLR_pos >= reader->FLR_len) {
+            reader->FLR_len = FileRead(file,
+                    reader->FLR_buf,
+                    sizeof(reader->FLR_buf),
                     FALSE) ;
-            S_myFgetsState.rpos = 0 ;
-            if (S_myFgetsState.rlen == 0) {
+            reader->FLR_pos = 0 ;
+            if (reader->FLR_len == 0) {
                 break ;      /* EOF */
             }
         }
 
         /* Copy one char from the read buffer. */
-        buf[i] = S_myFgetsState.rbuf[S_myFgetsState.rpos++] ;
+        buf[i] = reader->FLR_buf[reader->FLR_pos++] ;
         if (buf[i] == '\n') {
             i++ ;
             break ;          /* End of line. */
