@@ -654,19 +654,19 @@ DBCS <		rep	movsw						>
 		mov	si, bx			; reset back to start of block
 		add	si, JP_deviceName	; ds:si -> device name
 		mov	cx, size JP_deviceName	; string length
-	mov	di, es:[CurPrinterString]
+		mov	di, es:[CurPrinterString]
 DBCS <		shr	cx, 1						>
 SBCS <		rep	movsb						>
 DBCS <		rep	movsw						>
-	; The field holds exactly MAX_DEVICE_NAME_SIZE characters, so a
-	; device name of that length comes without a terminator.  The
-	; chunk has room for one; without it the dialog reads on into
-	; the bytes that follow the chunk.
+		; The field holds exactly MAX_DEVICE_NAME_SIZE characters, so a
+		; device name of that length comes without a terminator.  The
+		; chunk has room for one; without it the dialog reads on into
+		; the bytes that follow the chunk.
 	clr	ax
 SBCS <	stosb							>
 DBCS <	stosw							>
 
-	; now move the document name
+		; now move the document name
 
 		mov	si, bx			; reset back to start of block
 		add	si, JP_documentName	; ds:si -> doc name
@@ -678,71 +678,65 @@ DBCS <		rep	movsw						>
 
 		; get the printer port type 
 
-	mov	si, ds:[bx].JP_portInfo.PPI_type ; get port type
-	cmp	si, PPT_CUSTOM		; port loaded by its name?
-	je	customPort		; yes: show the name, not "custom"
-genericPort:
-	segmov	ds, es, cx		; ds -> ErrorBoxesUI res
-	mov	si, cs:portStrings[si]	; get chunk handle of string
-	mov	si, ds:[si]		; deref chunk handle
-	ChunkSizePtr ds, si, cx
-	mov	di, es:[CurPortString]
+		; get the printer port type
+
+		mov	si, ds:[bx].JP_portInfo.PPI_type ; get port type
+		cmp	si, PPT_CUSTOM		; port loaded by its name?
+		je	customPort		; yes: name it if it is known
+	genericPort:
+		segmov	ds, es, cx		; ds -> ErrorBoxesUI res
+		mov	si, cs:portStrings[si]	; get chunk handle of string
+		mov	si, ds:[si]		; deref chunk handle
+		ChunkSizePtr ds, si, cx
+		mov	di, es:[CurPortString]
 DBCS <		shr	cx, 1						>
 SBCS <		rep	movsb						>
 DBCS <		rep	movsw						>
-	jmp	portStringDone
+		jmp	portStringDone
 
-customPort:
-	; The job names the printer "<device> on <port>".  The text
-	; after the last blank is the port as named in the ini file
-	; ("HPJD"), so the dialog says "on the HPJD port" instead
-	; of "on the custom port".  ds:bx still points at the
-	; JobParameters here.
-	lea	si, ds:[bx].JP_printerName
-	mov	di, si			; port name starts here until a
+	customPort:
+		; A custom port is loaded under its ini name, which is not a
+		; localized word, so the stock "custom" string is shown unless
+		; the name is one we know.  The job names the printer
+		; "<device> on <port>": the text after the last blank must be
+		; exactly "HPJD".  ds:bx still points at the JobParameters.
+DBCS <		jmp	stockPort						>
+		lea	si, ds:[bx].JP_printerName
+		mov	di, si			; port name starts here until a
 					;  blank is found
-	mov	cx, MAXIMUM_PRINTER_NAME_LENGTH
-findPortName:
-SBCS <	lodsb							>
-DBCS <	lodsw							>
-SBCS <	tst	{char}ds:[si-1]				>
-DBCS <	tst	{wchar}ds:[si-2]				>
-	jz	havePortName
-SBCS <	cmp	{char}ds:[si-1], ' '			>
-DBCS <	cmp	{wchar}ds:[si-2], ' '			>
-	jne	portNameNext
-	mov	di, si			; port name starts after the blank
-portNameNext:
-	loop	findPortName
-havePortName:
-	lea	ax, ds:[bx].JP_printerName
-	cmp	di, ax
-	jne	copyPortName
-	mov	si, PPT_CUSTOM		; no blank: use the stock word
-	jmp	genericPort
+		mov	cx, MAXIMUM_PRINTER_NAME_LENGTH
+	findPortName:
+		lodsb
+		tst	al			; end of the name?
+		jz	havePortName
+		cmp	al, ' '
+		jne	portNameNext
+		mov	di, si			; port name starts after the blank
+	portNameNext:
+		loop	findPortName
+	havePortName:
+		mov	cx, di
+		lea	ax, ds:[bx].JP_printerName
+		sub	cx, ax
+		cmp	cx, 4			; "HPJD" and nothing else?
+		jne	stockPort
+		cmp	{word}ds:[di], 'HP'
+		jne	stockPort
+		cmp	{word}ds:[di+2], 'JD'
+		jne	stockPort
+		mov	di, es:[CurPortString]
+		mov	{word}es:[di], 'HP'
+		mov	{word}es:[di+2], 'JD'
+		clr	ax
+		mov	{char}es:[di+4], al
+		jmp	portStringDone
 
-	; Copy the port name, cut to what the chunk holds, and end it.
-	; es:di -> CurPortString, ds:si -> port name.
-copyPortName:
-	mov	si, di
-	mov	di, es:[CurPortString]
-	mov	cx, size JP_deviceName - size wchar
-DBCS <	shr	cx, 1						>
-	clr	ax
-copyPortNameLoop:
-SBCS <	lodsb							>
-DBCS <	lodsw							>
-SBCS <	stosb							>
-DBCS <	stosw							>
-	tst	ax				; copied the terminator?
-	jz	portStringDone
-	loop	copyPortNameLoop
-	clr	ax				; buffer full: end it here
-SBCS <	stosb							>
-DBCS <	stosw							>
+	stockPort:
+		mov	si, ds:[bx].JP_portInfo.PPI_type ; get port type
+		jmp	genericPort
 
-portStringDone:
-	call	UnlockQueue		; release the queue
+	portStringDone:
+		call	UnlockQueue		; release the queue
 		assume	es:nothing
 		clc				; no error
 exit:
