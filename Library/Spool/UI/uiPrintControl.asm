@@ -3888,12 +3888,11 @@ DESTROYED:	ax, bx, cx, dx
 SIDE EFFECTS:	
 
 PSEUDO CODE/STRATEGY:
-	The value is read as text first.  Anything that does not start
-	with "{" is taken literally, so an address can be written in
-	plain ASCII ("127.0.0.1:9100").  A value that starts with "{" is
-	a hex blob, the form InitFileWriteData produces (used by the IR
-	port driver for a device nickname); it is decoded to binary by
-	InitFileReadData as before.
+	The value is read as text.  A value made of hex digits only is
+	data written by InitFileWriteData (used by the IR port driver
+	for a device name) and is decoded to binary as before.  Any
+	other value is taken literally, so an address can be written
+	in plain ASCII ("127.0.0.1:9100").
 
 	No local variables here: bp is the frame pointer and carries the
 	buffer size (IFRF_SIZE) during the kernel calls.
@@ -3903,7 +3902,7 @@ REVISION HISTORY:
 	Name	Date		Description
 	----	----		-----------
 	ardeb	5/31/95		Initial version
-	Thomas Hass	12/2026		Plain text values, hex blob keeps working
+	Thomas Hass	12/2026		Plain text values
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 customDataStr	char	'customPortData', 0
@@ -3920,15 +3919,52 @@ PrinterGetCustomPortData proc	near
 		push	di
 		rep	stosw
 	if size CPP_info and 1
-		.leave
 		stosb
 	endif
 		pop	di
 	;
 	; Fetch the value from the ini file, if it's there.
 	;
-		clr	bx				; first pass: read text
-start:
+		mov	cx, cs
+		mov	bp, size CPP_info
+		mov	dx, offset customDataStr
+		call	InitFileReadString		; es:di <- text, NUL ended
+		jc	gcdDone				; key not there
+		jcxz	gcdDone				; empty value: nothing to do
+		lea	di, ss:[JP_portInfo].PPI_params.PP_custom.CPP_info
+	;
+	; Data written by InitFileWriteData (the IR port driver's device
+	; name) is a row of hex digits, with or without braces; the kernel's
+	; string reader strips the braces.  A value of hex digits only is
+	; therefore decoded to binary.  Anything else is plain text and
+	; is kept as read (an address always has a dot and a colon).
+	;
+gcdScan:
+		mov	al, {char}es:[di]
+		cmp	al, ' '
+		je	gcdNextChar
+		cmp	al, 9				; tab
+		je	gcdNextChar
+		cmp	al, '0'
+		jb	gcdTextValue
+		cmp	al, '9'
+		jbe	gcdNextChar
+		cmp	al, 'A'
+		jb	gcdTextValue
+		cmp	al, 'F'
+		jbe	gcdNextChar
+		cmp	al, 'a'
+		jb	gcdTextValue
+		cmp	al, 'f'
+		jbe	gcdNextChar
+		jmp	gcdTextValue
+gcdNextChar:
+		inc	di
+		loop	gcdScan
+	;
+	; Hex digits only: decode them.  InitFileReadData fills only the
+	; bytes it finds, so clear the buffer again first.
+	;
 		lea	di, ss:[JP_portInfo].PPI_params.PP_custom.CPP_info
 		mov	cx, size CPP_info/2
 		clr	ax
@@ -3940,19 +3976,9 @@ start:
 		pop	di
 		mov	cx, cs
 		mov	bp, size CPP_info
-		tst	bx
-		jnz	hexBlob
-		mov	dx, offset customDataStr
-		call	InitFileReadString		; es:di <- text, NUL ended
-		jc	done				; key not there
-		cmp	{char}es:[di], '{'
-		jne	done				; plain text: keep it
-		mov	bx, offset customDataStr	; second pass: hex blob
-		jmp	start
-hexBlob:
-		mov	dx, bx
 		call	InitFileReadData		; decode hex pairs to binary
-done:
+gcdDone:
+gcdTextValue:
 		.leave
 		ret
 PrinterGetCustomPortData endp
