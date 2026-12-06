@@ -1285,28 +1285,10 @@ EC <		call	ECCheckIPAddr				>
 		cmp	al, 0
 		jne	hostFailed
 			
-	;
-	; The host accepted the connect request, but acceptance is not
-	; completion: the connection may already have failed (refused
-	; ports fail instantly on a local stack).  Ask the host whether
-	; the connection is actually up before we confirm it.  Only
-	; confirming a verified connection stops SocketConnect from
-	; reporting success for a dead connection, and later sends on
-	; it from silently discarding data.
-	;
-		push	bx
-		mov	si, bx
-		mov	ax, HIF_NC_CONNECTED
-		call	HostIfCall
-		pop	bx
-
-		tst	al				; host says failure?
-		jnz	hostFailed
-
 	; 
-	; Verified connection: send confirmation of data connect
-	; request.  Okay to keep socket info block locked.  Client
-	; should not be calling us back for anything.
+	; Send confirmation of data connect request.  Okay to 
+	; keep socket info block locked.  Client should not be
+	; calling us back for anything.
 	;
 		push	bx
 		mov	ax, bx
@@ -1318,16 +1300,27 @@ EC <		call	ECCheckIPAddr				>
 		call	PROCCALLFIXEDORMOVABLE_PASCAL
 		pop	bx
 
+		mov	si, bx
+		mov	ax, HIF_NC_CONNECTED
+		call	HostIfCall
+
 		clc
 		jmp	exit	
 
 hostFailed:
 		;
-		; Replace the raw HostIf status (meaningless as a
-		; SocketDrError) with a real driver error so the Socket
-		; library maps a sane SocketError for the client.
+		; The raw HostIf status is not a SocketDrError: passed on
+		; as is, the Socket library misreads it as another
+		; error.  Return a real driver error instead.
 		;
+		mov	cx, bx				; cx = connection handle
+		cmp	al, HIF_NO_MEMORY
+		jne	connectFailed
+		mov	ax, SDE_INSUFFICIENT_MEMORY
+		jmp	connectError
+connectFailed:
 		mov	ax, SDE_CONNECTION_TIMEOUT
+connectError:
 		stc
 exit:		
 		.leave
