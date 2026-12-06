@@ -43,7 +43,8 @@ silently clobber each other's bytes.
 
 Interactive: launch `jetprobe.geo` from the desktop, optionally edit
 Host/Port fields, press "Send test payload". The status line shows the
-result code (hex, 0 = success).
+result code (`0` = success, otherwise the stage and the
+socket error code, printed in hex with an `0x` prefix).
 
 Headless (Swat):
 
@@ -91,11 +92,12 @@ Verified outcomes with the (patched) HstTCPIP driver:
 ## Troubleshooting / known limitations
 
 - Basebox only reports a generic connect failure (`HIF_FAILED`), so a
-  refused port surfaces as `SE_TIMED_OUT`, not `SE_CONNECTION_REFUSED`
-  (`TcpipDataConnectRequest` in this checkout now verifies the connect
-  via `HIF_NC_CONNECTED` before confirming it, and returns a proper
-  `SDE_CONNECTION_TIMEOUT`; the original driver leaked the raw status
-  and could even confirm dead connections).
+  refused port surfaces as `SE_TIMED_OUT`, not `SE_CONNECTION_REFUSED`.
+  `TcpipDataConnectRequest` in this checkout maps the host status to a
+  proper driver error (`SDE_CONNECTION_TIMEOUT`, or
+  `SDE_INSUFFICIENT_MEMORY` when the host ran out of memory); the
+  original driver passed the raw host status on, which the socket
+  library misread.
 - `patient find hsttcpip` showing `nil` only means no app has reached
   a socket call yet; the Socket library autoloads accpnt + hsttcpip
   from the `[tcpip] driver=` INI key on the first `SocketResolve`.

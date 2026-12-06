@@ -73,6 +73,7 @@
     #define JETPROBE_CODE_INVALID_HOST 0xF001
     #define JETPROBE_CODE_INVALID_PORT 0xF002
     #define JETPROBE_CODE_RESOLVE     0xF003
+    #define JETPROBE_CODE_CREATE      0xF004
     #define JETPROBE_CODE_CONNECT     0xFF00
     #define JETPROBE_CODE_SEND        0xFE00
     #define JETPROBE_CODE_CLOSE       0xFD00
@@ -200,21 +201,22 @@ char payload[] = "PCGEOS-JETDIRECT-PROBE-001\r\n";
  ***********************************************************************/
 
 /***********************************************************************
- *  FUNCTION:   JetProbeUtoa
- *  SYNOPSIS:   Convert an unsigned value to decimal text. Avoids a
- *              dependency on the AnsiC library. Returns the buffer.
+ *  FUNCTION:   JetProbeUtox
+ *  SYNOPSIS:   Convert an unsigned value to hexadecimal text. Avoids
+ *              a dependency on the AnsiC library. Returns the buffer.
  ***********************************************************************/
 static char *
-JetProbeUtoa(word value, char *buffer)
+JetProbeUtox(word value, char *buffer)
 {
-    char work[6];
+    char work[4];
+    char *digits = "0123456789ABCDEF";
     byte i;
     byte j;
 
     i = 0;
     do {
-        work[i] = '0' + (char)(value % 10);
-        value = value / 10;
+        work[i] = digits[value & 0x0f];
+        value = (word)(value >> 4);
         i++;
     } while (value != 0);
 
@@ -333,6 +335,7 @@ JetProbeParsePort(char *text)
 {
     char *p;
     word value;
+    word digit;
 
     p = text;
     value = 0;
@@ -345,7 +348,13 @@ JetProbeParsePort(char *text)
         if ((*p < '0') || (*p > '9')) {
             return 0;
         }
-        value = (word)(value * 10 + (*p - '0'));
+        /* Check before the step that could pass 65535: a port above
+         * it is rejected and not wrapped into range. */
+        digit = *p - '0';
+        if ((value > 6553) || ((value == 6553) && (digit > 5))) {
+            return 0;
+        }
+        value = (word)(value * 10 + digit);
         p++;
     }
 
@@ -374,6 +383,8 @@ JetProbeStatus(word code)
         p = "Port invalid";
     } else if (code == JETPROBE_CODE_RESOLVE) {
         p = "Resolve failed";
+    } else if (code == JETPROBE_CODE_CREATE) {
+        p = "No socket";
     } else if (code >= JETPROBE_CODE_CONNECT) {
         p = "Connect failed ";
     } else if (code >= JETPROBE_CODE_SEND) {
@@ -392,7 +403,11 @@ JetProbeStatus(word code)
     }
 
     if (*(q - 1) == ' ') {
-        JetProbeUtoa(code, number);
+        *q = '0';
+        q++;
+        *q = 'x';
+        q++;
+        JetProbeUtox(code, number);
         p = number;
         while (*p != C_NULL_CHAR) {
             *q = *p;
@@ -461,6 +476,9 @@ JetProbeRun(char *hostText, word port, word ap)
      * Open the TCP connection. Blocking, finite timeout.
      */
     sock = SocketCreate(SDT_STREAM);
+    if (sock == 0) {
+        return JETPROBE_CODE_CREATE;
+    }
 
     err = SocketConnect(sock, (SocketAddress *)&hostaddr,
                         JETPROBE_TIMEOUT);
