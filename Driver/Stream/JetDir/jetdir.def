@@ -56,7 +56,12 @@ JETDIR_DEFAULT_PORT	equ 9100	; JetDirect/raw TCP port
 ; customPortData is typed by a person: size of the block the spooler
 ; hands to DR_STREAM_OPEN (size CPP_info), and the reasons a value is
 ; rejected (jdParseErr).
-JETDIR_PARAM_SIZE	equ	128
+include	file.def
+include	chunkarr.def
+include	graphics.def
+UseLib	Internal/spoolInt.def
+
+JETDIR_PARAM_SIZE	equ	SPOOL_MAX_CUSTOM_PARAMS
 
 JETDIR_PE_OK		equ	0	; accepted
 JETDIR_PE_BAD_HOST	equ	1	; not four dotted decimal octets

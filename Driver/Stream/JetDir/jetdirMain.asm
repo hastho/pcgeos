@@ -604,7 +604,10 @@ copyHost:
 		pop	si
 		jc	streamError			; if error, clear out
 		cmp	bx, -1				; paranoid: a bogus
-		je	streamError			;  token is fatal later
+		jne	tokenOK			;  token is fatal later
+		mov	ax, STREAM_CANNOT_ALLOC
+		jmp	streamError
+tokenOK:
 
 		; store away the unit number and release the semaphore.
 
@@ -650,6 +653,7 @@ done:
 
 noMoreRoom:
 		mov	ax, STREAM_CANNOT_ALLOC
+		jmp	streamError
 		; the customPortData value is not an address (see jdParseErr).
 badParams:
 		mov	ax, STREAM_NO_DEVICE
@@ -737,11 +741,8 @@ JetdirectSetNotify proc	near
 		and	ax, not mask SNT_READER
 		mov	bx, ds:[jdArray][bx].JDD_engine
 
-		; Do NOT hand the kernel a never-created stream token:
-		; the strategy-wide check above is a 32-bit compare (ESP
-		; flat operand size) and a word-sized -1 engine followed
-		; by zeroed JDD_host bytes does not read as -1 there.
-		; 16-bit register compare catches it for sure.
+		; Cheap safety check: do not hand the kernel a never-created
+		; stream token.  JDD_engine is -1 until the stream exists.
 
 		cmp	bx, -1
 		je	snNotOpen
