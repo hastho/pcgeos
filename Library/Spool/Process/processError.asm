@@ -662,9 +662,9 @@ DBCS <		rep	movsw						>
 		; device name of that length comes without a terminator.  The
 		; chunk has room for one; without it the dialog reads on into
 		; the bytes that follow the chunk.
-	clr	ax
-SBCS <	stosb							>
-DBCS <	stosw							>
+		clr	ax
+SBCS <		stosb						>
+DBCS <		stosw						>
 
 		; now move the document name
 
@@ -677,8 +677,6 @@ SBCS <		rep	movsb						>
 DBCS <		rep	movsw						>
 
 		; get the printer port type 
-
-		; get the printer port type
 
 		mov	si, ds:[bx].JP_portInfo.PPI_type ; get port type
 		cmp	si, PPT_CUSTOM		; port loaded by its name?
@@ -715,15 +713,12 @@ DBCS <		jmp	stockPort						>
 	portNameNext:
 		loop	findPortName
 	havePortName:
-		mov	cx, di
-		lea	ax, ds:[bx].JP_printerName
-		sub	cx, ax
-		cmp	cx, 4			; "HPJD" and nothing else?
-		jne	stockPort
 		cmp	{word}ds:[di], 'HP'
 		jne	stockPort
 		cmp	{word}ds:[di+2], 'JD'
 		jne	stockPort
+		tst	{byte}ds:[di+4]		; "HPJD" ends the name?
+		jnz	stockPort
 		mov	di, es:[CurPortString]
 		mov	{word}es:[di], 'HP'
 		mov	{word}es:[di+2], 'JD'
