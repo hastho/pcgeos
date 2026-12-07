@@ -3935,15 +3935,23 @@ PrinterGetCustomPortData proc	near
 	;
 	; Data written by InitFileWriteData (the IR port driver's device
 	; name) is a row of hex digits, with or without braces; the kernel's
-	; string reader strips the braces.  A value of hex digits only is
-	; therefore decoded to binary.  Anything else is plain text and
-	; is kept as read (an address always has a dot and a colon).
+	; string reader strips the braces but keeps the line breaks that
+	; the writer puts between the rows.  A value of hex digits, blanks
+	; and line breaks only is therefore decoded to binary (the data
+	; reader skips the same characters).  Anything else is plain text
+	; and is kept as read (an address always has a dot and a colon).
 	;
 gcdScan:
 		mov	al, {char}es:[di]
+		tst	al
+		jz	gcdHexValue			; end of the text: data
 		cmp	al, ' '
 		je	gcdNextChar
 		cmp	al, 9				; tab
+		je	gcdNextChar
+		cmp	al, '\r'				; line break inside the data
+		je	gcdNextChar
+		cmp	al, '\n'
 		je	gcdNextChar
 		cmp	al, '0'
 		jb	gcdTextValue
@@ -3960,11 +3968,14 @@ gcdScan:
 		jmp	gcdTextValue
 gcdNextChar:
 		inc	di
-		loop	gcdScan
+		jmp	gcdScan
 	;
 	; Hex digits only: decode them.  InitFileReadData fills only the
-	; bytes it finds, so clear the buffer again first.
+	; bytes it finds, so clear the buffer again first.  It reads the
+	; INI file again, so data longer than the text buffer is not cut
+	; short.
 	;
+gcdHexValue:
 		lea	di, ss:[JP_portInfo].PPI_params.PP_custom.CPP_info
 		mov	cx, size CPP_info/2
 		clr	ax
