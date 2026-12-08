@@ -98,8 +98,12 @@ start_scan:     cmp     es:[di].MHL_keyboardShortcut,0
                 pop     ax,dx,di,es
                 jmp     nohot_event
 
-                ; found hotkey: send message to destination
-hotkey_found:   push    bx,si,bp
+                ; found hotkey: send message to destination.  A repeat
+                ; of a held hotkey is removed and not sent, so that one
+                ; press starts or stops a recording only once.
+hotkey_found:   test    dl,mask CF_REPEAT_PRESS
+                jnz     hotkey_kill
+                push    bx,si,bp
                 mov     ax,es:[di].MHL_message
                 mov     bp,es:[di].MHL_data
                 mov     si,{word}es:[di].MHL_destination
@@ -108,7 +112,7 @@ hotkey_found:   push    bx,si,bp
                 call    ObjMessage
                 pop     bx,si,bp
 
-                pop     ax,dx,di,es
+hotkey_kill:    pop     ax,dx,di,es
                 xor     al,al           ; kill message
                 ret
 

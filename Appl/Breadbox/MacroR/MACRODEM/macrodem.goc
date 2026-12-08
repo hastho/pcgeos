@@ -112,7 +112,7 @@
       GDCI_documentToken = { "Maco", BREADBOX_MANUFACTURER_ID } ;
       GDCI_documentGroup = MacroDocumentGroup ;
       GDCI_attrs = (@default & ~GDCA_CURRENT_TASK) |
-                   (GDCT_OPEN << GDCA_CURRENT_TASK_OFFSET) ;
+                   (GDCT_NONE << GDCA_CURRENT_TASK_OFFSET) ;
       GDCI_features = @default &
                       ~( GDCF_SUPPORTS_TEMPLATES |
                          GDCF_SUPPORTS_USER_SETTABLE_EMPTY_DOCUMENT) ;
@@ -177,6 +177,23 @@ struct {
 } macroBuffer;
 
 
+/* The engine and the hotkeys run while the application runs, with or
+ * without an open document.  A restore from state also comes here. */
+@method MonitorProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
+{
+    @callsuper();
+
+    MacroInit();
+    MacroSetHotkeys(hotkeys);
+}
+
+@method MonitorProcessClass, MSG_GEN_PROCESS_CLOSE_APPLICATION
+{
+    MacroDeinit();
+
+    return @callsuper();
+}
+
 @method MonitorProcessClass, MSG_META_DOC_OUTPUT_ATTACH_UI_TO_DOCUMENT
 {
     @callsuper();
@@ -184,14 +201,10 @@ struct {
     G_currentFile = file ;
 
     @call oself::MSG_MONITOR_PROCESS_RESTORE_MACRO() ;
-
-    MacroInit();
-    MacroSetHotkeys(hotkeys);
 }
 
 @method MonitorProcessClass, MSG_META_DOC_OUTPUT_DETACH_UI_FROM_DOCUMENT
 {
-    MacroDeinit();
     G_currentFile = NullHandle ;
 
     @callsuper();
@@ -205,7 +218,7 @@ struct {
     void *p_data ;
     MemHandle mem ;
 
-    EC_ERROR_IF(G_currentFile == NullHandle, -1) ;
+    /* No document open: the macro stays in memory only. */
     if (G_currentFile)  {
         /* See if there is already a stored macro block */
         oldBlock = VMGetMapBlock(G_currentFile);
@@ -235,18 +248,15 @@ struct {
     }
 }
 
-/* Load in the macro from the currently selected file */
+/* Load in the macro from the currently selected file.  A document
+ * without a macro (a new one) gets the macro that is in memory, so that
+ * a macro recorded before the document was opened can be saved. */
 @method MonitorProcessClass, MSG_MONITOR_PROCESS_RESTORE_MACRO
 {
     VMBlockHandle oldBlock ;
     void *p_data ;
     MemHandle mem ;
 
-    /* Clear out the old block */
-    macroBuffer.size = 0 ;
-
-    /* Let's bring back the block */
-    EC_ERROR_IF(G_currentFile == NullHandle, -2) ;
     if (G_currentFile)  {
         /* Find the old block (if any) */
         oldBlock = VMGetMapBlock(G_currentFile);
@@ -256,6 +266,8 @@ struct {
             if (p_data)
                 memcpy(&macroBuffer, p_data, sizeof(macroBuffer)) ;
             VMUnlock(mem) ;
+        } else if (macroBuffer.size > sizeof(macroBuffer.size))  {
+            @call oself::MSG_MONITOR_PROCESS_STORE_MACRO() ;
         }
     }
 }
