@@ -18,7 +18,6 @@ idata	segment
 ; hand over the frame with nfsfsReqSem and wait for nfsfsDoneSem.
 ;
 nfsfsCallSem	Semaphore <1, 0>
-nfsfsReqSem	Semaphore <0, 0>
 nfsfsDoneSem	Semaphore <0, 0>
 
 idata	ends
@@ -35,6 +34,10 @@ nfsfsLibEntry	fptr.far		; NfsLibCall (virtual far pointer),
 					;  0 if nfslib.geo could not be
 					;  loaded
 nfsfsFrame	fptr.NfsFsFrame		; the request for the worker
+nfsfsReqSem	hptr			; semaphore (ThreadAllocSem) the
+					;  worker waits on for a request,
+					;  with a timeout to poll for
+					;  changes on the server
 
 udata	ends
 

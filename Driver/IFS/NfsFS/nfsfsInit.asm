@@ -66,6 +66,14 @@ NfsFSInit	proc	far
 		segmov	ds, dgroup, ax
 		mov	ds:[nfsfsFSD], dx
 	;
+	; The worker's request semaphore (see NfsFsWorker), owned by us.
+	;
+		clr	bx
+		call	ThreadAllocSem		; bx <- semaphore
+		mov	ax, handle 0
+		call	HandleModifyOwner
+		mov	ds:[nfsfsReqSem], bx
+	;
 	; Create the configured drives.
 	;
 		segmov	ds, cs, cx

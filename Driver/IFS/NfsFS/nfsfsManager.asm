@@ -28,8 +28,10 @@ DESCRIPTION:
 	drive registration, current path blocks, calling the kernel back
 	during FileEnum, and file-change notifications.
 
-	ATTENTION: changes made on the server (by other clients) are not
-	reported to GEOS; a folder shows them when it is opened again.
+	Changes made on the server by other clients: when the worker had
+	no request for a while, it has nfslib compare the folders GEOS
+	shows with what it saw before, and generates FCNT_CREATE,
+	FCNT_DELETE and FCNT_CONTENTS for the differences.
 
 	Configuration, in GEOS.INI:
 		[system]

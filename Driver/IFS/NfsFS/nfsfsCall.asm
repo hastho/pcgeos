@@ -12,6 +12,7 @@ ROUTINES:
     INT	NfsFsInitFrame		Clear a frame and set its function
     INT	NfsFsCallFrame		Have nfslib.geo execute a frame
     INT	NfsFsWorker		The worker thread
+    INT	NfsFsPollChanges	Notify about changes made on the server
     INT	NfsFsCurDirId		ID of the thread's current directory
     INT	NfsFsFindDrive		Our table entry for a DriveStatusEntry
     INT	NfsFsPrepDisk		Store disk context in a frame
@@ -114,7 +115,8 @@ haveWorker:
 	;
 		mov	ds:[nfsfsFrame].segment, ss
 		mov	ds:[nfsfsFrame].offset, di
-		VSem	ds, nfsfsReqSem, TRASH_AX_BX
+		mov	bx, ds:[nfsfsReqSem]
+		call	ThreadVSem
 		PSem	ds, nfsfsDoneSem, TRASH_AX_BX
 		VSem	ds, nfsfsCallSem, TRASH_AX_BX
 		mov	ax, ss:[di].HFF_result
@@ -146,7 +148,8 @@ DESTROYED:	everything
 
 PSEUDO CODE/STRATEGY:
 	If nfslib.geo can't be loaded, every request fails with
-	ERROR_DISK_UNAVAILABLE.
+	ERROR_DISK_UNAVAILABLE. Without a request for
+	NFSFS_POLL_INTERVAL, look for changes made on the server.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 EC <LocalDefNLString	nfslibName, <"EC NFS Library", 0>		>
@@ -175,7 +178,14 @@ loaded:
 
 requestLoop:
 		segmov	ds, dgroup, ax
-		PSem	ds, nfsfsReqSem, TRASH_AX_BX
+		mov	bx, ds:[nfsfsReqSem]
+		mov	cx, NFSFS_POLL_INTERVAL
+		call	ThreadPTimedSem		; ax <- SemaphoreError
+		cmp	ax, SE_TIMEOUT
+		jne	haveRequest
+		call	NfsFsPollChanges
+		jmp	requestLoop
+haveRequest:
 		les	di, ds:[nfsfsFrame]
 		mov	es:[di].HFF_result, ERROR_DISK_UNAVAILABLE
 		tst	ds:[nfsfsLibEntry].segment
@@ -192,6 +202,63 @@ finished:
 		VSem	ds, nfsfsDoneSem, TRASH_AX_BX
 		jmp	requestLoop
 NfsFsWorker	endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		NfsFsPollChanges
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Collect the changes nfslib found on the server for each
+		drive GEOS uses, and notify about each of them.
+CALLED BY:	NfsFsWorker, when it had no request for a while
+PASS:		nothing
+RETURN:		nothing
+DESTROYED:	ax, bx, cx, dx, si, di, ds, es
+
+PSEUDO CODE/STRATEGY:
+	We are the worker, so we call nfslib directly. HFF_POLL_CHANGES
+	returns one change at a time, ERROR_NO_MORE_FILES at the end.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+NfsFsPollChanges proc	near
+frame		local	NfsFsFrame
+		.enter
+		segmov	ds, dgroup, ax
+		tst	ds:[nfsfsLibEntry].segment
+		jz	done
+		mov	bx, offset nfsfsDrives
+		mov	cx, NFSFS_MAX_DRIVES
+driveLoop:
+		tst	ds:[bx].HFD_dse
+		jz	nextDrive
+		tst	ds:[bx].HFD_disk	; GEOS hasn't used it yet:
+		jz	nextDrive		;  nothing is watched there
+pollLoop:
+		lea	di, ss:[frame]
+		mov	ax, HFF_POLL_CHANGES
+		call	NfsFsInitFrame
+		mov	ax, ds:[bx].HFD_volume
+		mov	ss:[di].HFF_volume, ax
+		mov	ax, ds:[bx].HFD_disk
+		mov	ss:[di].HFF_disk, ax
+		push	bx, cx
+		push	ss, di
+		pushdw	ds:[nfsfsLibEntry]
+		call	PROCCALLFIXEDORMOVABLE_PASCAL
+		pop	bx, cx
+		segmov	ds, dgroup, ax
+		lea	di, ss:[frame]
+		tst	ss:[di].HFF_result
+		jnz	nextDrive
+		call	NfsFsSendNotifications
+		jmp	pollLoop
+nextDrive:
+		add	bx, size NfsFsDrive
+		loop	driveLoop
+done:
+		.leave
+		ret
+NfsFsPollChanges endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

@@ -39,6 +39,13 @@ NFSFS_WORKER_STACK	equ	4096
 ;
 NFSFS_ROOT_ID_HIGH	equ	4e46h	; 'NF'
 
+;
+; The worker looks for changes made on the server (by other clients)
+; when it had no request for this long (ticks).
+; ATTENTION: a fixed interval; each poll reads the watched directories.
+;
+NFSFS_POLL_INTERVAL	equ	3 * 60
+
 ;------------------------------------------------------------------------------
 ;			Request frame
 ;------------------------------------------------------------------------------
@@ -95,8 +102,10 @@ NfsFsFunction	etype	word
     ; Volume.
     HFF_DISK_INFO	enum	NfsFsFunction, 80	; -> dx:ax = free,
 							;    cx:bx = total
-    HFF_POLL_CHANGES	enum	NfsFsFunction		; not used yet (changes
-							;  made on the server)
+    HFF_POLL_CHANGES	enum	NfsFsFunction		; next change made on
+							;  the server (notify
+							;  fields), else
+							;  ERROR_NO_MORE_FILES
 
 ;
 ; One request to nfslib.geo. The register image is both input and output;

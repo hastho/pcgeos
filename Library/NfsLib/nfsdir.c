@@ -55,6 +55,36 @@ typedef struct {
     char    ND_rel[NFS_MAX_REL + 1];
 } NfsDir;
 
+/*
+ * Changes made on the server by other clients (see NfsPollChanges).
+ * The directories GEOS enumerates are watched (the most recently used
+ * NFS_WATCHES); a poll compares each with what it saw last time.
+ */
+#define NFS_WATCHES         6
+#define NFS_CHANGES         32      /* ATTENTION: more are dropped */
+
+typedef struct {
+    dword   NS_id;                  /* (the server name decides it) */
+    dword   NS_size;
+    word    NS_date;
+    word    NS_time;
+} NfsSeen;
+
+typedef struct {
+    word        NW_vol;
+    dword       NW_dirId;           /* 0 if the slot is free */
+    dword       NW_used;            /* nfsClock at last enumeration */
+    Boolean     NW_resync;          /* GEOS changed it: take the new
+                                     * state without reporting it */
+    MemHandle   NW_seen;            /* NW_count NfsSeen */
+    word        NW_count;
+    char        NW_rel[NFS_MAX_REL + 1];
+} NfsWatch;
+
+static NfsWatch nfsWatches[NFS_WATCHES];
+static NfsChange nfsChanges[NFS_CHANGES];
+static word nfsChangeHead, nfsChangeCount;
+
 static NfsListingSlot nfsListings[NFS_LISTINGS];
 static MemHandle nfsDirBlock;       /* NFS_DIRS NfsDir */
 static dword nfsClock;
@@ -722,6 +752,11 @@ NfsListingInvalidate(word vol, dword dirId, dword itemId)
     NfsEntry *e;
     word i, j;
 
+    for (i = 0; i < NFS_WATCHES; i++) {
+        if (nfsWatches[i].NW_dirId == dirId && nfsWatches[i].NW_vol == vol) {
+            nfsWatches[i].NW_resync = TRUE;
+        }
+    }
     for (i = 0; i < NFS_LISTINGS; i++) {
         s = &nfsListings[i];
         if (!s->NLS_block || s->NLS_vol != vol || s->NLS_dirId != dirId) {
@@ -741,6 +776,192 @@ NfsListingInvalidate(word vol, dword dirId, dword itemId)
     }
 }
 
+/***********************************************************************
+ *      Changes made on the server
+ ***********************************************************************/
+static void
+NfsWatchFree(NfsWatch *w)
+{
+    if (w->NW_seen) {
+        MemFree(w->NW_seen);
+    }
+    w->NW_seen = NullHandle;
+    w->NW_dirId = 0;
+}
+
+/* Remember the entries of a listing as what a watch saw */
+static void
+NfsWatchTake(NfsWatch *w, MemHandle listing)
+{
+    NfsListingHeader *lh = MemLock(listing);
+    NfsEntry *e = (NfsEntry *)(lh + 1);
+    NfsSeen *seen;
+    word i, n = lh->NLH_count;
+    MemHandle mh = NullHandle;
+
+    if (n) {
+        mh = MemAlloc(n * sizeof(NfsSeen), HF_SWAPABLE, HAF_LOCK);
+    }
+    if (mh) {
+        seen = MemDeref(mh);
+        for (i = 0; i < n; i++, e = NFS_ENTRY_NEXT(e)) {
+            seen[i].NS_id = e->NE_id;
+            seen[i].NS_size = e->NE_size;
+            seen[i].NS_date = e->NE_date;
+            seen[i].NS_time = e->NE_time;
+        }
+        MemUnlock(mh);
+    } else {
+        n = 0;      /* ATTENTION: no memory: everything shows as new */
+    }
+    MemUnlock(listing);
+    if (w->NW_seen) {
+        MemFree(w->NW_seen);
+    }
+    w->NW_seen = mh;
+    w->NW_count = n;
+    w->NW_resync = FALSE;
+}
+
+/* GEOS enumerates a directory: watch it */
+void
+NfsWatchDir(word vol, const char *rel, MemHandle listing)
+{
+    dword id = NfsIdFor(vol, rel);
+    NfsWatch *w, *slot = NULL;
+    word i;
+
+    for (i = 0; i < NFS_WATCHES; i++) {
+        w = &nfsWatches[i];
+        if (w->NW_dirId == id && w->NW_vol == vol) {
+            w->NW_used = ++nfsClock;
+            if (w->NW_resync) {
+                NfsWatchTake(w, listing);
+            }
+            return;
+        }
+        if (!slot || !w->NW_dirId ||
+            (slot->NW_dirId && w->NW_used < slot->NW_used)) {
+            slot = w;
+        }
+    }
+    NfsWatchFree(slot);
+    slot->NW_vol = vol;
+    slot->NW_dirId = id;
+    slot->NW_used = ++nfsClock;
+    strcpy(slot->NW_rel, rel);
+    NfsWatchTake(slot, listing);
+}
+
+static void
+NfsQueueChange(word vol, word type, dword id, const char *name)
+{
+    NfsChange *c;
+
+    if (nfsChangeCount == NFS_CHANGES) {
+        return;
+    }
+    c = &nfsChanges[(nfsChangeHead + nfsChangeCount++) % NFS_CHANGES];
+    c->NC_vol = vol;
+    c->NC_type = type;
+    c->NC_id = id;
+    strcpy(c->NC_name, name ? name : "");
+}
+
+/* Compare a watch with a new listing of its directory */
+static void
+NfsWatchCompare(NfsWatch *w, MemHandle listing)
+{
+    NfsListingHeader *lh = MemLock(listing);
+    NfsEntry *e;
+    NfsSeen *seen = w->NW_seen ? MemLock(w->NW_seen) : NULL;
+    word i, j;
+
+    /* New and changed entries */
+    e = (NfsEntry *)(lh + 1);
+    for (i = 0; i < lh->NLH_count; i++, e = NFS_ENTRY_NEXT(e)) {
+        for (j = 0; j < w->NW_count && seen[j].NS_id != e->NE_id; j++) {
+        }
+        if (j == w->NW_count) {
+            NfsQueueChange(w->NW_vol, NFS_CHANGE_CREATE, w->NW_dirId,
+                           e->NE_longName);
+        } else if (!(e->NE_attrs & FA_SUBDIR) &&
+                   (seen[j].NS_size != e->NE_size ||
+                    seen[j].NS_date != e->NE_date ||
+                    seen[j].NS_time != e->NE_time)) {
+            NfsQueueChange(w->NW_vol, NFS_CHANGE_CONTENTS, e->NE_id, NULL);
+        }
+    }
+    /* Deleted entries */
+    for (j = 0; j < w->NW_count; j++) {
+        e = (NfsEntry *)(lh + 1);
+        for (i = 0; i < lh->NLH_count && e->NE_id != seen[j].NS_id;
+             i++, e = NFS_ENTRY_NEXT(e)) {
+        }
+        if (i == lh->NLH_count) {
+            NfsQueueChange(w->NW_vol, NFS_CHANGE_DELETE, seen[j].NS_id, NULL);
+        }
+    }
+    if (seen) {
+        MemUnlock(w->NW_seen);
+    }
+    MemUnlock(listing);
+}
+
+/*
+ * Read the watched directories of a volume again and queue what changed
+ * since the last time (not what GEOS changed itself: see NW_resync).
+ * Returns 0, or the error that stopped the poll.
+ */
+word
+NfsPollChanges(word vol)
+{
+    NfsWatch *w;
+    MemHandle mh;
+    word i, err;
+
+    for (i = 0; i < NFS_WATCHES; i++) {
+        w = &nfsWatches[i];
+        if (!w->NW_dirId || w->NW_vol != vol) {
+            continue;
+        }
+        err = NfsListingFind(vol, w->NW_rel, &mh);
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+            NfsWatchFree(w);    /* the parent's watch reports it */
+            continue;
+        }
+        if (err) {
+            return err;
+        }
+        if (!w->NW_resync) {
+            NfsWatchCompare(w, mh);
+        }
+        NfsWatchTake(w, mh);
+        NfsListingRelease(mh);
+    }
+    return 0;
+}
+
+/* Next queued change of a volume; FALSE if there is none */
+Boolean
+NfsNextChange(word vol, NfsChange *out)
+{
+    NfsChange *c;
+
+    while (nfsChangeCount) {
+        c = &nfsChanges[nfsChangeHead];
+        nfsChangeHead = (nfsChangeHead + 1) % NFS_CHANGES;
+        nfsChangeCount--;
+        if (c->NC_vol == vol) {
+            *out = *c;
+            return TRUE;
+        }
+        /* ATTENTION: changes of other volumes are dropped; the driver
+         * polls volume by volume, so there are none */
+    }
+    return FALSE;
+}
+
 /* A directory was renamed, moved or removed: forget the IDs of it and
  * of the directories below it (their paths, and so their IDs, change) */
 void
@@ -749,6 +970,14 @@ NfsForgetDirs(word vol, const char *rel)
     NfsDir *d;
     word i, len = strlen(rel);
 
+    for (i = 0; i < NFS_WATCHES; i++) {
+        if (nfsWatches[i].NW_dirId && nfsWatches[i].NW_vol == vol &&
+            strncmp(nfsWatches[i].NW_rel, rel, len) == 0 &&
+            (nfsWatches[i].NW_rel[len] == 0 ||
+             nfsWatches[i].NW_rel[len] == '/')) {
+            NfsWatchFree(&nfsWatches[i]);
+        }
+    }
     if (nfsDirBlock == NullHandle) {
         return;
     }

@@ -212,6 +212,21 @@ word NfsError(word dflt);
 dword NfsIdFor(word vol, const char *rel);
 void NfsRememberDir(word vol, dword id, const char *rel);
 word NfsDirRel(word vol, dword id, char *rel);
+/* A change made on the server (NfsPollChanges) */
+#define NFS_CHANGE_CREATE   0       /* FCNT_CREATE: NC_id = directory */
+#define NFS_CHANGE_DELETE   3       /* FCNT_DELETE */
+#define NFS_CHANGE_CONTENTS 4       /* FCNT_CONTENTS */
+
+typedef struct {
+    word    NC_vol;
+    word    NC_type;                /* FileChangeNotificationType */
+    dword   NC_id;
+    char    NC_name[NFS_LONGNAME + 1];  /* NFS_CHANGE_CREATE */
+} NfsChange;
+
+void NfsWatchDir(word vol, const char *rel, MemHandle listing);
+word NfsPollChanges(word vol);
+Boolean NfsNextChange(word vol, NfsChange *out);
 word NfsLookupPath(word vol, dword baseId, const char *path,
                    Boolean finalAlias, NfsLookup *lk);
 word NfsListingFind(word vol, const char *rel, MemHandle *mh);

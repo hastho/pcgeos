@@ -40,6 +40,7 @@
 #define NFS_ENUMS           4           /* enumerations in progress */
 #define NFS_READ_CHUNK      8192
 #define NFS_WRITE_CHUNK     8192
+#define NFS_POLL_MIN        (2 * 60)    /* ticks between server polls */
 
 /* FileChangeNotificationType (file.def) */
 #define FCNT_CREATE         0
@@ -1243,6 +1244,7 @@ NfsEnumOp(NfsFrame *f, word vol)
             en->NEN_listing = NullHandle;
             return err;
         }
+        NfsWatchDir(vol, en->NEN_rel, en->NEN_listing);
         en->NEN_vol = vol;
         en->NEN_next = 0;
         en->NEN_offset = 0;
@@ -1556,6 +1558,47 @@ NfsPathOp(NfsFrame *f, word vol)
     return ERROR_UNSUPPORTED_FUNCTION;
 }
 
+/*
+ * POLL_CHANGES: the next change made on the server, in the notify
+ * fields; ERROR_NO_MORE_FILES if there is none. The driver calls it until
+ * then, so the server is read only when nothing is queued and the last
+ * poll is a while ago.
+ */
+static word
+NfsPollOp(NfsFrame *f, word vol)
+{
+    static dword lastPoll[NFS_MAX_VOLUMES];
+    NfsChange c;
+    dword now = TimerGetCount();
+
+    if (vol >= nfsVolCount || nfsVolumes[vol].NV_unfs4 == NULL) {
+        return ERROR_NO_MORE_FILES;     /* not connected: don't try now */
+    }
+    for (;;) {
+        if (!NfsNextChange(vol, &c)) {
+            if (now - lastPoll[vol] < NFS_POLL_MIN) {
+                return ERROR_NO_MORE_FILES;
+            }
+            lastPoll[vol] = now;
+            if (NfsPollChanges(vol) != 0 || !NfsNextChange(vol, &c)) {
+                return ERROR_NO_MORE_FILES;
+            }
+        }
+        /* Contents GEOS writes itself: GEOS notifies about those */
+        if (c.NC_type != NFS_CHANGE_CONTENTS || !NfsIsOpen(vol, c.NC_id)) {
+            break;
+        }
+    }
+    NfsNotify(f, c.NC_type, c.NC_id,
+              c.NC_type == NFS_CHANGE_CREATE ? c.NC_name : NULL);
+    if (c.NC_type == NFS_CHANGE_CONTENTS) {
+        /* Size and time changed too: the file manager redraws a list
+         * view only for FCNT_ATTRIBUTES (FolderRescanFolderEntry) */
+        NfsNotify(f, FCNT_ATTRIBUTES, c.NC_id, NULL);
+    }
+    return 0;
+}
+
 /***********************************************************************
  *      NfsLibCall
  ***********************************************************************
@@ -1586,7 +1629,7 @@ NfsLibCall(NfsFrame *f)
     } else if (f->NF_func == NFF_ENUM_END) {
         err = NfsEnumOp(f, vol);    /* no server access */
     } else if (f->NF_func == NFF_POLL_CHANGES) {
-        err = ERROR_NO_MORE_FILES;
+        err = NfsPollOp(f, vol);
     } else if ((err = NfsConnectVolume(vol)) == 0) {
         if (f->NF_func >= NFF_ENUM_BEGIN && f->NF_func < NFF_DISK_INFO) {
             err = NfsEnumOp(f, vol);
