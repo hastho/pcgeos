@@ -1,0 +1,56 @@
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+	Copyright (c) blueway.Softworks 2026 -- All Rights Reserved
+
+PROJECT:	PC GEOS
+MODULE:		File System Drivers
+FILE:		nfsfsVariable.def
+
+DESCRIPTION:
+	Variables of the NFS file system driver.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+
+idata	segment
+
+;
+; One request at a time goes to the worker: callers hold nfsfsCallSem,
+; hand over the frame with nfsfsReqSem and wait for nfsfsDoneSem.
+;
+nfsfsCallSem	Semaphore <1, 0>
+nfsfsReqSem	Semaphore <0, 0>
+nfsfsDoneSem	Semaphore <0, 0>
+
+idata	ends
+
+udata	segment
+
+nfsfsFSD	word			; offset of our FSDriver record
+nfsfsDrives	NfsFsDrive NFSFS_MAX_DRIVES dup(<>)
+					; the drives we manage
+
+nfsfsWorker	hptr			; worker thread, 0 until the first
+					;  request
+nfsfsLibEntry	fptr.far		; NfsLibCall (virtual far pointer),
+					;  0 if nfslib.geo could not be
+					;  loaded
+nfsfsFrame	fptr.NfsFsFrame		; the request for the worker
+
+udata	ends
+
+DriverExtendedInfo	segment	lmem LMEM_TYPE_GENERAL
+DriverExtendedInfoTable	<
+		{},			; lmem header added by Esp
+		length fsNameTable,	; Number of supported "devices"
+		offset fsNameTable,	; Names of supported "devices"
+		offset fsInfoTable	; FSDFlags
+>
+
+fsNameTable	lptr.char	fsname
+		lptr.char 	0	; terminate table
+
+fsname		chunk.char	"NFS File System", 0
+
+fsInfoTable	word	FSD_FLAGS
+
+DriverExtendedInfo	ends

@@ -1,0 +1,815 @@
+/***********************************************************************
+ *
+ * PROJECT:      PC GEOS
+ * MODULE:       NfsLib
+ * FILE:         nfsdir.c
+ *
+ * AUTHOR:       OpenCode/Thomas Hass, Dec 2026
+ *
+ * DESCRIPTION:
+ *      Directories: listings of the server's directories as GEOS sees
+ *      them (names, GEOS headers), directory IDs and path lookup.
+ *      See nfslib.h for the naming rules.
+ *
+ *      A listing is a movable block: a NfsListingHeader, then the
+ *      entries (NfsEntry plus the server name). A few listings are
+ *      kept, so a FileEnum followed by a lookup for each file reads
+ *      the directory only once.
+ *
+ ***********************************************************************/
+#include <geos.h>
+#include <heap.h>
+#include <timer.h>
+#include <localize.h>
+#include <string.h>
+#include "nfslib.h"
+
+/* Listings younger than this are used again (ticks).
+ * ATTENTION: changes made on the server show only after that. The
+ * upgrade path is to compare the directory's change time (one GETATTR)
+ * as the host file system does. */
+#define NFS_LISTING_AGE     (3 * 60)
+#define NFS_LISTINGS        4
+#define NFS_LISTING_MAX     65000U  /* ATTENTION: entries beyond are not shown */
+
+/* Remembered directories (ID -> path). ATTENTION: a thread whose
+ * current directory was pushed out gets ERROR_PATH_NOT_FOUND for
+ * relative paths; NFS_DIRS must be larger than the number of current
+ * directories in use. */
+#define NFS_DIRS            48
+
+#define DIRNAME_FILE        "@DIRNAME.000"
+
+typedef struct {
+    MemHandle   NLS_block;          /* 0 if free */
+    word        NLS_vol;
+    dword       NLS_dirId;
+    dword       NLS_built;
+    word        NLS_refs;           /* users (enumerations, lookups) */
+} NfsListingSlot;
+
+typedef struct {
+    dword   ND_id;
+    dword   ND_used;                /* nfsClock at last use, 0 if free */
+    word    ND_vol;
+    char    ND_rel[NFS_MAX_REL + 1];
+} NfsDir;
+
+static NfsListingSlot nfsListings[NFS_LISTINGS];
+static MemHandle nfsDirBlock;       /* NFS_DIRS NfsDir */
+static dword nfsClock;
+
+static byte nfsHeader[NFS_HEADER_SIZE + 2];
+static char nfsPathBuf[NFS_MAX_PATH];
+static char nfsRelBuf[NFS_MAX_REL + 1 + 13];
+
+/***********************************************************************
+ *      Small helpers
+ ***********************************************************************/
+static word
+NfsGet16(const byte *p)
+{
+    return p[0] | ((word)p[1] << 8);
+}
+
+/* Append "/name" to parent (or just name for the root) into dst.
+ * ERROR_PATH_TOO_LONG if the result does not fit NFS_MAX_REL. */
+word
+NfsJoin(char *dst, const char *parent, const char *name)
+{
+    word pl = strlen(parent), nl = strlen(name);
+
+    if (pl + nl + 1 > NFS_MAX_REL) {
+        return ERROR_PATH_TOO_LONG;
+    }
+    if (dst != parent) {
+        strcpy(dst, parent);
+    }
+    if (pl) {
+        dst[pl++] = '/';
+    }
+    strcpy(dst + pl, name);
+    return 0;
+}
+
+static char
+NfsUpper(char c)
+{
+    return (c >= 'a' && c <= 'z') ? c - 'a' + 'A' : c;
+}
+
+static Boolean
+NfsIsAlnum(char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+           (c >= 'a' && c <= 'z');
+}
+
+static Boolean
+NfsIsDosChar(char c)
+{
+    return NfsIsAlnum(c) || (c && strchr("!#$%&'()-@^_`{}~", c) != NULL);
+}
+
+/* FNV-1a of a string, with an extra seed */
+static dword
+NfsFnv(const char *s, dword seed)
+{
+    dword h = 0x811c9dc5UL ^ seed;
+
+    while (*s) {
+        h ^= (byte)*s++;
+        h *= 0x01000193UL;
+    }
+    return h;
+}
+
+/* Six hex digits of a hash of the server name */
+static void
+NfsHash6(const char *host, char *out)
+{
+    dword h = NfsFnv(host, 0);
+    int i;
+
+    h ^= h >> 24;
+    for (i = 5; i >= 0; i--) {
+        out[i] = "0123456789ABCDEF"[(word)h & 0xf];
+        h >>= 4;
+    }
+    out[6] = 0;
+}
+
+/***********************************************************************
+ *      IDs and remembered directories
+ ***********************************************************************/
+dword
+NfsIdFor(word vol, const char *rel)
+{
+    dword h;
+
+    if (!*rel) {
+        return NFS_ROOT_ID(vol);
+    }
+    /* Exact bytes: NFS names are case-sensitive */
+    h = NfsFnv(rel, (dword)vol * 0x9e3779b1UL);
+    if ((word)(h >> 16) == NFS_ROOT_ID_HIGH && (word)h < NFS_MAX_VOLUMES) {
+        h ^= 0x80000000UL;          /* never a root ID */
+    }
+    return h ? h : 1;
+}
+
+void
+NfsRememberDir(word vol, dword id, const char *rel)
+{
+    NfsDir *d, *slot;
+    word i;
+
+    if (!*rel) {
+        return;                     /* the root needs no entry */
+    }
+    if (nfsDirBlock == NullHandle) {
+        nfsDirBlock = MemAlloc(NFS_DIRS * sizeof(NfsDir), HF_SWAPABLE,
+                               HAF_ZERO_INIT);
+        if (nfsDirBlock == NullHandle) {
+            return;
+        }
+    }
+    d = MemLock(nfsDirBlock);
+    slot = d;
+    for (i = 0; i < NFS_DIRS; i++) {
+        if (d[i].ND_used && d[i].ND_id == id && d[i].ND_vol == vol) {
+            slot = &d[i];
+            break;
+        }
+        if (d[i].ND_used < slot->ND_used) {
+            slot = &d[i];           /* free, or least recently used */
+        }
+    }
+    slot->ND_id = id;
+    slot->ND_vol = vol;
+    slot->ND_used = ++nfsClock;
+    strcpy(slot->ND_rel, rel);
+    MemUnlock(nfsDirBlock);
+}
+
+/* Path of a directory from its ID: ERROR_PATH_NOT_FOUND if unknown */
+word
+NfsDirRel(word vol, dword id, char *rel)
+{
+    NfsDir *d;
+    word i, err = ERROR_PATH_NOT_FOUND;
+
+    if (id == 0 || id == NFS_ROOT_ID(vol)) {
+        rel[0] = 0;
+        return 0;
+    }
+    if (nfsDirBlock == NullHandle) {
+        return err;
+    }
+    d = MemLock(nfsDirBlock);
+    for (i = 0; i < NFS_DIRS; i++) {
+        if (d[i].ND_used && d[i].ND_id == id && d[i].ND_vol == vol) {
+            strcpy(rel, d[i].ND_rel);
+            d[i].ND_used = ++nfsClock;
+            err = 0;
+            break;
+        }
+    }
+    MemUnlock(nfsDirBlock);
+    return err;
+}
+
+/***********************************************************************
+ *      Names
+ ***********************************************************************/
+/* GEOS name of a server name, uncut. Returns TRUE if a character had
+ * no GEOS equivalent (shown as '_').
+ * ATTENTION: UTF-8 characters beyond ASCII are not mapped to the GEOS
+ * character set yet; the upgrade path is a table made from
+ * Include/char.def, as the host file system has. */
+static Boolean
+NfsDecodeName(const char *host, char *out, word outSize)
+{
+    Boolean lossy = FALSE;
+    word n = 0;
+    byte c, v;
+    int k;
+
+    while ((c = *host++) != 0 && n < outSize - 1) {
+        if (c == '%' && host[0] && host[1]) {
+            v = 0;
+            for (k = 0; k < 2; k++) {
+                c = NfsUpper(host[k]);
+                if (c >= '0' && c <= '9') {
+                    v = (v << 4) | (c - '0');
+                } else if (c >= 'A' && c <= 'F') {
+                    v = (v << 4) | (c - 'A' + 10);
+                } else {
+                    break;
+                }
+            }
+            if (k == 2 && v) {
+                out[n++] = v;
+                host += 2;
+                continue;
+            }
+            c = '%';
+        }
+        if (c >= 0x80) {
+            while ((*host & 0xc0) == 0x80) {
+                host++;             /* rest of the UTF-8 character */
+            }
+            c = '_';
+            lossy = TRUE;
+        } else if (c < ' ' || c == 0x7f || c == '\\') {
+            c = '_';
+            lossy = TRUE;
+        }
+        out[n++] = c;
+    }
+    out[n] = 0;
+    return lossy;
+}
+
+/* Cut a name to 32 chars: base + "~HHHHHH" + extension */
+static void
+NfsShortenName(const char *name, const char *host, char *out)
+{
+    const char *dot = strrchr(name, '.');
+    word len = strlen(name), extLen = 0, room;
+    char tag[8];
+
+    if (dot && dot > name && len - (dot - name) <= 5) {
+        extLen = len - (dot - name);
+    }
+    tag[0] = '~';
+    NfsHash6(host, tag + 1);
+    room = NFS_LONGNAME - 7 - extLen;
+    if (len - extLen < room) {
+        room = len - extLen;
+    }
+    memcpy(out, name, room);
+    strcpy(out + room, tag);
+    strcpy(out + room + 7, name + len - extLen);
+}
+
+/* 8.3 name (space-padded, no dot) of a name, FALSE if it isn't one */
+static Boolean
+NfsToDosName(const char *name, char *out)
+{
+    const char *dot = strchr(name, '.');
+    const char *p;
+    word baseLen = dot ? dot - name : strlen(name);
+    word extLen = dot ? strlen(dot + 1) : 0;
+
+    memset(out, ' ', NFS_DOSNAME);
+    if (baseLen == 0 || baseLen > 8 || extLen > 3 ||
+        (dot && (extLen == 0 || strchr(dot + 1, '.')))) {
+        return FALSE;
+    }
+    for (p = name; *p; p++) {
+        if (p != dot && !NfsIsDosChar(*p)) {
+            return FALSE;
+        }
+    }
+    for (p = name; p < name + baseLen; p++) {
+        out[p - name] = NfsUpper(*p);
+    }
+    for (p = dot ? dot + 1 : p; dot && *p; p++) {
+        out[8 + (p - dot - 1)] = NfsUpper(*p);
+    }
+    return TRUE;
+}
+
+/* "X~HHHHHH.EXT" for names that aren't valid 8.3 names */
+static void
+NfsHashedDosName(const char *host, char *out)
+{
+    const char *dot = strrchr(host, '.');
+    const char *p;
+    char first = '_';
+    word n = 0;
+
+    memset(out, ' ', NFS_DOSNAME);
+    for (p = host; *p && p != dot; p++) {
+        if (NfsIsAlnum(*p)) {
+            first = NfsUpper(*p);
+            break;
+        }
+    }
+    out[0] = first;
+    out[1] = '~';
+    NfsHash6(host, out + 2);        /* overwrites out[8] with the null */
+    out[8] = ' ';
+    for (p = dot ? dot + 1 : ""; *p && n < 3; p++) {
+        if (NfsIsDosChar(*p) && *p != '%' && *p != '~') {
+            out[8 + n++] = NfsUpper(*p);
+        }
+    }
+}
+
+/* Long and DOS name of an entry whose header (if any) is read */
+static void
+NfsAssignNames(NfsEntry *e, const byte *header)
+{
+    char natural[NFS_LONGNAME * 2 + 1];
+    const char *host = NFS_ENTRY_NAME(e);
+    Boolean lossy = FALSE;
+
+    natural[0] = 0;
+    if (header) {
+        memcpy(natural, header + 4, NFS_LONGNAME);
+        natural[NFS_LONGNAME] = 0;
+    }
+    if (!natural[0]) {
+        lossy = NfsDecodeName(host, natural, sizeof(natural));
+    }
+    if (strlen(natural) > NFS_LONGNAME || lossy) {
+        NfsShortenName(natural, host, e->NE_longName);
+    } else {
+        strcpy(e->NE_longName, natural);
+    }
+    /* ATTENTION: no check for two entries with the same long or DOS
+     * name (the host file system adds a salt to the hash then). The
+     * hash makes this rare. */
+    if (!NfsToDosName(host, e->NE_dosName)) {
+        NfsHashedDosName(host, e->NE_dosName);
+    }
+}
+
+/***********************************************************************
+ *      Dates
+ ***********************************************************************/
+/* Server time (seconds since 1970, UTC) as FileDate and FileTime.
+ * ATTENTION: shown as UTC; GEOS has no time zone setting to convert. */
+void
+NfsDateTime(int64_t secs, word *date, word *time)
+{
+    dword s, days, y, m, d, era, doe, yoe, doy, mp;
+
+    if (secs < 315532800L) {        /* before 1980 */
+        *date = (0 << 9) | (1 << 5) | 1;
+        *time = 0;
+        return;
+    }
+    s = (dword)secs;
+    days = s / 86400UL;
+    s %= 86400UL;
+    *time = (word)(((s / 3600) << 11) | (((s / 60) % 60) << 5) |
+                   ((s % 60) / 2));
+
+    /* Civil date from days since 1970 (H. Hinnant) */
+    days += 719468UL;
+    era = days / 146097UL;
+    doe = days - era * 146097UL;
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    y = yoe + era * 400;
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    mp = (5 * doy + 2) / 153;
+    d = doy - (153 * mp + 2) / 5 + 1;
+    m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) {
+        y++;
+    }
+    if (y > 1980 + 127) {
+        y = 1980 + 127;
+    }
+    *date = (word)(((y - 1980) << 9) | (m << 5) | d);
+}
+
+/***********************************************************************
+ *      Listings
+ ***********************************************************************/
+/* Read the GEOS header of a file into nfsHeader. Returns the bytes
+ * read (0 if the file has no header or can't be read). */
+static word
+NfsReadHeader(struct unfs4_context *u, const char *rel, word want)
+{
+    uint8_t fh[4 + UNFS4_MAX_FH];
+    int32_t n;
+
+    if (unfs4_open_fh(u, rel, 0, fh)) {
+        return 0;
+    }
+    n = unfs4_pread(u, fh, nfsHeader, want, 0);
+    if (n < NFS_HEADER_SIZE ||
+        nfsHeader[0] != ('G' | 0x80) || nfsHeader[1] != 'E' ||
+        nfsHeader[2] != ('A' | 0x80) || nfsHeader[3] != 'S') {
+        return 0;
+    }
+    return (word)n;
+}
+
+/* Header data of an entry: from the old listing if the file is the
+ * same (name, size, time), else from the server. */
+static void
+NfsFillHeader(struct unfs4_context *u, const char *dirRel, NfsEntry *e,
+              const NfsListingHeader *old)
+{
+    const NfsEntry *o;
+    word i, got;
+    dword rawSize = e->NE_size;
+
+    if (old) {
+        o = (const NfsEntry *)(old + 1);
+        for (i = 0; i < old->NLH_count; i++, o = NFS_ENTRY_NEXT(o)) {
+            if (o->NE_id == e->NE_id && o->NE_date == e->NE_date &&
+                o->NE_time == e->NE_time && o->NE_attrs == e->NE_attrs &&
+                o->NE_size + (o->NE_hasHeader && !(o->NE_attrs & FA_SUBDIR) ?
+                              NFS_HEADER_SIZE : 0) == rawSize &&
+                strcmp(NFS_ENTRY_NAME(o), NFS_ENTRY_NAME(e)) == 0) {
+                memcpy(e, o, sizeof(NfsEntry));
+                return;
+            }
+        }
+    }
+
+    got = 0;
+    if (NfsJoin(nfsRelBuf, dirRel, NFS_ENTRY_NAME(e)) == 0) {
+        if (e->NE_attrs & FA_SUBDIR) {
+            if (strlen(nfsRelBuf) + 1 + sizeof(DIRNAME_FILE) <=
+                sizeof(nfsRelBuf)) {
+                strcat(nfsRelBuf, "/" DIRNAME_FILE);
+                got = NfsReadHeader(u, nfsRelBuf, NFS_HEADER_SIZE);
+            }
+        } else if (rawSize >= NFS_HEADER_SIZE) {
+            got = NfsReadHeader(u, nfsRelBuf, NFS_HEADER_SIZE + 2);
+        }
+    }
+    if (got) {
+        e->NE_hasHeader = TRUE;
+        memcpy(e->NE_kept, nfsHeader + NFS_KEPT_START, NFS_KEPT_SIZE);
+        memcpy(e->NE_created, nfsHeader + NFS_GFH_CREATED, 4);
+        memcpy(e->NE_desktop, nfsHeader + NFS_GFH_DESKTOP, 16);
+        if (!(e->NE_attrs & FA_SUBDIR)) {
+            e->NE_size = rawSize - NFS_HEADER_SIZE;
+            /* ExecutableFileHeader.EFH_attributes: first data word */
+            if (NfsGet16(nfsHeader + NFS_GFH_TYPE) == GFT_EXECUTABLE &&
+                got >= NFS_HEADER_SIZE + 2) {
+                e->NE_geodeAttrs = NfsGet16(nfsHeader + NFS_HEADER_SIZE);
+            }
+        }
+    }
+    NfsAssignNames(e, got ? nfsHeader : NULL);
+}
+
+/* Read a directory into a new listing block */
+static word
+NfsBuildListing(word vol, const char *rel, dword dirId,
+                const NfsListingHeader *old, MemHandle *mhOut)
+{
+    struct unfs4_context *u = nfsVolumes[vol].NV_unfs4;
+    struct unfs4_dir *dir;
+    struct unfs4_dirent *de;
+    NfsListingHeader *lh;
+    NfsEntry *e;
+    MemHandle mh;
+    word size = 4096, need, len, i;
+    dword status;
+
+    dir = unfs4_opendir(u, rel);
+    if (dir == NULL) {
+        return NfsError(ERROR_PATH_NOT_FOUND);
+    }
+    mh = MemAlloc(size, HF_SWAPABLE, HAF_ZERO_INIT | HAF_LOCK);
+    if (mh == NullHandle) {
+        unfs4_closedir(u, dir);
+        return ERROR_INSUFFICIENT_MEMORY;
+    }
+    lh = MemDeref(mh);
+    lh->NLH_vol = vol;
+    lh->NLH_dirId = dirId;
+    lh->NLH_used = sizeof(NfsListingHeader);
+
+    /* Pass 1: names and attributes from READDIR */
+    while ((de = unfs4_readdir(u, dir)) != NULL) {
+        len = strlen(de->name);
+        if (len == 0 || len > 255 || de->name[0] == '.' ||
+            LocalCmpStringsNoCase(de->name, DIRNAME_FILE, 0) == 0 ||
+            (de->attr.type != NF4REG && de->attr.type != NF4DIR) ||
+            NfsJoin(nfsRelBuf, rel, de->name)) {
+            continue;
+        }
+        need = sizeof(NfsEntry) + len + 1;
+        if ((dword)lh->NLH_used + need > NFS_LISTING_MAX) {
+            break;
+        }
+        if (lh->NLH_used + need > size) {
+            size = (dword)size * 2 > NFS_LISTING_MAX ? NFS_LISTING_MAX :
+                   size * 2;
+            if (MemReAlloc(mh, size, HAF_ZERO_INIT) == NullHandle) {
+                break;
+            }
+            lh = MemDeref(mh);
+        }
+        e = (NfsEntry *)((byte *)lh + lh->NLH_used);
+        e->NE_id = NfsIdFor(vol, nfsRelBuf);
+        NfsDateTime(de->attr.mtime, &e->NE_date, &e->NE_time);
+        if (de->attr.type == NF4DIR) {
+            e->NE_attrs = FA_SUBDIR;
+        } else {
+            e->NE_size = de->attr.size >= 0x100000000LL ? 0xffffffffUL :
+                         (dword)de->attr.size;
+        }
+        e->NE_hostLen = (byte)len;
+        strcpy(NFS_ENTRY_NAME(e), de->name);
+        lh->NLH_used += need;
+        lh->NLH_count++;
+    }
+    status = u->status;
+    unfs4_closedir(u, dir);
+    if (status == UNFS4_ERR_CONN) {
+        MemFree(mh);
+        return NfsError(ERROR_PATH_NOT_FOUND);
+    }
+
+    /* Pass 2: GEOS headers and names */
+    e = (NfsEntry *)(lh + 1);
+    for (i = 0; i < lh->NLH_count; i++, e = NFS_ENTRY_NEXT(e)) {
+        NfsFillHeader(u, rel, e, old);
+        if (u->status == UNFS4_ERR_CONN) {
+            MemFree(mh);
+            return NfsError(ERROR_PATH_NOT_FOUND);
+        }
+    }
+    lh->NLH_built = TimerGetCount();
+    MemUnlock(mh);
+    *mhOut = mh;
+    return 0;
+}
+
+/* Listing of a directory; NfsListingRelease when done. */
+word
+NfsListingFind(word vol, const char *rel, MemHandle *mh)
+{
+    dword id = NfsIdFor(vol, rel), now = TimerGetCount();
+    NfsListingSlot *s, *same = NULL, *slot = NULL;
+    NfsListingHeader *old = NULL;
+    MemHandle oldBlock = NullHandle, newBlock;
+    word i, err;
+
+    for (i = 0; i < NFS_LISTINGS; i++) {
+        s = &nfsListings[i];
+        if (s->NLS_block && s->NLS_vol == vol && s->NLS_dirId == id &&
+            (!same || s->NLS_built > same->NLS_built)) {
+            same = s;
+        }
+    }
+    if (same && now - same->NLS_built < NFS_LISTING_AGE) {
+        same->NLS_refs++;
+        *mh = same->NLS_block;
+        return 0;
+    }
+
+    /* A slot for the new listing: the old one of this directory if
+     * nobody uses it, else a free or the oldest unused one. */
+    if (same && same->NLS_refs == 0) {
+        slot = same;
+    } else {
+        for (i = 0; i < NFS_LISTINGS; i++) {
+            s = &nfsListings[i];
+            if (s->NLS_refs == 0 &&
+                (!slot || !s->NLS_block ||
+                 (slot->NLS_block && s->NLS_built < slot->NLS_built))) {
+                slot = s;
+            }
+        }
+    }
+    if (!slot) {
+        return ERROR_TOO_MANY_OPEN_FILES;
+    }
+    if (same) {
+        oldBlock = same->NLS_block;
+        old = MemLock(oldBlock);
+    }
+    err = NfsBuildListing(vol, rel, id, old, &newBlock);
+    if (old) {
+        MemUnlock(oldBlock);
+    }
+    if (err) {
+        return err;
+    }
+    if (slot->NLS_block) {
+        MemFree(slot->NLS_block);
+    }
+    slot->NLS_block = newBlock;
+    slot->NLS_vol = vol;
+    slot->NLS_dirId = id;
+    slot->NLS_built = TimerGetCount();
+    slot->NLS_refs = 1;
+    *mh = newBlock;
+    return 0;
+}
+
+void
+NfsListingRelease(MemHandle mh)
+{
+    word i;
+
+    for (i = 0; i < NFS_LISTINGS; i++) {
+        if (nfsListings[i].NLS_block == mh && nfsListings[i].NLS_refs) {
+            nfsListings[i].NLS_refs--;
+            return;
+        }
+    }
+}
+
+/* Find an entry by GEOS name, server name or DOS name (byHost: server
+ * name only). Copies it to lk->NL_entry and lk->NL_host. */
+static Boolean
+NfsFindEntry(MemHandle mh, const char *name, Boolean byHost, NfsLookup *lk)
+{
+    NfsListingHeader *lh = MemLock(mh);
+    NfsEntry *e = (NfsEntry *)(lh + 1);
+    char dos[NFS_DOSNAME];
+    Boolean isDos = !byHost && NfsToDosName(name, dos);
+    Boolean found = FALSE;
+    word i;
+
+    for (i = 0; i < lh->NLH_count; i++, e = NFS_ENTRY_NEXT(e)) {
+        if (strcmp(NFS_ENTRY_NAME(e), name) == 0 ||
+            (!byHost &&
+             (LocalCmpStringsNoCase(e->NE_longName, name, 0) == 0 ||
+              (isDos && memcmp(e->NE_dosName, dos, NFS_DOSNAME) == 0)))) {
+            memcpy(&lk->NL_entry, e, sizeof(NfsEntry));
+            strcpy(lk->NL_host, NFS_ENTRY_NAME(e));
+            found = TRUE;
+            break;
+        }
+    }
+    MemUnlock(mh);
+    return found;
+}
+
+/* The entry of a directory itself (rel = its path) */
+static word
+NfsDirEntry(word vol, const char *rel, NfsLookup *lk)
+{
+    const char *slash = strrchr(rel, '/');
+    const char *name = slash ? slash + 1 : rel;
+    char parent[NFS_MAX_REL + 1];
+    MemHandle mh;
+    word err;
+
+    if (!*rel) {
+        /* The root: named after the last part of the export */
+        memset(&lk->NL_entry, 0, sizeof(NfsEntry));
+        lk->NL_entry.NE_id = NFS_ROOT_ID(vol);
+        lk->NL_entry.NE_attrs = FA_SUBDIR;
+        lk->NL_entry.NE_date = (0 << 9) | (1 << 5) | 1;
+        name = strrchr(nfsVolumes[vol].NV_export, '/');
+        name = (name && name[1]) ? name + 1 : "NFS";
+        strncpy(lk->NL_entry.NE_longName, name, NFS_LONGNAME);
+        memset(lk->NL_entry.NE_dosName, ' ', NFS_DOSNAME);
+        lk->NL_host[0] = 0;
+        return 0;
+    }
+    memcpy(parent, rel, name - rel);
+    parent[slash ? name - rel - 1 : 0] = 0;
+    err = NfsListingFind(vol, parent, &mh);
+    if (err) {
+        return err;
+    }
+    if (!NfsFindEntry(mh, name, TRUE, lk)) {
+        err = ERROR_PATH_NOT_FOUND;
+    }
+    NfsListingRelease(mh);
+    return err;
+}
+
+/***********************************************************************
+ *      Path lookup
+ ***********************************************************************/
+/*
+ * Resolve a GEOS path: components separated by '\', absolute if it
+ * starts with '\', else relative to directory baseId. lk->NL_exists
+ * tells whether the final component exists; the error is for problems
+ * on the way there.
+ */
+word
+NfsLookupPath(word vol, dword baseId, const char *path, NfsLookup *lk)
+{
+    char *comps[32];
+    char *p, *slash;
+    word n = 0, i, err;
+    MemHandle mh;
+    Boolean found;
+
+    lk->NL_exists = FALSE;
+    if (strlen(path) >= NFS_MAX_PATH) {
+        return ERROR_PATH_TOO_LONG;
+    }
+    strcpy(nfsPathBuf, path);
+    p = nfsPathBuf;
+    if (*p == '\\') {
+        lk->NL_rel[0] = 0;
+        p++;
+    } else if ((err = NfsDirRel(vol, baseId, lk->NL_rel)) != 0) {
+        return err;
+    }
+
+    /* Split into components; "." and ".." are resolved here */
+    while (*p) {
+        char *c = p;
+
+        while (*p && *p != '\\') {
+            p++;
+        }
+        if (*p) {
+            *p++ = 0;
+        }
+        if (!*c || strcmp(c, ".") == 0) {
+            continue;
+        }
+        if (strcmp(c, "..") == 0) {
+            if (n) {
+                n--;
+            } else {
+                slash = strrchr(lk->NL_rel, '/');
+                *(slash ? slash : lk->NL_rel) = 0;
+            }
+            continue;
+        }
+        if (n == sizeof(comps) / sizeof(comps[0])) {
+            return ERROR_PATH_TOO_LONG;
+        }
+        comps[n++] = c;
+    }
+
+    if (n == 0) {
+        /* The base directory itself */
+        strcpy(lk->NL_parentRel, lk->NL_rel);
+        lk->NL_parentId = NfsIdFor(vol, lk->NL_rel);
+        err = NfsDirEntry(vol, lk->NL_rel, lk);
+        lk->NL_exists = (err == 0);
+        return err;
+    }
+
+    for (i = 0; i < n; i++) {
+        err = NfsListingFind(vol, lk->NL_rel, &mh);
+        if (err) {
+            return err == ERROR_FILE_NOT_FOUND ? ERROR_PATH_NOT_FOUND : err;
+        }
+        found = NfsFindEntry(mh, comps[i], FALSE, lk);
+        NfsListingRelease(mh);
+        if (i + 1 == n) {
+            strcpy(lk->NL_parentRel, lk->NL_rel);
+            lk->NL_parentId = NfsIdFor(vol, lk->NL_rel);
+            NfsRememberDir(vol, lk->NL_parentId, lk->NL_parentRel);
+            if (found) {
+                if (NfsJoin(lk->NL_rel, lk->NL_parentRel, lk->NL_host)) {
+                    return ERROR_PATH_TOO_LONG;
+                }
+                lk->NL_exists = TRUE;
+            }
+            return 0;
+        }
+        if (!found || !(lk->NL_entry.NE_attrs & FA_SUBDIR)) {
+            return ERROR_PATH_NOT_FOUND;
+        }
+        if (NfsJoin(lk->NL_rel, lk->NL_rel, lk->NL_host)) {
+            return ERROR_PATH_TOO_LONG;
+        }
+    }
+    return ERROR_PATH_NOT_FOUND;    /* not reached */
+}

@@ -1,0 +1,948 @@
+/***********************************************************************
+ *
+ * PROJECT:      PC GEOS
+ * MODULE:       NfsLib
+ * FILE:         nfslib.goc
+ *
+ * AUTHOR:       OpenCode/Thomas Hass, Dec 2026
+ *
+ * DESCRIPTION:
+ *      Backend of the NFS file system driver (Driver/IFS/NfsFS).
+ *
+ *      The driver's worker thread calls NfsLibCall for each request
+ *      frame; requests come one at a time, so nothing here is
+ *      reentrant. The frame points to the caller's memory (paths,
+ *      buffers, extended attribute arrays), which we read and write
+ *      directly.
+ *
+ *      Volumes are the lines of [nfsfs] drives = { NAME=IP:/EXPORT }
+ *      in GEOS.INI. Each has its own connection, made on its first
+ *      request and made again after the server dropped it.
+ *
+ *      ATTENTION: read-only for now. Functions that change the export
+ *      return ERROR_WRITE_PROTECTED.
+ *
+ ***********************************************************************/
+@include <stdapp.goh>
+@include <socket.goh>
+#include <sockmisc.h>
+#include <initfile.h>
+#include <timer.h>
+#include <string.h>
+#include "nfslib.h"
+
+#define NFS_TIMEOUT         (10 * 60)   /* socket calls, ticks */
+#define NFS_ACCPNT          1           /* LAN access point */
+#define NFS_FILES           16          /* open files */
+#define NFS_ENUMS           4           /* enumerations in progress */
+#define NFS_READ_CHUNK      8192
+
+/* FileExtAttrDesc, with the attribute as a word */
+typedef struct {
+    word    NFD_attr;
+    word    NFD_valueOff;
+    word    NFD_valueSeg;
+    word    NFD_size;
+    dword   NFD_name;
+} NfsFead;
+
+typedef struct {
+    byte        NO_used;
+    byte        NO_vol;
+    word        NO_refs;
+    word        NO_skip;            /* header bytes hidden from the data */
+    dword       NO_pos;             /* data position */
+    dword       NO_size;            /* data size */
+    uint8_t     NO_fh[4 + UNFS4_MAX_FH];
+    NfsEntry    NO_entry;
+} NfsOpenFile;
+
+typedef struct {
+    MemHandle   NEN_listing;        /* 0 if the slot is free */
+    word        NEN_vol;
+    word        NEN_next;           /* index of the next entry */
+    word        NEN_offset;         /* its offset in the listing */
+    char        NEN_rel[NFS_MAX_REL + 1];
+} NfsEnum;
+
+/* Where to read the GEOS header of an item from, when asked for
+ * attributes that the entry doesn't keep */
+typedef struct {
+    word        NS_vol;
+    const char  *NS_rel;            /* path, or NULL */
+    uint8_t     *NS_fh;             /* open file, or NULL */
+    Boolean     NS_isDir;           /* header is in @DIRNAME.000 */
+} NfsSource;
+
+NfsVolume nfsVolumes[NFS_MAX_VOLUMES];
+NfsVolume *nfsCurVol;
+
+static Boolean nfsReady;
+static word nfsVolCount;
+static NfsOpenFile nfsFiles[NFS_FILES];
+static NfsEnum nfsEnums[NFS_ENUMS];
+static NfsLookup nfsLookup;
+static byte nfsHdr[NFS_HEADER_SIZE];
+static Boolean nfsHdrValid;
+static byte nfsValue[NFS_HEADER_SIZE];
+static char tcpDomain[] = "TCPIP";
+
+/***********************************************************************
+ *      Socket and memory layer for unfs4 (see ps2iop-compat.h)
+ ***********************************************************************/
+typedef struct {
+    TcpAccPntExtendedAddress    UTA_link;
+    TCHAR                       UTA_ip[MAX_IP_ADDR_STRING_LENGTH];
+} UnresolvedTCPAddress;
+
+typedef struct {
+    SocketAddress               RTA_sock;
+    TcpAccPntResolvedAddress    RTA_addr;
+} ResolvedTCPAddress;
+
+int
+NfsSocket(void)
+{
+    nfsCurVol->NV_socket = SocketCreate(SDT_STREAM);
+    return nfsCurVol->NV_socket ? 1 : -1;
+}
+
+/* Append a decimal number (0-255) to text; return the new end. */
+static char *
+NfsPutByte(char *p, byte b)
+{
+    if (b >= 100) *p++ = '0' + b / 100;
+    if (b >= 10)  *p++ = '0' + (b / 10) % 10;
+    *p++ = '0' + b % 10;
+    return p;
+}
+
+int
+NfsConnect(struct sockaddr_in *sin)
+{
+    UnresolvedTCPAddress host;
+    ResolvedTCPAddress addr;
+    char *p;
+    word i;
+
+    host.UTA_link.TAPEA_linkSize = sizeof(host.UTA_link.TAPEA_linkType) +
+                                   sizeof(host.UTA_link.TAPEA_accPntID);
+    host.UTA_link.TAPEA_linkType = LT_ID;
+    host.UTA_link.TAPEA_accPntID = NFS_ACCPNT;
+    p = host.UTA_ip;
+    for (i = 0; i < 4; i++) {
+        if (i) *p++ = '.';
+        p = NfsPutByte(p, sin->sin_addr[i]);
+    }
+    *p = 0;
+
+    addr.RTA_sock.SA_port.SP_port = htons(sin->sin_port);
+    addr.RTA_sock.SA_port.SP_manuf = MANUFACTURER_ID_SOCKET_16BIT_PORT;
+    addr.RTA_sock.SA_domainSize = sizeof(tcpDomain) - 1;
+    addr.RTA_sock.SA_domain = tcpDomain;
+    addr.RTA_sock.SA_addressSize = SocketResolve(tcpDomain, (byte *)&host,
+        sizeof(host.UTA_link) + (p - host.UTA_ip),
+        (byte *)&addr.RTA_addr, sizeof(addr.RTA_addr));
+    if (addr.RTA_sock.SA_addressSize == 0) {
+        return -1;
+    }
+    return SocketConnect(nfsCurVol->NV_socket, &addr.RTA_sock,
+                         NFS_TIMEOUT) == SE_NORMAL ? 0 : -1;
+}
+
+int
+NfsRead(void *buf, int len)
+{
+    int n = SocketRecv(nfsCurVol->NV_socket, buf, len, NFS_TIMEOUT, 0,
+                       NULL);
+    return n > 0 ? n : -1;
+}
+
+int
+NfsWrite(const void *buf, int len)
+{
+    return SocketSend(nfsCurVol->NV_socket, (void *)buf, len, 0, NULL) ==
+           SE_NORMAL ? len : -1;
+}
+
+int
+NfsClose(void)
+{
+    if (nfsCurVol->NV_socket) {
+        SocketClose(nfsCurVol->NV_socket);
+        nfsCurVol->NV_socket = 0;
+    }
+    return 0;
+}
+
+void *
+NfsAlloc(word size)
+{
+    MemHandle mh = MemAlloc(size, HF_SWAPABLE, HAF_ZERO_INIT | HAF_LOCK);
+    return mh ? MemDeref(mh) : NULL;
+}
+
+void
+NfsFree(void *ptr)
+{
+    if (ptr) {
+        MemFree(MemPtrToHandle(ptr));
+    }
+}
+
+/***********************************************************************
+ *      Volumes and connections
+ ***********************************************************************/
+/* Parse dotted-quad text into 4 bytes; returns the end, NULL if bad */
+static const char *
+NfsParseIp(const char *s, byte *ip)
+{
+    word i, v;
+
+    for (i = 0; i < 4; i++) {
+        if (*s < '0' || *s > '9') return NULL;
+        for (v = 0; *s >= '0' && *s <= '9'; s++) {
+            v = v * 10 + (*s - '0');
+            if (v > 255) return NULL;
+        }
+        ip[i] = (byte)v;
+        if (i < 3 && *s++ != '.') return NULL;
+    }
+    return s;
+}
+
+/*
+ * One line of [nfsfs] drives: "NAME=IP:/EXPORT". Lines without '=' or
+ * with an empty name are skipped, exactly as NfsFSInitDriveCallback
+ * does, so the volume numbers match the driver's drives. A line with
+ * a bad server part still takes its number (the drive then reports
+ * ERROR_DISK_UNAVAILABLE).
+ * ATTENTION: the server must be an IPv4 address, no host name.
+ */
+static Boolean _pascal _export
+NfsReadVolume(const char *line, word sectionNum, void *enumData)
+{
+    const char *eq = strchr(line, '=');
+    const char *p = line;
+    NfsVolume *v;
+
+    /* sectionNum counts skipped lines too, so we count ourselves */
+    (void)sectionNum;
+    (void)enumData;
+
+    if (nfsVolCount >= NFS_MAX_VOLUMES) {
+        return TRUE;
+    }
+    while (*p == ' ') p++;
+    if (eq == NULL || p == eq) {
+        return FALSE;
+    }
+    v = &nfsVolumes[nfsVolCount++];
+    p = eq + 1;
+    while (*p == ' ') p++;
+    p = NfsParseIp(p, (byte *)&v->NV_ip);
+    if (p && *p == ':' && p[1] == '/' && strlen(p + 1) <= NFS_MAX_REL) {
+        strcpy(v->NV_export, p + 1);
+        p = v->NV_export + strlen(v->NV_export);
+        while (p > v->NV_export + 1 && p[-1] == ' ') {
+            *(char *)--p = 0;
+        }
+        v->NV_valid = TRUE;
+    }
+    return FALSE;
+}
+
+static void
+NfsDropConnection(NfsVolume *v)
+{
+    NfsVolume *save = nfsCurVol;
+
+    nfsCurVol = v;
+    if (v->NV_unfs4) {
+        NfsFree(v->NV_unfs4);
+        v->NV_unfs4 = NULL;
+    }
+    NfsClose();
+    nfsCurVol = save;
+}
+
+/* Make sure volume vol is connected and mounted; it becomes nfsCurVol */
+word
+NfsConnectVolume(word vol)
+{
+    NfsVolume *v = &nfsVolumes[vol];
+    struct unfs4_context *u;
+
+    if (vol >= nfsVolCount || !v->NV_valid) {
+        return ERROR_DISK_UNAVAILABLE;
+    }
+    nfsCurVol = v;
+    if (v->NV_unfs4) {
+        return 0;
+    }
+    u = unfs4_init_context(v->NV_ip, 0, 0);
+    if (u == NULL) {
+        NfsClose();
+        return ERROR_DISK_UNAVAILABLE;
+    }
+    u->xid = TimerGetCount() << 8;
+    if (unfs4_mount(u, v->NV_export)) {
+        v->NV_unfs4 = u;
+        NfsDropConnection(v);
+        return ERROR_DISK_UNAVAILABLE;
+    }
+    v->NV_unfs4 = u;
+    return 0;
+}
+
+/* FileError for the status of the last NFS call. dflt is used for
+ * "no such file", which only the caller can tell apart. */
+word
+NfsError(word dflt)
+{
+    struct unfs4_context *u = nfsCurVol->NV_unfs4;
+
+    if (u == NULL) {
+        return ERROR_DISK_UNAVAILABLE;
+    }
+    switch (u->status) {
+    case UNFS4_ERR_CONN:
+        NfsDropConnection(nfsCurVol);   /* connect again next time */
+        return ERROR_DISK_UNAVAILABLE;
+    case 2:     /* NFS4ERR_NOENT */
+    case 20:    /* NFS4ERR_NOTDIR */
+        return dflt;
+    case 1:     /* NFS4ERR_PERM */
+    case 13:    /* NFS4ERR_ACCESS */
+        return ERROR_ACCESS_DENIED;
+    case 63:    /* NFS4ERR_NAMETOOLONG */
+        return ERROR_PATH_TOO_LONG;
+    default:
+        return ERROR_GENERAL_FAILURE;
+    }
+}
+
+/***********************************************************************
+ *      Extended attributes
+ ***********************************************************************/
+static void
+NfsPut16(byte *p, word v)
+{
+    p[0] = (byte)v;
+    p[1] = (byte)(v >> 8);
+}
+
+static void
+NfsPut32(byte *p, dword v)
+{
+    NfsPut16(p, (word)v);
+    NfsPut16(p + 2, (word)(v >> 16));
+}
+
+/* The full GEOS header of an item, into nfsHdr (read once a request) */
+static word
+NfsLoadHeader(const NfsSource *src)
+{
+    struct unfs4_context *u = nfsVolumes[src->NS_vol].NV_unfs4;
+    uint8_t fh[4 + UNFS4_MAX_FH];
+    char rel[NFS_MAX_REL + 1 + 13];
+    uint8_t *f = src->NS_fh;
+
+    if (nfsHdrValid) {
+        return 0;
+    }
+    if (f == NULL) {
+        strcpy(rel, src->NS_rel);
+        if (src->NS_isDir) {
+            strcat(rel, *rel ? "/@DIRNAME.000" : "@DIRNAME.000");
+        }
+        if (unfs4_open_fh(u, rel, 0, fh)) {
+            return NfsError(ERROR_ATTR_NOT_FOUND);
+        }
+        f = fh;
+    }
+    if (unfs4_pread(u, f, nfsHdr, NFS_HEADER_SIZE, 0) != NFS_HEADER_SIZE) {
+        return NfsError(ERROR_ATTR_NOT_FOUND);
+    }
+    nfsHdrValid = TRUE;
+    return 0;
+}
+
+/* Size of an attribute value, 0 if variable or not supported */
+static word
+NfsAttrSize(word attr)
+{
+    switch (attr) {
+    case FEA_FILE_ATTR:     return 1;
+    case FEA_FILE_TYPE:
+    case FEA_FLAGS:
+    case FEA_GEODE_ATTR:
+    case FEA_PATH_INFO:
+    case FEA_DRIVE_STATUS:
+    case FEA_DISK:          return 2;
+    case FEA_MODIFICATION:
+    case FEA_SIZE:
+    case FEA_PROTOCOL:
+    case FEA_CREATION:
+    case FEA_FILE_ID:       return 4;
+    case FEA_TOKEN:
+    case FEA_CREATOR:       return 6;
+    case FEA_RELEASE:
+    case FEA_PASSWORD:      return 8;
+    case FEA_DESKTOP_INFO:  return 16;
+    case FEA_NOTICE:        return 32;
+    case FEA_USER_NOTES:    return 100;
+    default:                return 0;
+    }
+}
+
+/*
+ * Value of one attribute of an entry into nfsValue; *len = its size.
+ * The header fields an entry doesn't keep come from src.
+ */
+static word
+NfsGetAttr(const NfsEntry *e, word attr, const NfsFrame *f,
+           const NfsSource *src, word *len)
+{
+    const byte *hdr = NULL;
+    word off = 0, err, i;
+    byte *v = nfsValue;
+
+    *len = NfsAttrSize(attr);
+    switch (attr) {
+    case FEA_MODIFICATION:
+        NfsPut16(v, e->NE_date);
+        NfsPut16(v + 2, e->NE_time);
+        return 0;
+    case FEA_FILE_ATTR:
+        v[0] = e->NE_attrs;
+        return 0;
+    case FEA_SIZE:
+        NfsPut32(v, (e->NE_attrs & FA_SUBDIR) ? 0 : e->NE_size);
+        return 0;
+    case FEA_FILE_TYPE:
+        NfsPut16(v, (e->NE_attrs & FA_SUBDIR) ? GFT_DIRECTORY :
+                    e->NE_hasHeader ? e->NE_kept[0] | (e->NE_kept[1] << 8) :
+                    GFT_NOT_GEOS_FILE);
+        return 0;
+    case FEA_FLAGS:     off = NFS_GFH_FLAGS;    hdr = e->NE_kept; break;
+    case FEA_RELEASE:   off = NFS_GFH_RELEASE;  hdr = e->NE_kept; break;
+    case FEA_PROTOCOL:  off = NFS_GFH_PROTOCOL; hdr = e->NE_kept; break;
+    case FEA_TOKEN:     off = NFS_GFH_TOKEN;    hdr = e->NE_kept; break;
+    case FEA_CREATOR:   off = NFS_GFH_CREATOR;  hdr = e->NE_kept; break;
+    case FEA_DESKTOP_INFO:
+        if (!e->NE_hasHeader) return ERROR_ATTR_NOT_FOUND;
+        memcpy(v, e->NE_desktop, 16);
+        return 0;
+    case FEA_CREATION:
+        if (e->NE_hasHeader) {
+            memcpy(v, e->NE_created, 4);
+        } else {
+            NfsPut16(v, e->NE_date);
+            NfsPut16(v + 2, e->NE_time);
+        }
+        return 0;
+    case FEA_USER_NOTES: off = NFS_GFH_USER_NOTES; break;
+    case FEA_NOTICE:     off = NFS_GFH_NOTICE;     break;
+    case FEA_PASSWORD:   off = NFS_GFH_PASSWORD;   break;
+    case FEA_NAME:
+        strcpy((char *)v, e->NE_longName);
+        *len = strlen(e->NE_longName) + 1;
+        return 0;
+    case FEA_DOS_NAME:
+        for (i = 0; i < 8 && e->NE_dosName[i] != ' '; i++) {
+            *v++ = e->NE_dosName[i];
+        }
+        if (e->NE_dosName[8] != ' ') {
+            *v++ = '.';
+            for (i = 8; i < NFS_DOSNAME && e->NE_dosName[i] != ' '; i++) {
+                *v++ = e->NE_dosName[i];
+            }
+        }
+        *v++ = 0;
+        *len = v - nfsValue;
+        return 0;
+    case FEA_GEODE_ATTR:
+        NfsPut16(v, e->NE_geodeAttrs);
+        return 0;
+    case FEA_FILE_ID:
+        NfsPut32(v, e->NE_id);
+        return 0;
+    case FEA_PATH_INFO:
+        NfsPut16(v, f->NF_pathInfo);
+        return 0;
+    case FEA_DRIVE_STATUS:
+        NfsPut16(v, f->NF_driveStatus);
+        return 0;
+    case FEA_DISK:
+        NfsPut16(v, f->NF_disk);
+        return 0;
+    default:
+        return ERROR_ATTR_NOT_FOUND;    /* custom, owner, rights, links */
+    }
+
+    /* A header field */
+    if (!e->NE_hasHeader) {
+        return ERROR_ATTR_NOT_FOUND;
+    }
+    if (hdr) {
+        memcpy(v, hdr + off - NFS_KEPT_START, *len);
+        return 0;
+    }
+    if ((err = NfsLoadHeader(src)) != 0) {
+        return err;
+    }
+    memcpy(v, nfsHdr + off, *len);
+    return 0;
+}
+
+static Boolean
+NfsIsTextAttr(word attr)
+{
+    return attr == FEA_NAME || attr == FEA_USER_NOTES ||
+           attr == FEA_NOTICE || attr == FEA_PASSWORD || attr == FEA_DOS_NAME;
+}
+
+/* Store a value (nfsValue, len bytes) into a buffer of size bytes */
+static word
+NfsStoreValue(word attr, word len, byte *buf, word size)
+{
+    if (len > size && !NfsIsTextAttr(attr)) {
+        return ERROR_ATTR_SIZE_MISMATCH;
+    }
+    memset(buf, 0, size);
+    memcpy(buf, nfsValue, len < size ? len : size);
+    if (NfsIsTextAttr(attr) && size && len >= size) {
+        buf[size - 1] = 0;          /* cut text stays null-terminated */
+    }
+    return 0;
+}
+
+/* FSPOF/FSHOF_GET_EXT_ATTRIBUTES: ax = attr, es:di = buffer or FEAD
+ * array, cx = size or count */
+static word
+NfsGetExt(const NfsEntry *e, NfsFrame *f, const NfsSource *src)
+{
+    NfsFead *d;
+    word i, len, err, result = 0;
+
+    if (f->NF_ax != FEA_MULTIPLE) {
+        err = NfsGetAttr(e, f->NF_ax, f, src, &len);
+        return err ? err :
+               NfsStoreValue(f->NF_ax, len, NFS_PTR(f->NF_es, f->NF_di),
+                             f->NF_cx);
+    }
+    d = NFS_PTR(f->NF_es, f->NF_di);
+    for (i = 0; i < f->NF_cx; i++, d++) {
+        err = NfsGetAttr(e, d->NFD_attr, f, src, &len);
+        if (!err) {
+            err = NfsStoreValue(d->NFD_attr, len,
+                                NFS_PTR(d->NFD_valueSeg, d->NFD_valueOff),
+                                d->NFD_size);
+        }
+        if (err && !result) {
+            result = err;           /* report the first, fill the rest */
+        }
+    }
+    return result;
+}
+
+/* GET_ALL: size phase (ax = bytes, cx = count), fill phase (es = block) */
+static word
+NfsGetAll(const NfsEntry *e, NfsFrame *f, const NfsSource *src, Boolean fill)
+{
+    static const word attrs[] = {
+        FEA_MODIFICATION, FEA_FILE_ATTR, FEA_SIZE, FEA_FILE_TYPE,
+        FEA_FLAGS, FEA_RELEASE, FEA_PROTOCOL, FEA_TOKEN, FEA_CREATOR,
+        FEA_USER_NOTES, FEA_NOTICE, FEA_CREATION, FEA_DESKTOP_INFO
+    };
+    word count = e->NE_hasHeader ? sizeof(attrs) / sizeof(attrs[0]) : 4;
+    word i, len, bytes, valueOff, err;
+    NfsFead *d;
+    byte *block;
+
+    bytes = count * sizeof(NfsFead);
+    for (i = 0; i < count; i++) {
+        bytes += NfsAttrSize(attrs[i]);
+    }
+    f->NF_ax = bytes;
+    f->NF_cx = count;
+    if (!fill) {
+        return 0;
+    }
+    block = NFS_PTR(f->NF_es, 0);
+    d = (NfsFead *)block;
+    valueOff = count * sizeof(NfsFead);
+    for (i = 0; i < count; i++, d++) {
+        err = NfsGetAttr(e, attrs[i], f, src, &len);
+        if (err) {
+            return err;
+        }
+        d->NFD_attr = attrs[i];
+        d->NFD_valueOff = valueOff;
+        d->NFD_valueSeg = f->NF_es;
+        d->NFD_size = len;
+        d->NFD_name = 0;
+        memcpy(block + valueOff, nfsValue, len);
+        valueOff += len;
+    }
+    return 0;
+}
+
+/* ENUM_NEXT: fill the kernel's FileEnumCallbackData (at ds:0) */
+static word
+NfsFillEnum(const NfsEntry *e, NfsFrame *f, const NfsSource *src)
+{
+    NfsFead *d = NFS_PTR(f->NF_ds, 0);
+    word len;
+    Boolean present;
+
+    for (; d->NFD_attr != FEA_END_OF_LIST; d++) {
+        present = NfsGetAttr(e, d->NFD_attr, f, src, &len) == 0 &&
+                  NfsStoreValue(d->NFD_attr, len,
+                                NFS_PTR(f->NF_ds, d->NFD_valueOff),
+                                d->NFD_size) == 0;
+        /* segment = ds if stored, 0 if the file has no such attribute */
+        d->NFD_valueSeg = present ? f->NF_ds : 0;
+        nfsHdrValid = FALSE;        /* next attribute may be another file */
+    }
+    return 0;
+}
+
+/***********************************************************************
+ *      Requests
+ ***********************************************************************/
+static void
+NfsIdOut(NfsFrame *f, dword id)
+{
+    f->NF_cx = (word)(id >> 16);
+    f->NF_dx = (word)id;
+}
+
+static NfsOpenFile *
+NfsFile(word handle)
+{
+    if (handle == 0 || handle > NFS_FILES || !nfsFiles[handle - 1].NO_used) {
+        return NULL;
+    }
+    return &nfsFiles[handle - 1];
+}
+
+static word
+NfsOpen(NfsFrame *f, word vol)
+{
+    NfsLookup *lk = &nfsLookup;
+    NfsOpenFile *of;
+    word i;
+
+    if (f->NF_ax & 0x03) {          /* FA_WRITE_ONLY, FA_READ_WRITE */
+        return ERROR_WRITE_PROTECTED;
+    }
+    if (lk->NL_entry.NE_attrs & FA_SUBDIR) {
+        return ERROR_ACCESS_DENIED;
+    }
+    for (i = 0; i < NFS_FILES && nfsFiles[i].NO_used; i++) {
+    }
+    if (i == NFS_FILES) {
+        return ERROR_TOO_MANY_OPEN_FILES;
+    }
+    of = &nfsFiles[i];
+    if (unfs4_open_fh(nfsVolumes[vol].NV_unfs4, lk->NL_rel, 0, of->NO_fh)) {
+        return NfsError(ERROR_FILE_NOT_FOUND);
+    }
+    of->NO_used = TRUE;
+    of->NO_vol = (byte)vol;
+    of->NO_refs = 1;
+    of->NO_pos = 0;
+    memcpy(&of->NO_entry, &lk->NL_entry, sizeof(NfsEntry));
+    of->NO_skip = lk->NL_entry.NE_hasHeader ? NFS_HEADER_SIZE : 0;
+    of->NO_size = lk->NL_entry.NE_size;
+    if (f->NF_ax & 0x80 && of->NO_skip) {   /* FFAF_RAW: with the header */
+        of->NO_skip = 0;
+        of->NO_size += NFS_HEADER_SIZE;
+    }
+    f->NF_ax = i + 1;
+    NfsIdOut(f, lk->NL_entry.NE_id);
+    return 0;
+}
+
+static word
+NfsReadFile(NfsFrame *f, NfsOpenFile *of)
+{
+    struct unfs4_context *u = nfsVolumes[of->NO_vol].NV_unfs4;
+    byte *buf = NFS_PTR(f->NF_ds, f->NF_dx);
+    word count = f->NF_cx, got = 0, want;
+    int32_t n;
+
+    if (of->NO_pos >= of->NO_size) {
+        count = 0;
+    } else if ((dword)count > of->NO_size - of->NO_pos) {
+        count = (word)(of->NO_size - of->NO_pos);
+    }
+    while (got < count) {
+        want = count - got > NFS_READ_CHUNK ? NFS_READ_CHUNK : count - got;
+        n = unfs4_pread(u, of->NO_fh, buf + got, want,
+                        (int64_t)(of->NO_pos + of->NO_skip));
+        if (n < 0) {
+            f->NF_ax = got;
+            return NfsError(ERROR_READ_FAULT);
+        }
+        got += (word)n;
+        of->NO_pos += n;
+        if ((word)n < want) {
+            break;                  /* end of the file on the server */
+        }
+    }
+    f->NF_ax = got;
+    return 0;
+}
+
+static word
+NfsHandleOp(NfsFrame *f)
+{
+    NfsOpenFile *of = NfsFile(f->NF_handle);
+    NfsSource src;
+    long pos;
+
+    if (of == NULL) {
+        return ERROR_GENERAL_FAILURE;
+    }
+    if (f->NF_func != NFF_CLOSE && f->NF_func != NFF_GET_FILE_ID &&
+        f->NF_func != NFF_ADD_REFERENCE) {
+        word err = NfsConnectVolume(of->NO_vol);
+        if (err) {
+            return err;
+        }
+    }
+    src.NS_vol = of->NO_vol;
+    src.NS_rel = NULL;
+    src.NS_fh = of->NO_fh;
+    src.NS_isDir = FALSE;
+
+    switch (f->NF_func) {
+    case NFF_READ:
+        return NfsReadFile(f, of);
+    case NFF_POSITION:
+        pos = (long)(((dword)f->NF_cx << 16) | f->NF_dx);
+        switch ((byte)f->NF_ax) {
+        case 1: pos += (long)of->NO_pos; break;     /* FILE_POS_RELATIVE */
+        case 2: pos += (long)of->NO_size; break;    /* FILE_POS_END */
+        }
+        of->NO_pos = pos < 0 ? 0 : (dword)pos;
+        f->NF_dx = (word)(of->NO_pos >> 16);
+        f->NF_ax = (word)of->NO_pos;
+        return 0;
+    case NFF_COMMIT:
+        return 0;
+    case NFF_GET_DATE_TIME:
+        f->NF_dx = of->NO_entry.NE_date;
+        f->NF_cx = of->NO_entry.NE_time;
+        return 0;
+    case NFF_FILE_SIZE:
+        f->NF_dx = (word)(of->NO_size >> 16);
+        f->NF_ax = (word)of->NO_size;
+        return 0;
+    case NFF_ADD_REFERENCE:
+        of->NO_refs++;
+        return 0;
+    case NFF_CHECK_DIRTY:
+        f->NF_ax = 0;
+        return 0;
+    case NFF_CLOSE:
+        f->NF_ax = (--of->NO_refs == 0);
+        if (f->NF_ax) {
+            of->NO_used = FALSE;
+        }
+        NfsIdOut(f, of->NO_entry.NE_id);
+        return 0;
+    case NFF_GET_FILE_ID:
+        NfsIdOut(f, of->NO_entry.NE_id);
+        return 0;
+    case NFF_CHECK_NATIVE:
+        /* native = no GEOS header; FCF_NATIVE asks for native */
+        f->NF_ax = (!of->NO_entry.NE_hasHeader) ==
+                   ((f->NF_cx & 0x8000) != 0);
+        return 0;
+    case NFF_HANDLE_GET_EXT:
+        return NfsGetExt(&of->NO_entry, f, &src);
+    case NFF_HANDLE_GET_ALL_SIZE:
+    case NFF_HANDLE_GET_ALL_FILL:
+        return NfsGetAll(&of->NO_entry, f, &src,
+                         f->NF_func == NFF_HANDLE_GET_ALL_FILL);
+    case NFF_WRITE:
+    case NFF_TRUNCATE:
+    case NFF_SET_DATE_TIME:
+    case NFF_HANDLE_SET_EXT:
+        return ERROR_WRITE_PROTECTED;
+    default:
+        return ERROR_UNSUPPORTED_FUNCTION;
+    }
+}
+
+static word
+NfsEnumOp(NfsFrame *f, word vol)
+{
+    NfsEnum *en;
+    NfsEntry *e;
+    NfsSource src;
+    char rel[NFS_MAX_REL + 1];
+    NfsListingHeader *lh;
+    word i, err;
+
+    switch (f->NF_func) {
+    case NFF_ENUM_BEGIN:
+        for (i = 0; i < NFS_ENUMS && nfsEnums[i].NEN_listing; i++) {
+        }
+        if (i == NFS_ENUMS) {
+            return ERROR_TOO_MANY_OPEN_FILES;
+        }
+        en = &nfsEnums[i];
+        if ((err = NfsDirRel(vol, f->NF_dirId, en->NEN_rel)) != 0 ||
+            (err = NfsListingFind(vol, en->NEN_rel, &en->NEN_listing)) != 0) {
+            en->NEN_listing = NullHandle;
+            return err;
+        }
+        en->NEN_vol = vol;
+        en->NEN_next = 0;
+        en->NEN_offset = 0;
+        f->NF_ax = i + 1;
+        return 0;
+
+    case NFF_ENUM_NEXT:
+    case NFF_ENUM_END:
+        if (f->NF_ax == 0 || f->NF_ax > NFS_ENUMS ||
+            !nfsEnums[f->NF_ax - 1].NEN_listing) {
+            return ERROR_GENERAL_FAILURE;
+        }
+        en = &nfsEnums[f->NF_ax - 1];
+        if (f->NF_func == NFF_ENUM_NEXT) {
+            lh = MemLock(en->NEN_listing);
+            if (en->NEN_next < lh->NLH_count) {
+                if (en->NEN_offset == 0) {
+                    en->NEN_offset = sizeof(NfsListingHeader);
+                }
+                e = (NfsEntry *)((byte *)lh + en->NEN_offset);
+                en->NEN_offset = (byte *)NFS_ENTRY_NEXT(e) - (byte *)lh;
+                en->NEN_next++;
+                if (NfsJoin(rel, en->NEN_rel, NFS_ENTRY_NAME(e)) == 0) {
+                    src.NS_vol = vol;
+                    src.NS_rel = rel;
+                    src.NS_fh = NULL;
+                    src.NS_isDir = (e->NE_attrs & FA_SUBDIR) != 0;
+                    err = NfsFillEnum(e, f, &src);
+                } else {
+                    err = ERROR_PATH_TOO_LONG;
+                }
+                MemUnlock(en->NEN_listing);
+                return err;
+            }
+            MemUnlock(en->NEN_listing);
+        }
+        NfsListingRelease(en->NEN_listing);
+        en->NEN_listing = NullHandle;
+        return f->NF_func == NFF_ENUM_NEXT ? ERROR_NO_MORE_FILES : 0;
+    }
+    return ERROR_UNSUPPORTED_FUNCTION;
+}
+
+static word
+NfsPathOp(NfsFrame *f, word vol)
+{
+    NfsLookup *lk = &nfsLookup;
+    const char *path = NFS_PTR(f->NF_ds, f->NF_dx);
+    dword base = f->NF_dirId ? f->NF_dirId : NFS_ROOT_ID(vol);
+    NfsSource src;
+    word err;
+
+    switch (f->NF_func) {
+    case NFF_CREATE:
+    case NFF_CREATE_DIR:
+    case NFF_DELETE_DIR:
+    case NFF_DELETE_FILE:
+    case NFF_RENAME:
+    case NFF_MOVE:
+    case NFF_SET_ATTRS:
+    case NFF_PATH_SET_EXT:
+        return ERROR_WRITE_PROTECTED;
+    }
+
+    err = NfsLookupPath(vol, base, path, lk);
+    if (err) {
+        return err;
+    }
+    switch (f->NF_func) {
+    case NFF_CUR_PATH_SET:
+        if (!lk->NL_exists || !(lk->NL_entry.NE_attrs & FA_SUBDIR)) {
+            return ERROR_PATH_NOT_FOUND;
+        }
+        NfsRememberDir(vol, lk->NL_entry.NE_id, lk->NL_rel);
+        NfsIdOut(f, lk->NL_entry.NE_id);
+        return 0;
+    }
+    if (!lk->NL_exists) {
+        return ERROR_FILE_NOT_FOUND;
+    }
+    src.NS_vol = vol;
+    src.NS_rel = lk->NL_rel;
+    src.NS_fh = NULL;
+    src.NS_isDir = (lk->NL_entry.NE_attrs & FA_SUBDIR) != 0;
+
+    switch (f->NF_func) {
+    case NFF_OPEN:
+        return NfsOpen(f, vol);
+    case NFF_GET_ATTRS:
+        f->NF_cx = lk->NL_entry.NE_attrs;
+        return 0;
+    case NFF_PATH_GET_EXT:
+        return NfsGetExt(&lk->NL_entry, f, &src);
+    case NFF_PATH_GET_ALL_SIZE:
+    case NFF_PATH_GET_ALL_FILL:
+        return NfsGetAll(&lk->NL_entry, f, &src,
+                         f->NF_func == NFF_PATH_GET_ALL_FILL);
+    }
+    return ERROR_UNSUPPORTED_FUNCTION;
+}
+
+/***********************************************************************
+ *      NfsLibCall
+ ***********************************************************************
+ * SYNOPSIS:    Execute one request of the NFS file system driver.
+ * CALLED BY:   NfsFsWorker (Driver/IFS/NfsFS), on its worker thread
+ * PASS:        f = the request frame (on the caller's stack)
+ * RETURN:      f->NF_result = FileError, 0 if successful; outputs in
+ *              the frame and the caller's buffers
+ * STRATEGY:    Read the volume list on the first call. Handle
+ *              operations find their volume through the open file;
+ *              all others use NF_volume, connecting it if needed.
+ ***********************************************************************/
+void _pascal _export
+NfsLibCall(NfsFrame *f)
+{
+    word vol = f->NF_volume, err;
+
+    if (!nfsReady) {
+        InitFileEnumStringSection("nfsfs", "drives",
+                                  IFCC_INTACT << IFRF_CHAR_CONVERT_OFFSET,
+                                  NfsReadVolume, NULL);
+        nfsReady = TRUE;
+    }
+    nfsHdrValid = FALSE;
+
+    if (f->NF_func >= NFF_READ && f->NF_func < NFF_ENUM_BEGIN) {
+        err = NfsHandleOp(f);
+    } else if (f->NF_func == NFF_ENUM_END) {
+        err = NfsEnumOp(f, vol);    /* no server access */
+    } else if (f->NF_func == NFF_POLL_CHANGES) {
+        err = ERROR_NO_MORE_FILES;
+    } else if ((err = NfsConnectVolume(vol)) == 0) {
+        if (f->NF_func >= NFF_ENUM_BEGIN && f->NF_func < NFF_DISK_INFO) {
+            err = NfsEnumOp(f, vol);
+        } else if (f->NF_func == NFF_DISK_INFO) {
+            /* ATTENTION: unfs4 doesn't ask for the space; report none */
+            f->NF_ax = f->NF_bx = f->NF_cx = f->NF_dx = 0;
+        } else {
+            err = NfsPathOp(f, vol);
+        }
+    }
+    f->NF_result = err;
+}
