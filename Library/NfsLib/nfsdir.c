@@ -348,6 +348,75 @@ NfsHashedDosName(const char *host, char *out)
     }
 }
 
+/* DOS name of a server name: itself if it is a valid 8.3 name */
+void
+NfsDosNameOf(const char *host, char *out)
+{
+    if (!NfsToDosName(host, out)) {
+        NfsHashedDosName(host, out);
+    }
+}
+
+/* Server name for a GEOS name: "%XX" for the characters the server or
+ * other clients can't take, a leading '.' (hidden) and a trailing '.'
+ * or ' ' (Windows). out needs 3 * length + 1 chars.
+ * ATTENTION: GEOS characters beyond ASCII become "%XX" too, not UTF-8;
+ * the upgrade path is the GEOS -> Unicode table (see NfsDecodeName). */
+void
+NfsEncodeName(const char *geosName, char *out)
+{
+    byte c;
+    const char *p;
+
+    for (p = geosName; (c = *p) != 0; p++) {
+        if (c < ' ' || c >= 0x7f || strchr("\\/:*?\"<>|%", c) ||
+            (p == geosName && c == '.') ||
+            (p[1] == 0 && (c == '.' || c == ' '))) {
+            *out++ = '%';
+            *out++ = "0123456789ABCDEF"[c >> 4];
+            *out++ = "0123456789ABCDEF"[c & 0xf];
+        } else {
+            *out++ = c;
+        }
+    }
+    *out = 0;
+}
+
+/* Server name for a new GEOS name in directory parentRel.
+ * ERROR_FILE_EXISTS if a file there has that GEOS or server name. */
+word
+NfsMakeHostName(word vol, const char *parentRel, const char *geosName,
+                char *host)
+{
+    NfsListingHeader *lh;
+    NfsEntry *e;
+    MemHandle mh;
+    word len = strlen(geosName), i, err;
+
+    if (len == 0 || len > NFS_LONGNAME || strchr(geosName, '\\')) {
+        return ERROR_INVALID_LONGNAME;
+    }
+    NfsEncodeName(geosName, host);
+    if (LocalCmpStringsNoCase(host, DIRNAME_FILE, 0) == 0) {
+        return ERROR_INVALID_LONGNAME;
+    }
+    if ((err = NfsListingFind(vol, parentRel, &mh)) != 0) {
+        return err;
+    }
+    lh = MemLock(mh);
+    e = (NfsEntry *)(lh + 1);
+    for (i = 0; i < lh->NLH_count; i++, e = NFS_ENTRY_NEXT(e)) {
+        if (LocalCmpStringsNoCase(e->NE_longName, geosName, 0) == 0 ||
+            LocalCmpStringsNoCase(NFS_ENTRY_NAME(e), host, 0) == 0) {
+            err = ERROR_FILE_EXISTS;
+            break;
+        }
+    }
+    MemUnlock(mh);
+    NfsListingRelease(mh);
+    return err;
+}
+
 /* Long and DOS name of an entry whose header (if any) is read */
 static void
 NfsAssignNames(NfsEntry *e, const byte *header)
@@ -372,9 +441,7 @@ NfsAssignNames(NfsEntry *e, const byte *header)
     /* ATTENTION: no check for two entries with the same long or DOS
      * name (the host file system adds a salt to the hash then). The
      * hash makes this rare. */
-    if (!NfsToDosName(host, e->NE_dosName)) {
-        NfsHashedDosName(host, e->NE_dosName);
-    }
+    NfsDosNameOf(host, e->NE_dosName);
 }
 
 /***********************************************************************
@@ -641,6 +708,61 @@ NfsListingFind(word vol, const char *rel, MemHandle *mh)
     return 0;
 }
 
+/*
+ * We changed directory dirId (itemId changed, 0 = an entry came or
+ * went): its listings are read again on the next use, and the header
+ * of itemId is not taken over from the old listing (its size and time
+ * may not have changed in the 2 seconds DOS times resolve).
+ */
+void
+NfsListingInvalidate(word vol, dword dirId, dword itemId)
+{
+    NfsListingSlot *s;
+    NfsListingHeader *lh;
+    NfsEntry *e;
+    word i, j;
+
+    for (i = 0; i < NFS_LISTINGS; i++) {
+        s = &nfsListings[i];
+        if (!s->NLS_block || s->NLS_vol != vol || s->NLS_dirId != dirId) {
+            continue;
+        }
+        s->NLS_built -= NFS_LISTING_AGE;    /* too old now */
+        if (itemId) {
+            lh = MemLock(s->NLS_block);
+            e = (NfsEntry *)(lh + 1);
+            for (j = 0; j < lh->NLH_count; j++, e = NFS_ENTRY_NEXT(e)) {
+                if (e->NE_id == itemId) {
+                    e->NE_id = 0;
+                }
+            }
+            MemUnlock(s->NLS_block);
+        }
+    }
+}
+
+/* A directory was renamed, moved or removed: forget the IDs of it and
+ * of the directories below it (their paths, and so their IDs, change) */
+void
+NfsForgetDirs(word vol, const char *rel)
+{
+    NfsDir *d;
+    word i, len = strlen(rel);
+
+    if (nfsDirBlock == NullHandle) {
+        return;
+    }
+    d = MemLock(nfsDirBlock);
+    for (i = 0; i < NFS_DIRS; i++) {
+        if (d[i].ND_used && d[i].ND_vol == vol &&
+            strncmp(d[i].ND_rel, rel, len) == 0 &&
+            (d[i].ND_rel[len] == 0 || d[i].ND_rel[len] == '/')) {
+            d[i].ND_used = 0;
+        }
+    }
+    MemUnlock(nfsDirBlock);
+}
+
 void
 NfsListingRelease(MemHandle mh)
 {
@@ -655,14 +777,16 @@ NfsListingRelease(MemHandle mh)
 }
 
 /* Find an entry by GEOS name, server name or DOS name (byHost: server
- * name only). Copies it to lk->NL_entry and lk->NL_host. */
+ * name only; aliases FALSE: no DOS names). Copies it to lk->NL_entry
+ * and lk->NL_host. */
 static Boolean
-NfsFindEntry(MemHandle mh, const char *name, Boolean byHost, NfsLookup *lk)
+NfsFindEntry(MemHandle mh, const char *name, Boolean byHost, Boolean aliases,
+             NfsLookup *lk)
 {
     NfsListingHeader *lh = MemLock(mh);
     NfsEntry *e = (NfsEntry *)(lh + 1);
     char dos[NFS_DOSNAME];
-    Boolean isDos = !byHost && NfsToDosName(name, dos);
+    Boolean isDos = !byHost && aliases && NfsToDosName(name, dos);
     Boolean found = FALSE;
     word i;
 
@@ -710,7 +834,7 @@ NfsDirEntry(word vol, const char *rel, NfsLookup *lk)
     if (err) {
         return err;
     }
-    if (!NfsFindEntry(mh, name, TRUE, lk)) {
+    if (!NfsFindEntry(mh, name, TRUE, FALSE, lk)) {
         err = ERROR_PATH_NOT_FOUND;
     }
     NfsListingRelease(mh);
@@ -724,10 +848,13 @@ NfsDirEntry(word vol, const char *rel, NfsLookup *lk)
  * Resolve a GEOS path: components separated by '\', absolute if it
  * starts with '\', else relative to directory baseId. lk->NL_exists
  * tells whether the final component exists; the error is for problems
- * on the way there.
+ * on the way there. With finalAlias FALSE the final component must be
+ * a real name, not a DOS name (when creating: a new name may be the DOS
+ * name of another file). lk->NL_last is the final component as given.
  */
 word
-NfsLookupPath(word vol, dword baseId, const char *path, NfsLookup *lk)
+NfsLookupPath(word vol, dword baseId, const char *path, Boolean finalAlias,
+              NfsLookup *lk)
 {
     char *comps[32];
     char *p, *slash;
@@ -736,6 +863,7 @@ NfsLookupPath(word vol, dword baseId, const char *path, NfsLookup *lk)
     Boolean found;
 
     lk->NL_exists = FALSE;
+    lk->NL_last[0] = 0;
     if (strlen(path) >= NFS_MAX_PATH) {
         return ERROR_PATH_TOO_LONG;
     }
@@ -790,9 +918,10 @@ NfsLookupPath(word vol, dword baseId, const char *path, NfsLookup *lk)
         if (err) {
             return err == ERROR_FILE_NOT_FOUND ? ERROR_PATH_NOT_FOUND : err;
         }
-        found = NfsFindEntry(mh, comps[i], FALSE, lk);
+        found = NfsFindEntry(mh, comps[i], FALSE, i + 1 < n || finalAlias, lk);
         NfsListingRelease(mh);
         if (i + 1 == n) {
+            strcpy(lk->NL_last, comps[i]);
             strcpy(lk->NL_parentRel, lk->NL_rel);
             lk->NL_parentId = NfsIdFor(vol, lk->NL_rel);
             NfsRememberDir(vol, lk->NL_parentId, lk->NL_parentRel);

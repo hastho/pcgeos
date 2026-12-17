@@ -255,6 +255,8 @@ int unfs4_rename(struct unfs4_context *unfs4, const char *oldname, const char *n
 #ifdef UNFS4_FEATURE_TRUNCATE
 /* Sets the size of an open file, e.g. 0 to write it anew */
 int unfs4_truncate(struct unfs4_context *unfs4, uint8_t *fh, uint64_t size);
+/* Added for PC/GEOS: sets the modification time, seconds since 1970 */
+int unfs4_set_mtime(struct unfs4_context *unfs4, uint8_t *fh, int64_t mtime);
 #endif /* UNFS4_FEATURE_TRUNCATE */
 
 #endif /* !_UNFS4_H_ */

@@ -27,6 +27,7 @@
 
 #include <geos.h>
 #include <stdint.h>
+#include <fcntl.h>              /* O_CREAT, O_EXCL: same as unfs4.c sees */
 
 #define AF_INET         2
 #define SOCK_STREAM     1

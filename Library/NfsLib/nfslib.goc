@@ -19,8 +19,10 @@
  *      in GEOS.INI. Each has its own connection, made on its first
  *      request and made again after the server dropped it.
  *
- *      ATTENTION: read-only for now. Functions that change the export
- *      return ERROR_WRITE_PROTECTED.
+ *      Changes follow the HostFS rules: a new GEOS file gets a GEOS
+ *      header (like on a DOS drive), header attributes of a directory
+ *      go to its @DIRNAME.000, and new names are stored with "%XX" for
+ *      the characters the server can't take.
  *
  ***********************************************************************/
 @include <stdapp.goh>
@@ -28,6 +30,7 @@
 #include <sockmisc.h>
 #include <initfile.h>
 #include <timer.h>
+#include <timedate.h>
 #include <string.h>
 #include "nfslib.h"
 
@@ -36,6 +39,14 @@
 #define NFS_FILES           16          /* open files */
 #define NFS_ENUMS           4           /* enumerations in progress */
 #define NFS_READ_CHUNK      8192
+#define NFS_WRITE_CHUNK     8192
+
+/* FileChangeNotificationType (file.def) */
+#define FCNT_CREATE         0
+#define FCNT_RENAME         1
+#define FCNT_DELETE         3
+#define FCNT_CONTENTS       4
+#define FCNT_ATTRIBUTES     5
 
 /* FileExtAttrDesc, with the attribute as a word */
 typedef struct {
@@ -49,7 +60,10 @@ typedef struct {
 typedef struct {
     byte        NO_used;
     byte        NO_vol;
+    byte        NO_writable;
+    byte        NO_dirty;           /* written since it was opened */
     word        NO_refs;
+    dword       NO_parentId;        /* its directory, for the listing */
     word        NO_skip;            /* header bytes hidden from the data */
     dword       NO_pos;             /* data position */
     dword       NO_size;            /* data size */
@@ -82,6 +96,9 @@ static word nfsVolCount;
 static NfsOpenFile nfsFiles[NFS_FILES];
 static NfsEnum nfsEnums[NFS_ENUMS];
 static NfsLookup nfsLookup;
+static NfsLookup nfsLookup2;        /* destination of a move */
+static char nfsHost[NFS_MAX_HOST];  /* server name of a new item */
+static char nfsNewRel[NFS_MAX_REL + 1];
 static byte nfsHdr[NFS_HEADER_SIZE];
 static Boolean nfsHdrValid;
 static byte nfsValue[NFS_HEADER_SIZE];
@@ -317,6 +334,19 @@ NfsError(word dflt)
         return ERROR_ACCESS_DENIED;
     case 63:    /* NFS4ERR_NAMETOOLONG */
         return ERROR_PATH_TOO_LONG;
+    case 17:    /* NFS4ERR_EXIST */
+        return ERROR_FILE_EXISTS;
+    case 18:    /* NFS4ERR_XDEV */
+        return ERROR_DIFFERENT_DEVICE;
+    case 21:    /* NFS4ERR_ISDIR */
+        return ERROR_ACCESS_DENIED;
+    case 28:    /* NFS4ERR_NOSPC */
+    case 69:    /* NFS4ERR_DQUOT */
+        return ERROR_SHORT_READ_WRITE;
+    case 30:    /* NFS4ERR_ROFS */
+        return ERROR_WRITE_PROTECTED;
+    case 66:    /* NFS4ERR_NOTEMPTY */
+        return ERROR_DIRECTORY_NOT_EMPTY;
     default:
         return ERROR_GENERAL_FAILURE;
     }
@@ -365,6 +395,101 @@ NfsLoadHeader(const NfsSource *src)
         return NfsError(ERROR_ATTR_NOT_FOUND);
     }
     nfsHdrValid = TRUE;
+    return 0;
+}
+
+/* Current time as FileDate and FileTime.
+ * ATTENTION: the GEOS clock (local time); listings show server times as
+ * UTC (see NfsDateTime). */
+static void
+NfsNow(word *date, word *time)
+{
+    TimerDateAndTime t;
+
+    TimerGetDateAndTime(&t);
+    *date = ((t.TDAT_year - 1980) << 9) | (t.TDAT_month << 5) | t.TDAT_day;
+    *time = (t.TDAT_hours << 11) | (t.TDAT_minutes << 5) |
+            (t.TDAT_seconds >> 1);
+}
+
+/* FileDate and FileTime as seconds since 1970, taken as UTC (the
+ * reverse of NfsDateTime) */
+static int64_t
+NfsSeconds(word date, word time)
+{
+    long y = 1980 + (date >> 9), m = (date >> 5) & 15, d = date & 31;
+    long era, yoe, doy, doe;
+
+    if (m < 1 || m > 12 || d < 1) {
+        return 315532800L;          /* invalid: 1980-01-01 */
+    }
+    y -= m <= 2;
+    era = y / 400;
+    yoe = y - era * 400;
+    doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    /* 32 bits are enough until 2106 (no 64-bit multiply in the glue) */
+    return (int64_t)((dword)(era * 146097L + doe - 719468L) * 86400UL +
+                     (dword)(time >> 11) * 3600UL + ((time >> 5) & 63) * 60UL +
+                     (time & 31) * 2UL);
+}
+
+/* A new GEOS header in nfsHdr */
+static void
+NfsNewHeader(const char *longName, word type)
+{
+    word date, time;
+
+    memset(nfsHdr, 0, NFS_HEADER_SIZE);
+    nfsHdr[0] = 'G' | 0x80;
+    nfsHdr[1] = 'E';
+    nfsHdr[2] = 'A' | 0x80;
+    nfsHdr[3] = 'S';
+    strncpy((char *)nfsHdr + 4, longName, NFS_LONGNAME);
+    NfsPut16(nfsHdr + NFS_GFH_TYPE, type);
+    NfsPut16(nfsHdr + NFS_GFH_PROTOCOL, 1);
+    NfsNow(&date, &time);
+    NfsPut16(nfsHdr + NFS_GFH_CREATED, date);
+    NfsPut16(nfsHdr + NFS_GFH_CREATED + 2, time);
+    nfsHdrValid = TRUE;
+}
+
+/* Take the header fields an entry keeps from nfsHdr */
+static void
+NfsEntryFromHeader(NfsEntry *e)
+{
+    e->NE_hasHeader = TRUE;
+    memcpy(e->NE_kept, nfsHdr + NFS_KEPT_START, NFS_KEPT_SIZE);
+    memcpy(e->NE_created, nfsHdr + NFS_GFH_CREATED, 4);
+    memcpy(e->NE_desktop, nfsHdr + NFS_GFH_DESKTOP, 16);
+}
+
+/* Write nfsHdr to an item: to the open file fh, else to the file rel or
+ * for a directory to rel/@DIRNAME.000, which is made if needed */
+static word
+NfsWriteHeader(const NfsSource *src)
+{
+    struct unfs4_context *u = nfsVolumes[src->NS_vol].NV_unfs4;
+    uint8_t fh[4 + UNFS4_MAX_FH];
+    char rel[NFS_MAX_REL + 1 + 13];
+    uint8_t *f = src->NS_fh;
+
+    if (f == NULL) {
+        strcpy(rel, src->NS_rel);
+        if (src->NS_isDir) {
+            strcat(rel, *rel ? "/@DIRNAME.000" : "@DIRNAME.000");
+            if (unfs4_open_fh(u, rel, 0, fh) &&
+                unfs4_open_fh(u, rel, O_CREAT, fh)) {
+                return NfsError(ERROR_ACCESS_DENIED);
+            }
+        } else if (unfs4_open_fh(u, rel, 0, fh)) {
+            return NfsError(ERROR_FILE_NOT_FOUND);
+        }
+        f = fh;
+    }
+    if (unfs4_pwrite(u, f, nfsHdr, NFS_HEADER_SIZE, 0) != NFS_HEADER_SIZE) {
+        return NfsError(ERROR_WRITE_FAULT);
+    }
     return 0;
 }
 
@@ -503,11 +628,13 @@ NfsIsTextAttr(word attr)
            attr == FEA_NOTICE || attr == FEA_PASSWORD || attr == FEA_DOS_NAME;
 }
 
-/* Store a value (nfsValue, len bytes) into a buffer of size bytes */
+/* Store a value (nfsValue, len bytes) into a buffer of size bytes.
+ * As the DOS drivers, any size is OK for text and FEA_DESKTOP_INFO: the
+ * file manager reads only its first word, the object type. */
 static word
 NfsStoreValue(word attr, word len, byte *buf, word size)
 {
-    if (len > size && !NfsIsTextAttr(attr)) {
+    if (len > size && !NfsIsTextAttr(attr) && attr != FEA_DESKTOP_INFO) {
         return ERROR_ATTR_SIZE_MISMATCH;
     }
     memset(buf, 0, size);
@@ -526,10 +653,15 @@ NfsGetExt(const NfsEntry *e, NfsFrame *f, const NfsSource *src)
     NfsFead *d;
     word i, len, err, result = 0;
 
+    /* As the DOS drivers, a value we can't give is zeroed: the file
+     * manager keeps the token it looked up for a DOS file otherwise */
     if (f->NF_ax != FEA_MULTIPLE) {
         err = NfsGetAttr(e, f->NF_ax, f, src, &len);
-        return err ? err :
-               NfsStoreValue(f->NF_ax, len, NFS_PTR(f->NF_es, f->NF_di),
+        if (err) {
+            memset(NFS_PTR(f->NF_es, f->NF_di), 0, f->NF_cx);
+            return err;
+        }
+        return NfsStoreValue(f->NF_ax, len, NFS_PTR(f->NF_es, f->NF_di),
                              f->NF_cx);
     }
     d = NFS_PTR(f->NF_es, f->NF_di);
@@ -540,9 +672,131 @@ NfsGetExt(const NfsEntry *e, NfsFrame *f, const NfsSource *src)
                                 NFS_PTR(d->NFD_valueSeg, d->NFD_valueOff),
                                 d->NFD_size);
         }
+        if (err) {
+            memset(NFS_PTR(d->NFD_valueSeg, d->NFD_valueOff), 0,
+                   d->NFD_size);
+        }
         if (err && !result) {
             result = err;           /* report the first, fill the rest */
         }
+    }
+    return result;
+}
+
+/*
+ * Set one attribute of an item. Header fields change nfsHdr only and
+ * set *hdrDirty; the caller writes the header once (NfsSetExt).
+ */
+static word
+NfsSetAttr(NfsEntry *e, const NfsSource *src, word attr, const byte *value,
+           word size, Boolean *hdrDirty)
+{
+    struct unfs4_context *u = nfsVolumes[src->NS_vol].NV_unfs4;
+    uint8_t fh[4 + UNFS4_MAX_FH];
+    word off, len, date, time, err;
+    Boolean text = FALSE;
+
+    switch (attr) {
+    case FEA_MODIFICATION:
+        if (size != 4) {
+            return ERROR_ATTR_SIZE_MISMATCH;
+        }
+        date = value[0] | (value[1] << 8);
+        time = value[2] | (value[3] << 8);
+        if (src->NS_fh == NULL && unfs4_open_fh(u, src->NS_rel, 0, fh)) {
+            return NfsError(ERROR_FILE_NOT_FOUND);
+        }
+        if (unfs4_set_mtime(u, src->NS_fh ? src->NS_fh : fh,
+                            NfsSeconds(date, time))) {
+            return NfsError(ERROR_ACCESS_DENIED);
+        }
+        e->NE_date = date;
+        e->NE_time = time;
+        return 0;
+    case FEA_FILE_ATTR:
+        if (size != 1) {
+            return ERROR_ATTR_SIZE_MISMATCH;
+        }
+        /* ATTENTION: not stored (no mode bits on the server yet);
+         * accepted, so that copying files works */
+        return 0;
+    case FEA_FILE_TYPE:     off = NFS_GFH_TYPE;     len = 2; break;
+    case FEA_FLAGS:         off = NFS_GFH_FLAGS;    len = 2; break;
+    case FEA_RELEASE:       off = NFS_GFH_RELEASE;  len = 8; break;
+    case FEA_PROTOCOL:      off = NFS_GFH_PROTOCOL; len = 4; break;
+    case FEA_TOKEN:         off = NFS_GFH_TOKEN;    len = 6; break;
+    case FEA_CREATOR:       off = NFS_GFH_CREATOR;  len = 6; break;
+    case FEA_CREATION:      off = NFS_GFH_CREATED;  len = 4; break;
+    case FEA_USER_NOTES:    off = NFS_GFH_USER_NOTES; len = 100; text = TRUE; break;
+    case FEA_NOTICE:        off = NFS_GFH_NOTICE;   len = 32; text = TRUE; break;
+    case FEA_PASSWORD:      off = NFS_GFH_PASSWORD; len = 8; text = TRUE; break;
+    case FEA_DESKTOP_INFO:  off = NFS_GFH_DESKTOP;  len = 16; text = TRUE; break;
+    case FEA_NAME:
+    case FEA_SIZE:
+    case FEA_FILE_ID:
+    case FEA_DOS_NAME:
+    case FEA_GEODE_ATTR:
+    case FEA_PATH_INFO:
+    case FEA_DRIVE_STATUS:
+    case FEA_DISK:
+        return ERROR_ATTR_CANNOT_BE_SET;
+    default:
+        return ERROR_ATTR_NOT_SUPPORTED;
+    }
+    if (!e->NE_hasHeader && !src->NS_isDir) {
+        return ERROR_ATTR_NOT_SUPPORTED;    /* plain server file */
+    }
+    if (size > len || (!text && size != len)) {
+        return ERROR_ATTR_SIZE_MISMATCH;
+    }
+    if (!nfsHdrValid) {
+        if (e->NE_hasHeader) {
+            if ((err = NfsLoadHeader(src)) != 0) {
+                return err;
+            }
+        } else {
+            /* a directory gets its @DIRNAME.000, as on DOS drives */
+            NfsNewHeader(e->NE_longName, GFT_DIRECTORY);
+        }
+    }
+    memset(nfsHdr + off, 0, len);
+    memcpy(nfsHdr + off, value, size);
+    *hdrDirty = TRUE;
+    return 0;
+}
+
+/* FSPOF/FSHOF_SET_EXT_ATTRIBUTES: as NfsGetExt. *changed = an attribute
+ * was set. */
+static word
+NfsSetExt(NfsEntry *e, NfsFrame *f, const NfsSource *src, Boolean *changed)
+{
+    NfsFead *d;
+    word i, err, result = 0;
+    Boolean hdrDirty = FALSE;
+
+    *changed = FALSE;
+    if (f->NF_ax != FEA_MULTIPLE) {
+        result = NfsSetAttr(e, src, f->NF_ax, NFS_PTR(f->NF_es, f->NF_di),
+                            f->NF_cx, &hdrDirty);
+        *changed = (result == 0);
+    } else {
+        d = NFS_PTR(f->NF_es, f->NF_di);
+        for (i = 0; i < f->NF_cx; i++, d++) {
+            err = NfsSetAttr(e, src, d->NFD_attr,
+                             NFS_PTR(d->NFD_valueSeg, d->NFD_valueOff),
+                             d->NFD_size, &hdrDirty);
+            if (err == 0) {
+                *changed = TRUE;
+            } else if (!result) {
+                result = err;
+            }
+        }
+    }
+    if (hdrDirty) {
+        if ((err = NfsWriteHeader(src)) != 0) {
+            return err;
+        }
+        NfsEntryFromHeader(e);
     }
     return result;
 }
@@ -551,12 +805,15 @@ NfsGetExt(const NfsEntry *e, NfsFrame *f, const NfsSource *src)
 static word
 NfsGetAll(const NfsEntry *e, NfsFrame *f, const NfsSource *src, Boolean fill)
 {
+    /* As the DOS drivers: only attributes that can be set, as FileCopy
+     * sets them all on the copy; the first two without a header */
     static const word attrs[] = {
-        FEA_MODIFICATION, FEA_FILE_ATTR, FEA_SIZE, FEA_FILE_TYPE,
+        FEA_MODIFICATION, FEA_FILE_ATTR, FEA_FILE_TYPE,
         FEA_FLAGS, FEA_RELEASE, FEA_PROTOCOL, FEA_TOKEN, FEA_CREATOR,
-        FEA_USER_NOTES, FEA_NOTICE, FEA_CREATION, FEA_DESKTOP_INFO
+        FEA_USER_NOTES, FEA_NOTICE, FEA_CREATION, FEA_PASSWORD,
+        FEA_DESKTOP_INFO
     };
-    word count = e->NE_hasHeader ? sizeof(attrs) / sizeof(attrs[0]) : 4;
+    word count = e->NE_hasHeader ? sizeof(attrs) / sizeof(attrs[0]) : 2;
     word i, len, bytes, valueOff, err;
     NfsFead *d;
     byte *block;
@@ -602,6 +859,9 @@ NfsFillEnum(const NfsEntry *e, NfsFrame *f, const NfsSource *src)
                   NfsStoreValue(d->NFD_attr, len,
                                 NFS_PTR(f->NF_ds, d->NFD_valueOff),
                                 d->NFD_size) == 0;
+        if (!present) {
+            memset(NFS_PTR(f->NF_ds, d->NFD_valueOff), 0, d->NFD_size);
+        }
         /* segment = ds if stored, 0 if the file has no such attribute */
         d->NFD_valueSeg = present ? f->NF_ds : 0;
         nfsHdrValid = FALSE;        /* next attribute may be another file */
@@ -617,6 +877,38 @@ NfsIdOut(NfsFrame *f, dword id)
 {
     f->NF_cx = (word)(id >> 16);
     f->NF_dx = (word)id;
+}
+
+/* Ask the driver for a file-change notification (two at most) */
+static void
+NfsNotify(NfsFrame *f, word type, dword id, const char *name)
+{
+    if (!f->NF_notifyType) {
+        f->NF_notifyType = type + 1;
+        f->NF_notifyId = id;
+        if (name) {
+            strncpy(f->NF_notifyName, name, NFS_NOTIFY_NAME - 1);
+            f->NF_notifyName[NFS_NOTIFY_NAME - 1] = 0;
+        }
+    } else {
+        f->NF_notify2Type = type + 1;
+        f->NF_notify2Id = id;
+    }
+}
+
+/* Is the item open? (it can't be deleted, renamed or moved then) */
+static Boolean
+NfsIsOpen(word vol, dword id)
+{
+    word i;
+
+    for (i = 0; i < NFS_FILES; i++) {
+        if (nfsFiles[i].NO_used && nfsFiles[i].NO_vol == vol &&
+            nfsFiles[i].NO_entry.NE_id == id) {
+            return TRUE;
+        }
+    }
+    return FALSE;
 }
 
 static NfsOpenFile *
@@ -635,10 +927,12 @@ NfsOpen(NfsFrame *f, word vol)
     NfsOpenFile *of;
     word i;
 
-    if (f->NF_ax & 0x03) {          /* FA_WRITE_ONLY, FA_READ_WRITE */
-        return ERROR_WRITE_PROTECTED;
-    }
+    Boolean writable = (f->NF_ax & 0x03) != 0;  /* FA_WRITE_ONLY, FA_READ_WRITE */
+
     if (lk->NL_entry.NE_attrs & FA_SUBDIR) {
+        return ERROR_ACCESS_DENIED;
+    }
+    if (writable && (lk->NL_entry.NE_attrs & FA_RDONLY)) {
         return ERROR_ACCESS_DENIED;
     }
     for (i = 0; i < NFS_FILES && nfsFiles[i].NO_used; i++) {
@@ -654,6 +948,9 @@ NfsOpen(NfsFrame *f, word vol)
     of->NO_vol = (byte)vol;
     of->NO_refs = 1;
     of->NO_pos = 0;
+    of->NO_writable = writable;
+    of->NO_dirty = FALSE;
+    of->NO_parentId = lk->NL_parentId;
     memcpy(&of->NO_entry, &lk->NL_entry, sizeof(NfsEntry));
     of->NO_skip = lk->NL_entry.NE_hasHeader ? NFS_HEADER_SIZE : 0;
     of->NO_size = lk->NL_entry.NE_size;
@@ -697,19 +994,124 @@ NfsReadFile(NfsFrame *f, NfsOpenFile *of)
     return 0;
 }
 
+/* CREATE: a new file, with a GEOS header unless FCF_NATIVE */
+static word
+NfsCreate(NfsFrame *f, word vol)
+{
+    NfsLookup *lk = &nfsLookup;
+    struct unfs4_context *u = nfsVolumes[vol].NV_unfs4;
+    Boolean native = (f->NF_cx & FCF_NATIVE) != 0;
+    NfsOpenFile *of;
+    NfsEntry *e;
+    word i, err;
+
+    if (lk->NL_exists) {
+        return ERROR_FILE_EXISTS;
+    }
+    if ((err = NfsMakeHostName(vol, lk->NL_parentRel, lk->NL_last,
+                               nfsHost)) != 0) {
+        return err;
+    }
+    if (NfsJoin(nfsNewRel, lk->NL_parentRel, nfsHost)) {
+        return ERROR_PATH_TOO_LONG;
+    }
+    for (i = 0; i < NFS_FILES && nfsFiles[i].NO_used; i++) {
+    }
+    if (i == NFS_FILES) {
+        return ERROR_TOO_MANY_OPEN_FILES;
+    }
+    of = &nfsFiles[i];
+    if (unfs4_open_fh(u, nfsNewRel, O_CREAT | O_EXCL, of->NO_fh)) {
+        return NfsError(ERROR_PATH_NOT_FOUND);
+    }
+    NfsListingInvalidate(vol, lk->NL_parentId, 0);
+
+    e = &of->NO_entry;
+    memset(e, 0, sizeof(NfsEntry));
+    e->NE_id = NfsIdFor(vol, nfsNewRel);
+    NfsNow(&e->NE_date, &e->NE_time);
+    e->NE_attrs = (byte)f->NF_cx & ~FA_SUBDIR;
+    strcpy(e->NE_longName, lk->NL_last);
+    NfsDosNameOf(nfsHost, e->NE_dosName);
+    if (!native) {
+        NfsNewHeader(lk->NL_last, GFT_DATA);
+        if (unfs4_pwrite(u, of->NO_fh, nfsHdr, NFS_HEADER_SIZE, 0) !=
+            NFS_HEADER_SIZE) {
+            err = NfsError(ERROR_WRITE_FAULT);
+            unfs4_unlink(u, nfsNewRel);
+            return err;
+        }
+        NfsEntryFromHeader(e);
+    }
+    of->NO_used = TRUE;
+    of->NO_vol = (byte)vol;
+    of->NO_refs = 1;
+    of->NO_pos = 0;
+    of->NO_size = 0;
+    of->NO_skip = native ? 0 : NFS_HEADER_SIZE;
+    of->NO_writable = (f->NF_ax & 0x03) != 0;
+    of->NO_dirty = TRUE;
+    of->NO_parentId = lk->NL_parentId;
+
+    f->NF_ax = i + 1;
+    NfsIdOut(f, e->NE_id);
+    NfsNotify(f, FCNT_CREATE, lk->NL_parentId, lk->NL_last);
+    return 0;
+}
+
+static word
+NfsWriteFile(NfsFrame *f, NfsOpenFile *of)
+{
+    struct unfs4_context *u = nfsVolumes[of->NO_vol].NV_unfs4;
+    byte *buf = NFS_PTR(f->NF_ds, f->NF_dx);
+    word count = f->NF_cx, put = 0, want, err = 0;
+    int32_t n;
+
+    if (!of->NO_writable) {
+        return ERROR_ACCESS_DENIED;
+    }
+    while (put < count) {
+        want = count - put > NFS_WRITE_CHUNK ? NFS_WRITE_CHUNK : count - put;
+        n = unfs4_pwrite(u, of->NO_fh, buf + put, want,
+                         (int64_t)(of->NO_pos + of->NO_skip));
+        if (n < 0) {
+            err = NfsError(ERROR_WRITE_FAULT);
+            break;
+        }
+        put += (word)n;
+        of->NO_pos += n;
+        if ((word)n < want) {
+            err = ERROR_SHORT_READ_WRITE;
+            break;
+        }
+    }
+    if (put) {
+        of->NO_dirty = TRUE;
+        NfsNow(&of->NO_entry.NE_date, &of->NO_entry.NE_time);
+        if (of->NO_pos > of->NO_size) {
+            of->NO_size = of->NO_pos;
+        }
+    }
+    f->NF_ax = put;
+    return err;
+}
+
 static word
 NfsHandleOp(NfsFrame *f)
 {
     NfsOpenFile *of = NfsFile(f->NF_handle);
     NfsSource src;
     long pos;
+    dword size;
+    word err;
+    Boolean changed;
 
     if (of == NULL) {
         return ERROR_GENERAL_FAILURE;
     }
     if (f->NF_func != NFF_CLOSE && f->NF_func != NFF_GET_FILE_ID &&
         f->NF_func != NFF_ADD_REFERENCE) {
-        word err = NfsConnectVolume(of->NO_vol);
+        err = NfsConnectVolume(of->NO_vol);
         if (err) {
             return err;
         }
@@ -733,6 +1135,10 @@ NfsHandleOp(NfsFrame *f)
         f->NF_ax = (word)of->NO_pos;
         return 0;
     case NFF_COMMIT:
+        /* writes are FILE_SYNC, there is nothing to flush */
+        if (of->NO_dirty) {
+            NfsNotify(f, FCNT_CONTENTS, of->NO_entry.NE_id, NULL);
+        }
         return 0;
     case NFF_GET_DATE_TIME:
         f->NF_dx = of->NO_entry.NE_date;
@@ -746,12 +1152,17 @@ NfsHandleOp(NfsFrame *f)
         of->NO_refs++;
         return 0;
     case NFF_CHECK_DIRTY:
-        f->NF_ax = 0;
+        f->NF_ax = of->NO_dirty;
         return 0;
     case NFF_CLOSE:
         f->NF_ax = (--of->NO_refs == 0);
         if (f->NF_ax) {
             of->NO_used = FALSE;
+            if (of->NO_dirty) {
+                NfsListingInvalidate(of->NO_vol, of->NO_parentId,
+                                     of->NO_entry.NE_id);
+                NfsNotify(f, FCNT_CONTENTS, of->NO_entry.NE_id, NULL);
+            }
         }
         NfsIdOut(f, of->NO_entry.NE_id);
         return 0;
@@ -770,10 +1181,40 @@ NfsHandleOp(NfsFrame *f)
         return NfsGetAll(&of->NO_entry, f, &src,
                          f->NF_func == NFF_HANDLE_GET_ALL_FILL);
     case NFF_WRITE:
+        return NfsWriteFile(f, of);
     case NFF_TRUNCATE:
+        if (!of->NO_writable) {
+            return ERROR_ACCESS_DENIED;
+        }
+        size = ((dword)f->NF_cx << 16) | f->NF_dx;
+        if (unfs4_truncate(nfsVolumes[of->NO_vol].NV_unfs4, of->NO_fh,
+                           (uint64_t)size + of->NO_skip)) {
+            return NfsError(ERROR_WRITE_FAULT);
+        }
+        of->NO_size = size;
+        of->NO_pos = size;          /* as the DOS drivers (seek, write 0) */
+        of->NO_dirty = TRUE;
+        NfsNow(&of->NO_entry.NE_date, &of->NO_entry.NE_time);
+        return 0;
     case NFF_SET_DATE_TIME:
+        /* dx = FileDate, cx = FileTime */
+        if (unfs4_set_mtime(nfsVolumes[of->NO_vol].NV_unfs4, of->NO_fh,
+                            NfsSeconds(f->NF_dx, f->NF_cx))) {
+            return NfsError(ERROR_ACCESS_DENIED);
+        }
+        of->NO_entry.NE_date = f->NF_dx;
+        of->NO_entry.NE_time = f->NF_cx;
+        NfsListingInvalidate(of->NO_vol, of->NO_parentId,
+                             of->NO_entry.NE_id);
+        return 0;
     case NFF_HANDLE_SET_EXT:
-        return ERROR_WRITE_PROTECTED;
+        err = NfsSetExt(&of->NO_entry, f, &src, &changed);
+        if (changed) {
+            NfsListingInvalidate(of->NO_vol, of->NO_parentId,
+                                 of->NO_entry.NE_id);
+            NfsNotify(f, FCNT_ATTRIBUTES, of->NO_entry.NE_id, NULL);
+        }
+        return err;
     default:
         return ERROR_UNSUPPORTED_FUNCTION;
     }
@@ -845,6 +1286,204 @@ NfsEnumOp(NfsFrame *f, word vol)
     return ERROR_UNSUPPORTED_FUNCTION;
 }
 
+/* After a rename or move to newRel: the GEOS header keeps the long
+ * name; IDs and listings of a moved directory are no longer valid */
+static void
+NfsAfterMove(word vol, NfsLookup *lk, const char *newRel,
+             const char *newName)
+{
+    NfsEntry *e = &lk->NL_entry;
+    NfsSource src;
+
+    if (e->NE_attrs & FA_SUBDIR) {
+        NfsForgetDirs(vol, lk->NL_rel);
+        NfsListingInvalidate(vol, e->NE_id, 0);
+    }
+    if (e->NE_hasHeader && strcmp(e->NE_longName, newName) != 0) {
+        src.NS_vol = vol;
+        src.NS_rel = newRel;
+        src.NS_fh = NULL;
+        src.NS_isDir = (e->NE_attrs & FA_SUBDIR) != 0;
+        nfsHdrValid = FALSE;
+        /* ATTENTION: an error here leaves the old name in the header,
+         * which then shows as the GEOS name (as on the host) */
+        if (NfsLoadHeader(&src) == 0) {
+            memset(nfsHdr + 4, 0, NFS_LONGNAME + 4);
+            strncpy((char *)nfsHdr + 4, newName, NFS_LONGNAME);
+            NfsWriteHeader(&src);
+        }
+    }
+    NfsListingInvalidate(vol, lk->NL_parentId, 0);
+}
+
+static word
+NfsMakeDir(NfsFrame *f, word vol)
+{
+    NfsLookup *lk = &nfsLookup;
+    word err;
+
+    if (lk->NL_exists) {
+        return ERROR_FILE_EXISTS;
+    }
+    if ((err = NfsMakeHostName(vol, lk->NL_parentRel, lk->NL_last,
+                               nfsHost)) != 0) {
+        return err;
+    }
+    if (NfsJoin(nfsNewRel, lk->NL_parentRel, nfsHost)) {
+        return ERROR_PATH_TOO_LONG;
+    }
+    if (unfs4_mkdir(nfsVolumes[vol].NV_unfs4, nfsNewRel)) {
+        return NfsError(ERROR_PATH_NOT_FOUND);
+    }
+    NfsListingInvalidate(vol, lk->NL_parentId, 0);
+    NfsNotify(f, FCNT_CREATE, lk->NL_parentId, lk->NL_last);
+    return 0;
+}
+
+static word
+NfsDeleteDir(NfsFrame *f, word vol)
+{
+    NfsLookup *lk = &nfsLookup;
+    struct unfs4_context *u = nfsVolumes[vol].NV_unfs4;
+    NfsListingHeader *lh;
+    MemHandle mh;
+    word count, err;
+
+    if (!(lk->NL_entry.NE_attrs & FA_SUBDIR)) {
+        return ERROR_PATH_NOT_FOUND;
+    }
+    if (lk->NL_rel[0] == 0) {
+        return ERROR_ACCESS_DENIED;     /* the root */
+    }
+    if ((err = NfsListingFind(vol, lk->NL_rel, &mh)) != 0) {
+        return err;
+    }
+    lh = MemLock(mh);
+    count = lh->NLH_count;
+    MemUnlock(mh);
+    NfsListingRelease(mh);
+    if (count) {
+        return ERROR_DIRECTORY_NOT_EMPTY;
+    }
+    /* ATTENTION: hidden entries ('.' names) are not counted; the server
+     * refuses the directory then, but @DIRNAME.000 is gone already */
+    if (lk->NL_entry.NE_hasHeader &&
+        NfsJoin(nfsNewRel, lk->NL_rel, "@DIRNAME.000") == 0) {
+        unfs4_unlink(u, nfsNewRel);
+    }
+    if (unfs4_rmdir(u, lk->NL_rel)) {
+        return NfsError(ERROR_PATH_NOT_FOUND);
+    }
+    NfsForgetDirs(vol, lk->NL_rel);
+    NfsListingInvalidate(vol, lk->NL_entry.NE_id, 0);
+    NfsListingInvalidate(vol, lk->NL_parentId, 0);
+    NfsNotify(f, FCNT_DELETE, lk->NL_entry.NE_id, NULL);
+    return 0;
+}
+
+static word
+NfsDeleteFile(NfsFrame *f, word vol)
+{
+    NfsLookup *lk = &nfsLookup;
+
+    if (lk->NL_entry.NE_attrs & FA_SUBDIR) {
+        return ERROR_ACCESS_DENIED;
+    }
+    if (NfsIsOpen(vol, lk->NL_entry.NE_id)) {
+        return ERROR_FILE_IN_USE;
+    }
+    if (lk->NL_entry.NE_attrs & FA_RDONLY) {
+        return ERROR_ACCESS_DENIED;
+    }
+    if (unfs4_unlink(nfsVolumes[vol].NV_unfs4, lk->NL_rel)) {
+        return NfsError(ERROR_FILE_NOT_FOUND);
+    }
+    NfsListingInvalidate(vol, lk->NL_parentId, 0);
+    NfsNotify(f, FCNT_DELETE, lk->NL_entry.NE_id, NULL);
+    return 0;
+}
+
+/* RENAME: bx:cx = new name, in the same directory */
+static word
+NfsRename(NfsFrame *f, word vol)
+{
+    NfsLookup *lk = &nfsLookup;
+    NfsEntry *e = &lk->NL_entry;
+    const char *newName = NFS_PTR(f->NF_bx, f->NF_cx);
+    word err;
+
+    if (lk->NL_rel[0] == 0) {
+        return ERROR_ACCESS_DENIED;
+    }
+    if (!(e->NE_attrs & FA_SUBDIR) && NfsIsOpen(vol, e->NE_id)) {
+        return ERROR_FILE_IN_USE;
+    }
+    err = NfsMakeHostName(vol, lk->NL_parentRel, newName, nfsHost);
+    if (err == ERROR_FILE_EXISTS &&
+        LocalCmpStringsNoCase(e->NE_longName, newName, 0) == 0) {
+        err = 0;                        /* only the case changes */
+        NfsEncodeName(newName, nfsHost);
+    }
+    if (err) {
+        return err;
+    }
+    if (NfsJoin(nfsNewRel, lk->NL_parentRel, nfsHost)) {
+        return ERROR_PATH_TOO_LONG;
+    }
+    if (strcmp(nfsNewRel, lk->NL_rel) != 0 &&
+        unfs4_rename(nfsVolumes[vol].NV_unfs4, lk->NL_rel, nfsNewRel)) {
+        return NfsError(ERROR_FILE_NOT_FOUND);
+    }
+    NfsAfterMove(vol, lk, nfsNewRel, newName);
+    NfsNotify(f, FCNT_RENAME, e->NE_id, newName);
+    return 0;
+}
+
+/* MOVE: aux = destination path, auxId = its base directory */
+static word
+NfsMove(NfsFrame *f, word vol)
+{
+    NfsLookup *src = &nfsLookup, *dst = &nfsLookup2;
+    const char *dest = NFS_PTR((word)(f->NF_aux >> 16), (word)f->NF_aux);
+    dword destBase = f->NF_auxId ? f->NF_auxId : NFS_ROOT_ID(vol);
+    Boolean isDir = (src->NL_entry.NE_attrs & FA_SUBDIR) != 0;
+    word len, err;
+
+    if (src->NL_rel[0] == 0) {
+        return ERROR_ACCESS_DENIED;
+    }
+    if (!isDir && NfsIsOpen(vol, src->NL_entry.NE_id)) {
+        return ERROR_FILE_IN_USE;
+    }
+    if ((err = NfsLookupPath(vol, destBase, dest, FALSE, dst)) != 0) {
+        return err;
+    }
+    if (dst->NL_exists) {
+        return ERROR_FILE_EXISTS;
+    }
+    /* No moving a directory into itself */
+    len = strlen(src->NL_rel);
+    if (isDir && strncmp(dst->NL_parentRel, src->NL_rel, len) == 0 &&
+        (dst->NL_parentRel[len] == 0 || dst->NL_parentRel[len] == '/')) {
+        return ERROR_ACCESS_DENIED;
+    }
+    if ((err = NfsMakeHostName(vol, dst->NL_parentRel, dst->NL_last,
+                               nfsHost)) != 0) {
+        return err;
+    }
+    if (NfsJoin(nfsNewRel, dst->NL_parentRel, nfsHost)) {
+        return ERROR_PATH_TOO_LONG;
+    }
+    if (unfs4_rename(nfsVolumes[vol].NV_unfs4, src->NL_rel, nfsNewRel)) {
+        return NfsError(ERROR_FILE_NOT_FOUND);
+    }
+    NfsAfterMove(vol, src, nfsNewRel, dst->NL_last);
+    NfsListingInvalidate(vol, dst->NL_parentId, 0);
+    NfsNotify(f, FCNT_CREATE, dst->NL_parentId, dst->NL_last);
+    NfsNotify(f, FCNT_DELETE, src->NL_entry.NE_id, NULL);
+    return 0;
+}
+
 static word
 NfsPathOp(NfsFrame *f, word vol)
 {
@@ -853,24 +1492,20 @@ NfsPathOp(NfsFrame *f, word vol)
     dword base = f->NF_dirId ? f->NF_dirId : NFS_ROOT_ID(vol);
     NfsSource src;
     word err;
+    Boolean changed;
 
-    switch (f->NF_func) {
-    case NFF_CREATE:
-    case NFF_CREATE_DIR:
-    case NFF_DELETE_DIR:
-    case NFF_DELETE_FILE:
-    case NFF_RENAME:
-    case NFF_MOVE:
-    case NFF_SET_ATTRS:
-    case NFF_PATH_SET_EXT:
-        return ERROR_WRITE_PROTECTED;
-    }
-
-    err = NfsLookupPath(vol, base, path, lk);
+    /* A new name may be the DOS name of another item: no DOS names */
+    err = NfsLookupPath(vol, base, path,
+                        f->NF_func != NFF_CREATE &&
+                        f->NF_func != NFF_CREATE_DIR, lk);
     if (err) {
         return err;
     }
     switch (f->NF_func) {
+    case NFF_CREATE:
+        return NfsCreate(f, vol);
+    case NFF_CREATE_DIR:
+        return NfsMakeDir(f, vol);
     case NFF_CUR_PATH_SET:
         if (!lk->NL_exists || !(lk->NL_entry.NE_attrs & FA_SUBDIR)) {
             return ERROR_PATH_NOT_FOUND;
@@ -899,6 +1534,24 @@ NfsPathOp(NfsFrame *f, word vol)
     case NFF_PATH_GET_ALL_FILL:
         return NfsGetAll(&lk->NL_entry, f, &src,
                          f->NF_func == NFF_PATH_GET_ALL_FILL);
+    case NFF_DELETE_DIR:
+        return NfsDeleteDir(f, vol);
+    case NFF_DELETE_FILE:
+        return NfsDeleteFile(f, vol);
+    case NFF_RENAME:
+        return NfsRename(f, vol);
+    case NFF_MOVE:
+        return NfsMove(f, vol);
+    case NFF_SET_ATTRS:
+        /* ATTENTION: FileAttrs are not stored (see FEA_FILE_ATTR) */
+        return 0;
+    case NFF_PATH_SET_EXT:
+        err = NfsSetExt(&lk->NL_entry, f, &src, &changed);
+        if (changed) {
+            NfsListingInvalidate(vol, lk->NL_parentId, lk->NL_entry.NE_id);
+            NfsNotify(f, FCNT_ATTRIBUTES, lk->NL_entry.NE_id, NULL);
+        }
+        return err;
     }
     return ERROR_UNSUPPORTED_FUNCTION;
 }

@@ -28,9 +28,8 @@ DESCRIPTION:
 	drive registration, current path blocks, calling the kernel back
 	during FileEnum, and file-change notifications.
 
-	ATTENTION: read-only for now. All functions that change the
-	export fail (ERROR_WRITE_PROTECTED), and changes made on the
-	server are not reported to GEOS.
+	ATTENTION: changes made on the server (by other clients) are not
+	reported to GEOS; a folder shows them when it is opened again.
 
 	Configuration, in GEOS.INI:
 		[system]

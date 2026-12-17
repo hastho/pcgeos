@@ -52,6 +52,7 @@
 #define NFS_DOSNAME         11      /* 8.3 name, space-padded, no dot */
 #define NFS_MAX_REL         200     /* path from the export root */
 #define NFS_MAX_PATH        256     /* GEOS path of a request */
+#define NFS_MAX_HOST        (3 * NFS_LONGNAME + 1)  /* new server name */
 
 /*
  * Request frame (NfsFsFrame)
@@ -200,6 +201,7 @@ typedef struct {
     char        NL_rel[NFS_MAX_REL + 1];/* the item, if it exists */
     NfsEntry    NL_entry;               /* the item, if it exists */
     char        NL_host[256];           /* its server name */
+    char        NL_last[NFS_MAX_PATH];  /* final component as given */
 } NfsLookup;
 
 /* nfslib.goc */
@@ -210,9 +212,16 @@ word NfsError(word dflt);
 dword NfsIdFor(word vol, const char *rel);
 void NfsRememberDir(word vol, dword id, const char *rel);
 word NfsDirRel(word vol, dword id, char *rel);
-word NfsLookupPath(word vol, dword baseId, const char *path, NfsLookup *lk);
+word NfsLookupPath(word vol, dword baseId, const char *path,
+                   Boolean finalAlias, NfsLookup *lk);
 word NfsListingFind(word vol, const char *rel, MemHandle *mh);
 void NfsListingRelease(MemHandle mh);
+void NfsListingInvalidate(word vol, dword dirId, dword itemId);
+void NfsForgetDirs(word vol, const char *rel);
+void NfsDosNameOf(const char *host, char *out);
+void NfsEncodeName(const char *geosName, char *out);
+word NfsMakeHostName(word vol, const char *parentRel, const char *geosName,
+                     char *host);
 void NfsDateTime(int64_t secs, word *date, word *time);
 word NfsJoin(char *dst, const char *parent, const char *name);
 

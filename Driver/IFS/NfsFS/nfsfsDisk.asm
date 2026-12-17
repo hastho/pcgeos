@@ -85,8 +85,7 @@ NfsFSDiskID	proc	far
 		jc	done
 		mov	cx, ds:[bx].HFD_rootId.high
 		mov	dx, ds:[bx].HFD_rootId.low
-	; ATTENTION: read-only for now; add DF_WRITABLE with write support.
-		mov	ax, mask DF_ALWAYS_VALID or \
+		mov	ax, mask DF_WRITABLE or mask DF_ALWAYS_VALID or \
 				(MEDIA_FIXED_DISK shl 8)
 		clc
 done:

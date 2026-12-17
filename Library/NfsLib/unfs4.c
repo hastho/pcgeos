@@ -1112,6 +1112,25 @@ int unfs4_truncate(struct unfs4_context *unfs4, uint8_t *fh, uint64_t size)
         p = put32(p, size);
         return unfs4_rpc(unfs4, p, NULL, 0, NULL, 0) ? -1 : 0;
 }
+
+/* Added for PC/GEOS (NfsLib): set the modification time of a file */
+int unfs4_set_mtime(struct unfs4_context *unfs4, uint8_t *fh, int64_t mtime)
+{
+        uint8_t *p = put_fh(unfs4, unfs4_cmd_hdr(unfs4), fh);
+
+        /* SETATTR: the anonymous stateid, then TIME_MODIFY_SET (attr 54)
+         * alone: SET_TO_CLIENT_TIME4, seconds, nanoseconds */
+        p = put_op(unfs4, p, OP_SETATTR) + 16;
+        p = put32(p, 2);
+        p = put32(p, 0);
+        p = put32(p, 1UL << (54 - 32));
+        p = put32(p, 16);
+        p = put32(p, 1);
+        p = put32(p, (uint32_t)((uint64_t)mtime >> 32));
+        p = put32(p, (uint32_t)mtime);
+        p = put32(p, 0);
+        return unfs4_rpc(unfs4, p, NULL, 0, NULL, 0) ? -1 : 0;
+}
 #endif /* UNFS4_FEATURE_TRUNCATE */
 
 #ifndef UNFS4_FEATURE_TINY_TCP

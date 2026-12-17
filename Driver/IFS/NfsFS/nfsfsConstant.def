@@ -155,9 +155,7 @@ FSD_FLAGS	equ	FSDFlags	<
 		0	; FSDF_CAN_COPY
 	>
 
-; ATTENTION: read-only for now (DES_READ_ONLY); drop it with write support.
-NFSFS_DRIVE_STATUS	equ	mask DES_READ_ONLY or mask DS_PRESENT or \
-				(DRIVE_FIXED shl offset DS_TYPE)
+NFSFS_DRIVE_STATUS	equ	mask DS_PRESENT or (DRIVE_FIXED shl offset DS_TYPE)
 
 ;
 ; One entry per drive we manage, as configured in GEOS.INI:
