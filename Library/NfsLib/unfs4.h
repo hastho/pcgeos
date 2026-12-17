@@ -137,6 +137,8 @@ struct unfs4_attr {
         uint64_t size;
         int64_t mtime;          /* seconds since 1970 */
         uint32_t type;          /* NF4REG, NF4DIR, ... */
+        uint32_t mode;          /* Added for PC/GEOS: permission bits,
+                                 * 0777 if the server has none */
 };
 
 struct unfs4_dirent {
@@ -231,6 +233,9 @@ struct unfs4_dirent *unfs4_readdir(struct unfs4_context *unfs4, struct unfs4_dir
 #ifdef UNFS4_FEATURE_STAT
 /* Works for files and directories */
 int unfs4_stat(struct unfs4_context *unfs4, const char *name, struct unfs4_attr *st);
+/* Added for PC/GEOS: attributes of fh, and setting its permission bits */
+int unfs4_fstat(struct unfs4_context *unfs4, uint8_t *fh, struct unfs4_attr *st);
+int unfs4_set_mode(struct unfs4_context *unfs4, uint8_t *fh, uint32_t mode);
 /* Added for PC/GEOS: free and total bytes of the file system of name */
 int unfs4_space(struct unfs4_context *unfs4, const char *name, uint64_t *avail, uint64_t *total);
 #endif /* UNFS4_FEATURE_STAT */

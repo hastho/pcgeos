@@ -648,6 +648,24 @@ NfsStoreValue(word attr, word len, byte *buf, word size)
 
 /* FSPOF/FSHOF_GET_EXT_ATTRIBUTES: ax = attr, es:di = buffer or FEAD
  * array, cx = size or count */
+/*
+ * NfsGetAttr for FSPOF/FSHOF_GET_EXT_ATTRIBUTES. As the DOS drivers, a
+ * file without a GEOS header has no FEA_FILE_TYPE here (a FileEnum still
+ * gets GFT_NOT_GEOS_FILE): the file manager sets FEA_FLAGS too if it
+ * gets one, which such a file can't take.
+ */
+static word
+NfsGetExtAttr(const NfsEntry *e, word attr, const NfsFrame *f,
+              const NfsSource *src, word *len)
+{
+    if (attr == FEA_FILE_TYPE && !e->NE_hasHeader &&
+        !(e->NE_attrs & FA_SUBDIR)) {
+        *len = NfsAttrSize(attr);
+        return ERROR_ATTR_NOT_FOUND;
+    }
+    return NfsGetAttr(e, attr, f, src, len);
+}
+
 static word
 NfsGetExt(const NfsEntry *e, NfsFrame *f, const NfsSource *src)
 {
@@ -657,7 +675,7 @@ NfsGetExt(const NfsEntry *e, NfsFrame *f, const NfsSource *src)
     /* As the DOS drivers, a value we can't give is zeroed: the file
      * manager keeps the token it looked up for a DOS file otherwise */
     if (f->NF_ax != FEA_MULTIPLE) {
-        err = NfsGetAttr(e, f->NF_ax, f, src, &len);
+        err = NfsGetExtAttr(e, f->NF_ax, f, src, &len);
         if (err) {
             memset(NFS_PTR(f->NF_es, f->NF_di), 0, f->NF_cx);
             return err;
@@ -667,7 +685,7 @@ NfsGetExt(const NfsEntry *e, NfsFrame *f, const NfsSource *src)
     }
     d = NFS_PTR(f->NF_es, f->NF_di);
     for (i = 0; i < f->NF_cx; i++, d++) {
-        err = NfsGetAttr(e, d->NFD_attr, f, src, &len);
+        err = NfsGetExtAttr(e, d->NFD_attr, f, src, &len);
         if (!err) {
             err = NfsStoreValue(d->NFD_attr, len,
                                 NFS_PTR(d->NFD_valueSeg, d->NFD_valueOff),
@@ -682,6 +700,37 @@ NfsGetExt(const NfsEntry *e, NfsFrame *f, const NfsSource *src)
         }
     }
     return result;
+}
+
+/*
+ * FileAttrs of an item: FA_RDONLY is the owner's write bit of a file.
+ * ATTENTION: FA_HIDDEN, FA_SYSTEM and FA_ARCHIVE are not stored, and a
+ * directory keeps its bits; accepted, so that copying files works.
+ */
+static word
+NfsSetFileAttrs(NfsEntry *e, const NfsSource *src, byte attrs)
+{
+    struct unfs4_context *u = nfsVolumes[src->NS_vol].NV_unfs4;
+    uint8_t fh[4 + UNFS4_MAX_FH];
+    uint8_t *h = src->NS_fh ? src->NS_fh : fh;
+    struct unfs4_attr a;
+    uint32_t mode;
+
+    if ((e->NE_attrs & FA_SUBDIR) || !((attrs ^ e->NE_attrs) & FA_RDONLY)) {
+        return 0;
+    }
+    if (src->NS_fh == NULL && unfs4_open_fh(u, src->NS_rel, 0, fh)) {
+        return NfsError(ERROR_FILE_NOT_FOUND);
+    }
+    if (unfs4_fstat(u, h, &a)) {
+        return NfsError(ERROR_ACCESS_DENIED);
+    }
+    mode = (attrs & FA_RDONLY) ? (a.mode & 07555) : (a.mode & 07777) | 0200;
+    if (unfs4_set_mode(u, h, mode)) {
+        return NfsError(ERROR_ACCESS_DENIED);
+    }
+    e->NE_attrs ^= FA_RDONLY;
+    return 0;
 }
 
 /*
@@ -718,9 +767,7 @@ NfsSetAttr(NfsEntry *e, const NfsSource *src, word attr, const byte *value,
         if (size != 1) {
             return ERROR_ATTR_SIZE_MISMATCH;
         }
-        /* ATTENTION: not stored (no mode bits on the server yet);
-         * accepted, so that copying files works */
-        return 0;
+        return NfsSetFileAttrs(e, src, value[0]);
     case FEA_FILE_TYPE:     off = NFS_GFH_TYPE;     len = 2; break;
     case FEA_FLAGS:         off = NFS_GFH_FLAGS;    len = 2; break;
     case FEA_RELEASE:       off = NFS_GFH_RELEASE;  len = 8; break;
@@ -1545,8 +1592,13 @@ NfsPathOp(NfsFrame *f, word vol)
     case NFF_MOVE:
         return NfsMove(f, vol);
     case NFF_SET_ATTRS:
-        /* ATTENTION: FileAttrs are not stored (see FEA_FILE_ATTR) */
-        return 0;
+        changed = (lk->NL_entry.NE_attrs ^ f->NF_cx) & FA_RDONLY;
+        err = NfsSetFileAttrs(&lk->NL_entry, &src, (byte)f->NF_cx);
+        if (err == 0 && changed) {
+            NfsListingInvalidate(vol, lk->NL_parentId, lk->NL_entry.NE_id);
+            NfsNotify(f, FCNT_ATTRIBUTES, lk->NL_entry.NE_id, NULL);
+        }
+        return err;
     case NFF_PATH_SET_EXT:
         err = NfsSetExt(&lk->NL_entry, f, &src, &changed);
         if (changed) {

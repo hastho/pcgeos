@@ -417,12 +417,13 @@ static uint8_t *put_path(struct unfs4_context *unfs4, uint8_t *p, const char *pa
         }
 }
 
-/* The attributes we ask for: TYPE, SIZE and TIME_MODIFY */
+/* The attributes we ask for: TYPE, SIZE, MODE (added for PC/GEOS) and
+ * TIME_MODIFY */
 static uint8_t *put_attr_request(uint8_t *p)
 {
         p = put32(p, 2);
         p = put32(p, 0x00000012);
-        return put32(p, 0x00200000);
+        return put32(p, 0x00200002);
 }
 
 /* Takes apart the attributes from put_attr_request(), which end before
@@ -430,20 +431,25 @@ static uint8_t *put_attr_request(uint8_t *p)
  */
 static uint8_t *get_attrs(uint8_t *p, const uint8_t *end, struct unfs4_attr *a)
 {
-        uint32_t n;
+        uint32_t n, word1;
+        int t;
 
         /* The bitmap, its words, the length of the attributes and them */
         if (end - p < 8 || (n = get32(p)) > (uint32_t)(end - p - 8) / 4) {
                 return NULL;
         }
+        /* MODE comes only if the server has it (bit 1 of word 1) */
+        word1 = n >= 2 ? get32(p + 8) : 0;
+        t = (word1 & 0x00000002) ? 4 : 0;
         p += 4 + 4 * n;
         n = get32(p);
-        if (n < 20 || n > (uint32_t)(end - p - 4)) {
+        if (n < (uint32_t)(20 + t) || n > (uint32_t)(end - p - 4)) {
                 return NULL;
         }
         a->type = get32(p + 4);
         a->size = get64(p + 8);
-        a->mtime = get64(p + 16);
+        a->mode = t ? get32(p + 16) : 0777;
+        a->mtime = get64(p + 16 + t);
         return p + 4 + n;
 }
 
@@ -1023,6 +1029,12 @@ static int unfs4_getattr(struct unfs4_context *unfs4, uint8_t *p, struct unfs4_a
         return 0;
 }
 
+/* Added for PC/GEOS */
+int unfs4_fstat(struct unfs4_context *unfs4, uint8_t *fh, struct unfs4_attr *st)
+{
+        return unfs4_getattr(unfs4, put_fh(unfs4, unfs4_cmd_hdr(unfs4), fh), st);
+}
+
 int64_t unfs4_size(struct unfs4_context *unfs4, uint8_t *fh)
 {
         struct unfs4_attr a;
@@ -1165,6 +1177,20 @@ int unfs4_set_mtime(struct unfs4_context *unfs4, uint8_t *fh, int64_t mtime)
         p = put32(p, (uint32_t)((uint64_t)mtime >> 32));
         p = put32(p, (uint32_t)mtime);
         p = put32(p, 0);
+        return unfs4_rpc(unfs4, p, NULL, 0, NULL, 0) ? -1 : 0;
+}
+
+/* Added for PC/GEOS: SETATTR of MODE (attr 33) alone */
+int unfs4_set_mode(struct unfs4_context *unfs4, uint8_t *fh, uint32_t mode)
+{
+        uint8_t *p = put_fh(unfs4, unfs4_cmd_hdr(unfs4), fh);
+
+        p = put_op(unfs4, p, OP_SETATTR) + 16;
+        p = put32(p, 2);
+        p = put32(p, 0);
+        p = put32(p, 1UL << (33 - 32));
+        p = put32(p, 4);
+        p = put32(p, mode);
         return unfs4_rpc(unfs4, p, NULL, 0, NULL, 0) ? -1 : 0;
 }
 #endif /* UNFS4_FEATURE_TRUNCATE */

@@ -68,6 +68,7 @@ typedef struct {
     dword   NS_size;
     word    NS_date;
     word    NS_time;
+    byte    NS_attrs;
 } NfsSeen;
 
 typedef struct {
@@ -647,6 +648,12 @@ NfsBuildListing(word vol, const char *rel, dword dirId,
         } else {
             e->NE_size = de->attr.size >= 0x100000000LL ? 0xffffffffUL :
                          (dword)de->attr.size;
+            /* ATTENTION: the owner's write bit, which is what GEOS may do
+             * only if the export maps all clients to the owner
+             * (all_squash,anonuid=...) */
+            if (!(de->attr.mode & 0200)) {
+                e->NE_attrs = FA_RDONLY;
+            }
         }
         e->NE_hostLen = (byte)len;
         strcpy(NFS_ENTRY_NAME(e), de->name);
@@ -809,6 +816,7 @@ NfsWatchTake(NfsWatch *w, MemHandle listing)
             seen[i].NS_size = e->NE_size;
             seen[i].NS_date = e->NE_date;
             seen[i].NS_time = e->NE_time;
+            seen[i].NS_attrs = e->NE_attrs;
         }
         MemUnlock(mh);
     } else {
@@ -890,6 +898,8 @@ NfsWatchCompare(NfsWatch *w, MemHandle listing)
                     seen[j].NS_date != e->NE_date ||
                     seen[j].NS_time != e->NE_time)) {
             NfsQueueChange(w->NW_vol, NFS_CHANGE_CONTENTS, e->NE_id, NULL);
+        } else if (seen[j].NS_attrs != e->NE_attrs) {
+            NfsQueueChange(w->NW_vol, NFS_CHANGE_ATTRIBUTES, e->NE_id, NULL);
         }
     }
     /* Deleted entries */

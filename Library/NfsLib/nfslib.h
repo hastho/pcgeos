@@ -216,6 +216,7 @@ word NfsDirRel(word vol, dword id, char *rel);
 #define NFS_CHANGE_CREATE   0       /* FCNT_CREATE: NC_id = directory */
 #define NFS_CHANGE_DELETE   3       /* FCNT_DELETE */
 #define NFS_CHANGE_CONTENTS 4       /* FCNT_CONTENTS */
+#define NFS_CHANGE_ATTRIBUTES 5     /* FCNT_ATTRIBUTES */
 
 typedef struct {
     word    NC_vol;
