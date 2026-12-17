@@ -231,6 +231,8 @@ struct unfs4_dirent *unfs4_readdir(struct unfs4_context *unfs4, struct unfs4_dir
 #ifdef UNFS4_FEATURE_STAT
 /* Works for files and directories */
 int unfs4_stat(struct unfs4_context *unfs4, const char *name, struct unfs4_attr *st);
+/* Added for PC/GEOS: free and total bytes of the file system of name */
+int unfs4_space(struct unfs4_context *unfs4, const char *name, uint64_t *avail, uint64_t *total);
 #endif /* UNFS4_FEATURE_STAT */
 
 #ifdef UNFS4_FEATURE_MKDIR

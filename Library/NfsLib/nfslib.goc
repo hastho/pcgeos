@@ -1559,6 +1559,38 @@ NfsPathOp(NfsFrame *f, word vol)
 }
 
 /*
+ * Bytes for DiskInfoStruct, whose fields are sdword: at most 2 GB - 1,
+ * as DOS reports (INT 21h/36h) for larger FAT32 disks.
+ * ATTENTION: a larger export shows as 2 GB; more needs a new disk
+ * info API in the kernel and the file manager.
+ */
+static dword
+NfsClamp(uint64_t v)
+{
+    return ((dword)(v >> 32) || (dword)v > 0x7fffffffUL) ?
+           0x7fffffffUL : (dword)v;
+}
+
+/* DISK_INFO: dx:ax = free bytes, cx:bx = total bytes of the export */
+static word
+NfsDiskInfo(NfsFrame *f, word vol)
+{
+    uint64_t avail, total;
+    dword a, t;
+
+    if (unfs4_space(nfsVolumes[vol].NV_unfs4, "", &avail, &total)) {
+        return NfsError(ERROR_GENERAL_FAILURE);
+    }
+    a = NfsClamp(avail);
+    t = NfsClamp(total);
+    f->NF_dx = (word)(a >> 16);
+    f->NF_ax = (word)a;
+    f->NF_cx = (word)(t >> 16);
+    f->NF_bx = (word)t;
+    return 0;
+}
+
+/*
  * POLL_CHANGES: the next change made on the server, in the notify
  * fields; ERROR_NO_MORE_FILES if there is none. The driver calls it until
  * then, so the server is read only when nothing is queued and the last
@@ -1634,8 +1666,7 @@ NfsLibCall(NfsFrame *f)
         if (f->NF_func >= NFF_ENUM_BEGIN && f->NF_func < NFF_DISK_INFO) {
             err = NfsEnumOp(f, vol);
         } else if (f->NF_func == NFF_DISK_INFO) {
-            /* ATTENTION: unfs4 doesn't ask for the space; report none */
-            f->NF_ax = f->NF_bx = f->NF_cx = f->NF_dx = 0;
+            err = NfsDiskInfo(f, vol);
         } else {
             err = NfsPathOp(f, vol);
         }

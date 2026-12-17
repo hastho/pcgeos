@@ -1041,6 +1041,42 @@ int unfs4_stat(struct unfs4_context *unfs4, const char *name, struct unfs4_attr 
         }
         return unfs4_getattr(unfs4, put_path(unfs4, unfs4_cmd_hdr(unfs4), name, NULL), st);
 }
+
+/* Added for PC/GEOS (NfsLib): free and total bytes of the file system
+ * that holds name, from SPACE_AVAIL (42) and SPACE_TOTAL (44) */
+int unfs4_space(struct unfs4_context *unfs4, const char *name, uint64_t *avail, uint64_t *total)
+{
+        uint8_t *p, *end;
+        uint32_t n;
+
+        if (too_long(unfs4, path_size(name))) {
+                return -1;
+        }
+        p = put_path(unfs4, unfs4_cmd_hdr(unfs4), name, NULL);
+        p = put32(put_op(unfs4, p, OP_GETATTR), 2);
+        p = put32(p, 0);
+        p = put32(p, (1UL << (42 - 32)) | (1UL << (44 - 32)));
+        if (unfs4_rpc(unfs4, p, NULL, 0, NULL, 0)) {
+                return -1;
+        }
+        /* The bitmap, the length of the attributes, then both values */
+        p = RES(unfs4, unfs4->nops);
+        end = unfs4->buf + unfs4->len;
+        if (end - p < 8 || (n = get32(p)) > (uint32_t)(end - p - 8) / 4) {
+                goto bad;
+        }
+        p += 4 + 4 * n;
+        if (get32(p) < 16 || end - p < 20) {
+                goto bad;
+        }
+        *avail = get64(p + 4);
+        *total = get64(p + 12);
+        return 0;
+
+ bad:
+        unfs4->status = NFS4ERR_SERVERFAULT;
+        return -1;
+}
 #endif /* UNFS4_FEATURE_STAT */
 
 #ifdef UNFS4_FEATURE_MKDIR
