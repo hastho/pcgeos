@@ -1,0 +1,365 @@
+/***********************************************************************
+ *
+ * PROJECT:      PC GEOS
+ * MODULE:       NfsProbe
+ * FILE:         nfsprobe.goc
+ *
+ * AUTHOR:       Thomas Hass
+ *
+ * DESCRIPTION:
+ *      NFSv4.0 probe (step 1 of the NFS file system driver). Connects
+ *      to a server with unfs4 over the GEOS socket library, mounts an
+ *      export, lists its root directory and reads the start of the
+ *      first file.
+ *
+ *      The export must allow client ports above 1023 ("insecure").
+ *
+ *      NfsProbeAutoRun() runs the same probe without the trigger
+ *      ("call-patient NfsProbeAutoRun" in Swat). It returns 0 on
+ *      success, else the NFSPROBE_ERR_* code.
+ *
+ ***********************************************************************/
+    @include <stdapp.goh>
+    @include <socket.goh>
+    #include <sockmisc.h>
+    #include <timer.h>
+    #include <stdint.h>
+    #include <string.h>
+    #include "ps2iop-compat.h"
+    #include "unfs4.h"
+
+    #define NFSPROBE_TIMEOUT        (10 * 60)   /* ticks */
+    #define NFSPROBE_ACCPNT         1           /* default LAN access point */
+    #define NFSPROBE_OUT_SIZE       2000
+    #define NFSPROBE_READ_SIZE      64
+
+    #define NFSPROBE_ERR_ADDR       1
+    #define NFSPROBE_ERR_CONNECT    2
+    #define NFSPROBE_ERR_MOUNT      3
+    #define NFSPROBE_ERR_OPENDIR    4
+    #define NFSPROBE_ERR_READ       5
+
+/***********************************************************************
+ *      Class and UI
+ ***********************************************************************/
+    @class NfsProbeProcessClass, GenProcessClass;
+    @message void MSG_NFSPROBE_RUN();
+    @endc;
+
+    @classdecl NfsProbeProcessClass, neverSaved;
+
+@start AppResource;
+
+@object GenApplicationClass NfsProbeApp = {
+    GI_visMoniker = list { @NfsProbeTextMoniker };
+    GI_comp = @NfsProbePrimary;
+    gcnList( MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS ) = @NfsProbePrimary;
+}
+
+@visMoniker NfsProbeTextMoniker = "NFS Probe";
+
+@end AppResource;
+
+@start Interface;
+
+@object GenPrimaryClass NfsProbePrimary = {
+    GI_comp = @NfsProbeServer, @NfsProbeExport, @NfsProbeTrigger,
+              @NfsProbeOutput;
+}
+
+@object GenTextClass NfsProbeServer = {
+    GI_visMoniker = "Server (IPv4):";
+    GTXI_text = "192.168.178.48";
+    GTXI_maxLength = 15;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+}
+
+@object GenTextClass NfsProbeExport = {
+    GI_visMoniker = "Export:";
+    GTXI_text = "/srv/nfs/dos";
+    GTXI_maxLength = 100;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+}
+
+@object GenTriggerClass NfsProbeTrigger = {
+    GI_visMoniker = 'L', "List export";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_NFSPROBE_RUN;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+@object GenTextClass NfsProbeOutput = {
+    GI_attrs = @default | GA_READ_ONLY;
+    GTXI_attrs = @default | GTA_INIT_SCROLLING;
+    HINT_TEXT_WHITE_WASH_COLOR;
+    HINT_FIXED_SIZE = {SST_AVG_CHAR_WIDTHS | 60, SST_LINES_OF_TEXT | 16, 0};
+}
+
+@end Interface;
+
+/***********************************************************************
+ *      Socket and memory layer for unfs4 (see ps2iop-compat.h)
+ ***********************************************************************/
+typedef struct {
+    TcpAccPntExtendedAddress    UTA_link;
+    TCHAR                       UTA_ip[MAX_IP_ADDR_STRING_LENGTH];
+} UnresolvedTCPAddress;
+
+typedef struct {
+    SocketAddress               RTA_sock;
+    TcpAccPntResolvedAddress    RTA_addr;
+} ResolvedTCPAddress;
+
+static char tcpDomain[] = "TCPIP";
+static Socket nfsSock;
+
+int
+NfsSocket(void)
+{
+    nfsSock = SocketCreate(SDT_STREAM);
+    return nfsSock ? 1 : -1;
+}
+
+/* Append a decimal number (0-255) to text; return the new end. */
+static char *
+NfsPutByte(char *p, byte b)
+{
+    if (b >= 100) *p++ = '0' + b / 100;
+    if (b >= 10)  *p++ = '0' + (b / 10) % 10;
+    *p++ = '0' + b % 10;
+    return p;
+}
+
+int
+NfsConnect(struct sockaddr_in *sin)
+{
+    UnresolvedTCPAddress host;
+    ResolvedTCPAddress addr;
+    char *p;
+    word i;
+
+    host.UTA_link.TAPEA_linkSize = sizeof(host.UTA_link.TAPEA_linkType) +
+                                   sizeof(host.UTA_link.TAPEA_accPntID);
+    host.UTA_link.TAPEA_linkType = LT_ID;
+    host.UTA_link.TAPEA_accPntID = NFSPROBE_ACCPNT;
+    p = host.UTA_ip;
+    for (i = 0; i < 4; i++) {
+        if (i) *p++ = '.';
+        p = NfsPutByte(p, sin->sin_addr[i]);
+    }
+    *p = 0;
+
+    addr.RTA_sock.SA_port.SP_port = htons(sin->sin_port);
+    addr.RTA_sock.SA_port.SP_manuf = MANUFACTURER_ID_SOCKET_16BIT_PORT;
+    addr.RTA_sock.SA_domainSize = sizeof(tcpDomain) - 1;
+    addr.RTA_sock.SA_domain = tcpDomain;
+    addr.RTA_sock.SA_addressSize = SocketResolve(tcpDomain, (byte *)&host,
+        sizeof(host.UTA_link) + (p - host.UTA_ip),
+        (byte *)&addr.RTA_addr, sizeof(addr.RTA_addr));
+    if (addr.RTA_sock.SA_addressSize == 0) {
+        return -1;
+    }
+    return SocketConnect(nfsSock, &addr.RTA_sock, NFSPROBE_TIMEOUT) ==
+           SE_NORMAL ? 0 : -1;
+}
+
+int
+NfsRead(void *buf, int len)
+{
+    int n = SocketRecv(nfsSock, buf, len, NFSPROBE_TIMEOUT, 0, NULL);
+    return n > 0 ? n : -1;
+}
+
+int
+NfsWrite(const void *buf, int len)
+{
+    return SocketSend(nfsSock, (void *)buf, len, 0, NULL) == SE_NORMAL ?
+           len : -1;
+}
+
+int
+NfsClose(void)
+{
+    if (nfsSock) {
+        SocketClose(nfsSock);
+        nfsSock = 0;
+    }
+    return 0;
+}
+
+void *
+NfsAlloc(word size)
+{
+    MemHandle mh = MemAlloc(size, HF_SWAPABLE, HAF_ZERO_INIT | HAF_LOCK);
+    return mh ? MemDeref(mh) : NULL;
+}
+
+void
+NfsFree(void *ptr)
+{
+    if (ptr) {
+        MemFree(MemPtrToHandle(ptr));
+    }
+}
+
+/***********************************************************************
+ *      Probe
+ ***********************************************************************/
+static char *
+NfsOut(char *out, char *p, const char *s)
+{
+    while (*s && p < out + NFSPROBE_OUT_SIZE - 2) {
+        *p++ = *s++;
+    }
+    *p = 0;
+    return p;
+}
+
+static char *
+NfsOutNum(char *out, char *p, dword n)
+{
+    char num[UHTA_NULL_TERM_BUFFER_SIZE];
+
+    UtilHex32ToAscii(num, n, UHTAF_NULL_TERMINATE);
+    return NfsOut(out, p, num);
+}
+
+/* Parse dotted-quad text into 4 bytes; FALSE if it is not one. */
+static Boolean
+NfsParseIp(const char *s, byte *ip)
+{
+    word i, v;
+
+    for (i = 0; i < 4; i++) {
+        if (*s < '0' || *s > '9') return FALSE;
+        for (v = 0; *s >= '0' && *s <= '9'; s++) {
+            v = v * 10 + (*s - '0');
+            if (v > 255) return FALSE;
+        }
+        ip[i] = (byte)v;
+        if (*s != (i < 3 ? '.' : 0)) return FALSE;
+        s++;
+    }
+    return TRUE;
+}
+
+/* Run the probe; write the report to out. */
+static word
+NfsProbe(const char *server, const char *exportPath, char *out)
+{
+    struct unfs4_context *u;
+    struct unfs4_dir *dir;
+    struct unfs4_dirent *de;
+    uint8_t fh[4 + UNFS4_MAX_FH];
+    uint8_t data[NFSPROBE_READ_SIZE + 1];
+    char first[64];
+    char *p = out;
+    uint32_t ip;
+    int32_t n;
+    word i, err = 0;
+
+    first[0] = 0;
+    if (!NfsParseIp(server, (byte *)&ip)) {
+        NfsOut(out, p, "Server is not a dotted IPv4 address.");
+        return NFSPROBE_ERR_ADDR;
+    }
+    u = unfs4_init_context(ip, 0, 0);
+    if (u == NULL) {
+        NfsOut(out, p, "Connect to port 2049 failed.");
+        return NFSPROBE_ERR_CONNECT;
+    }
+    u->xid = TimerGetCount() << 8;
+    if (unfs4_mount(u, exportPath)) {
+        p = NfsOut(out, p, "Mount failed, NFS status ");
+        NfsOutNum(out, p, u->status);
+        err = NFSPROBE_ERR_MOUNT;
+        goto done;
+    }
+    p = NfsOut(out, p, "Mounted. Root directory:\r");
+
+    dir = unfs4_opendir(u, "");
+    if (dir == NULL) {
+        p = NfsOut(out, p, "opendir failed, NFS status ");
+        NfsOutNum(out, p, u->status);
+        err = NFSPROBE_ERR_OPENDIR;
+        goto done;
+    }
+    while ((de = unfs4_readdir(u, dir)) != NULL) {
+        p = NfsOut(out, p, de->attr.type == NF4DIR ? "  DIR  " : "  FILE ");
+        p = NfsOutNum(out, p, (dword)de->attr.size);
+        p = NfsOut(out, p, "  ");
+        p = NfsOut(out, p, de->name);
+        p = NfsOut(out, p, "\r");
+        if (!first[0] && de->attr.type == NF4REG &&
+            strlen(de->name) < sizeof(first)) {
+            strcpy(first, de->name);
+        }
+    }
+    unfs4_closedir(u, dir);
+
+    if (first[0]) {
+        p = NfsOut(out, p, "First bytes of ");
+        p = NfsOut(out, p, first);
+        p = NfsOut(out, p, ":\r");
+        n = -1;
+        if (unfs4_open_fh(u, first, 0, fh) == 0) {
+            n = unfs4_pread(u, fh, data, NFSPROBE_READ_SIZE, 0);
+        }
+        if (n < 0) {
+            p = NfsOut(out, p, "read failed, NFS status ");
+            NfsOutNum(out, p, u->status);
+            err = NFSPROBE_ERR_READ;
+            goto done;
+        }
+        for (i = 0; i < (word)n; i++) {
+            if (data[i] < ' ' || data[i] > '~') data[i] = '.';
+        }
+        data[n] = 0;
+        p = NfsOut(out, p, (char *)data);
+        p = NfsOut(out, p, "\r(");
+        p = NfsOutNum(out, p, (dword)n);
+        NfsOut(out, p, " bytes)");
+    }
+done:
+    NfsClose();
+    NfsFree(u);
+    return err;
+}
+
+/* Read a text object into buf (bufSize bytes, null-terminated). */
+static void
+NfsGetText(optr obj, char *buf, word bufSize)
+{
+    buf[0] = 0;
+    if (@call obj::MSG_VIS_TEXT_GET_TEXT_SIZE() < bufSize) {
+        @call obj::MSG_VIS_TEXT_GET_ALL_PTR(buf);
+    }
+}
+
+word _pascal
+NfsProbeAutoRun(void)
+{
+    char server[16];
+    char exportPath[101];
+    MemHandle mh;
+    char *out;
+    word err;
+
+    mh = MemAlloc(NFSPROBE_OUT_SIZE, HF_SWAPABLE, HAF_ZERO_INIT | HAF_LOCK);
+    if (mh == NullHandle) {
+        return NFSPROBE_ERR_CONNECT;
+    }
+    out = MemDeref(mh);
+    NfsGetText(@NfsProbeServer, server, sizeof(server));
+    NfsGetText(@NfsProbeExport, exportPath, sizeof(exportPath));
+    @call NfsProbeOutput::MSG_VIS_TEXT_REPLACE_ALL_PTR("Working...", 0);
+    err = NfsProbe(server, exportPath, out);
+    @call NfsProbeOutput::MSG_VIS_TEXT_REPLACE_ALL_PTR(out, 0);
+    MemFree(mh);
+    return err;
+}
+
+@method NfsProbeProcessClass, MSG_NFSPROBE_RUN
+{
+    NfsProbeAutoRun();
+}
