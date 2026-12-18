@@ -20,6 +20,11 @@
  *      request (NfsDirBegin). The paths they keep are chunks of one
  *      LMem block, as long as they need to be (NfsStrSet).
  *
+ *      Code resources: request state, IDs and names (nfsdir_TEXT),
+ *      listings and path lookup (nfslist_TEXT), server changes
+ *      (nfswatch_TEXT). Watcom can't select its default segment
+ *      (nfsdir_TEXT) again: glue then gets two segments of that name.
+ *
  ***********************************************************************/
 #include <geos.h>
 #include <heap.h>
@@ -555,6 +560,8 @@ NfsAssignNames(NfsEntry *e, const byte *header)
 /***********************************************************************
  *      Dates
  ***********************************************************************/
+#pragma code_seg("nfslist_TEXT")
+
 /* Server time (seconds since 1970, UTC) as FileDate and FileTime.
  * ATTENTION: shown as UTC; GEOS has no time zone setting to convert. */
 void
@@ -865,6 +872,8 @@ NfsListingInvalidate(word vol, dword dirId, dword itemId)
 /***********************************************************************
  *      Changes made on the server
  ***********************************************************************/
+#pragma code_seg("nfswatch_TEXT")
+
 static void
 NfsWatchFree(NfsWatch *w)
 {
@@ -1079,6 +1088,8 @@ NfsForgetDirs(word vol, const char *rel)
         }
     }
 }
+
+#pragma code_seg("nfslist_TEXT")
 
 void
 NfsListingRelease(MemHandle mh)

@@ -767,6 +767,11 @@ int unfs4_mount(struct unfs4_context *unfs4, const char *path)
         return unfs4_lookup(unfs4, path, unfs4->root);
 }
 
+#ifdef __WATCOMC__
+/* PC/GEOS: two code resources, each below 8 kbytes */
+#pragma code_seg("unfs4ops_TEXT")
+#endif
+
 #ifdef UNFS4_FEATURE_CREATE
 /*
  * Creating a regular file takes an OPEN, which takes a client id. We get a

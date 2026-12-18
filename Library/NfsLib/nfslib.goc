@@ -23,6 +23,12 @@
  *      during a request. Data kept in dgroup stays small, as dgroup is
  *      fixed.
  *
+ *      Code resources: volumes and connections (nfslib_TEXT), extended
+ *      attributes (nfsattr_TEXT), handle operations, enumerations and
+ *      dispatch (nfsfile_TEXT), path operations (nfspath_TEXT). Watcom
+ *      can't select its default segment (nfslib_TEXT) again: glue then
+ *      gets two segments of that name.
+ *
  *      Changes follow the HostFS rules: a new GEOS file gets a GEOS
  *      header (like on a DOS drive), header attributes of a directory
  *      go to its @DIRNAME.000, and new names are stored with "%XX" for
@@ -370,6 +376,8 @@ NfsError(word dflt)
 /***********************************************************************
  *      Extended attributes
  ***********************************************************************/
+#pragma code_seg("nfsattr_TEXT")
+
 static void
 NfsPut16(byte *p, word v)
 {
@@ -936,6 +944,8 @@ NfsFillEnum(const NfsEntry *e, NfsFrame *f, const NfsSource *src)
 /***********************************************************************
  *      Requests
  ***********************************************************************/
+#pragma code_seg("nfsfile_TEXT")
+
 static void
 NfsIdOut(NfsFrame *f, dword id)
 {
@@ -986,49 +996,6 @@ NfsFile(word handle)
 }
 
 static word
-NfsOpen(NfsFrame *f, word vol)
-{
-    NfsLookup *lk = &nfsS->NST_lookup;
-    NfsOpenFile *of;
-    word i;
-
-    Boolean writable = (f->NF_ax & 0x03) != 0;  /* FA_WRITE_ONLY, FA_READ_WRITE */
-
-    if (lk->NL_entry.NE_attrs & FA_SUBDIR) {
-        return ERROR_ACCESS_DENIED;
-    }
-    if (writable && (lk->NL_entry.NE_attrs & FA_RDONLY)) {
-        return ERROR_ACCESS_DENIED;
-    }
-    for (i = 0; i < NFS_FILES && nfsS->NST_files[i].NO_used; i++) {
-    }
-    if (i == NFS_FILES) {
-        return ERROR_TOO_MANY_OPEN_FILES;
-    }
-    of = &nfsS->NST_files[i];
-    if (unfs4_open_fh(nfsVolumes[vol].NV_unfs4, lk->NL_rel, 0, of->NO_fh)) {
-        return NfsError(ERROR_FILE_NOT_FOUND);
-    }
-    of->NO_used = TRUE;
-    of->NO_vol = (byte)vol;
-    of->NO_refs = 1;
-    of->NO_pos = 0;
-    of->NO_writable = writable;
-    of->NO_dirty = FALSE;
-    of->NO_parentId = lk->NL_parentId;
-    memcpy(&of->NO_entry, &lk->NL_entry, sizeof(NfsEntry));
-    of->NO_skip = lk->NL_entry.NE_hasHeader ? NFS_HEADER_SIZE : 0;
-    of->NO_size = lk->NL_entry.NE_size;
-    if (f->NF_ax & 0x80 && of->NO_skip) {   /* FFAF_RAW: with the header */
-        of->NO_skip = 0;
-        of->NO_size += NFS_HEADER_SIZE;
-    }
-    f->NF_ax = i + 1;
-    NfsIdOut(f, lk->NL_entry.NE_id);
-    return 0;
-}
-
-static word
 NfsReadFile(NfsFrame *f, NfsOpenFile *of)
 {
     struct unfs4_context *u = nfsVolumes[of->NO_vol].NV_unfs4;
@@ -1056,71 +1023,6 @@ NfsReadFile(NfsFrame *f, NfsOpenFile *of)
         }
     }
     f->NF_ax = got;
-    return 0;
-}
-
-/* CREATE: a new file, with a GEOS header unless FCF_NATIVE */
-static word
-NfsCreate(NfsFrame *f, word vol)
-{
-    NfsLookup *lk = &nfsS->NST_lookup;
-    struct unfs4_context *u = nfsVolumes[vol].NV_unfs4;
-    Boolean native = (f->NF_cx & FCF_NATIVE) != 0;
-    NfsOpenFile *of;
-    NfsEntry *e;
-    word i, err;
-
-    if (lk->NL_exists) {
-        return ERROR_FILE_EXISTS;
-    }
-    if ((err = NfsMakeHostName(vol, lk->NL_parentRel, lk->NL_last,
-                               nfsS->NST_host)) != 0) {
-        return err;
-    }
-    if (NfsJoin(nfsS->NST_newRel, lk->NL_parentRel, nfsS->NST_host)) {
-        return ERROR_PATH_TOO_LONG;
-    }
-    for (i = 0; i < NFS_FILES && nfsS->NST_files[i].NO_used; i++) {
-    }
-    if (i == NFS_FILES) {
-        return ERROR_TOO_MANY_OPEN_FILES;
-    }
-    of = &nfsS->NST_files[i];
-    if (unfs4_open_fh(u, nfsS->NST_newRel, O_CREAT | O_EXCL, of->NO_fh)) {
-        return NfsError(ERROR_PATH_NOT_FOUND);
-    }
-    NfsListingInvalidate(vol, lk->NL_parentId, 0);
-
-    e = &of->NO_entry;
-    memset(e, 0, sizeof(NfsEntry));
-    e->NE_id = NfsIdFor(vol, nfsS->NST_newRel);
-    NfsNow(&e->NE_date, &e->NE_time);
-    e->NE_attrs = (byte)f->NF_cx & ~FA_SUBDIR;
-    strcpy(e->NE_longName, lk->NL_last);
-    NfsDosNameOf(nfsS->NST_host, e->NE_dosName);
-    if (!native) {
-        NfsNewHeader(lk->NL_last, GFT_DATA);
-        if (unfs4_pwrite(u, of->NO_fh, nfsS->NST_hdr, NFS_HEADER_SIZE, 0) !=
-            NFS_HEADER_SIZE) {
-            err = NfsError(ERROR_WRITE_FAULT);
-            unfs4_unlink(u, nfsS->NST_newRel);
-            return err;
-        }
-        NfsEntryFromHeader(e);
-    }
-    of->NO_used = TRUE;
-    of->NO_vol = (byte)vol;
-    of->NO_refs = 1;
-    of->NO_pos = 0;
-    of->NO_size = 0;
-    of->NO_skip = native ? 0 : NFS_HEADER_SIZE;
-    of->NO_writable = (f->NF_ax & 0x03) != 0;
-    of->NO_dirty = TRUE;
-    of->NO_parentId = lk->NL_parentId;
-
-    f->NF_ax = i + 1;
-    NfsIdOut(f, e->NE_id);
-    NfsNotify(f, FCNT_CREATE, lk->NL_parentId, lk->NL_last);
     return 0;
 }
 
@@ -1354,6 +1256,116 @@ NfsEnumOp(NfsFrame *f, word vol)
         return f->NF_func == NFF_ENUM_NEXT ? ERROR_NO_MORE_FILES : 0;
     }
     return ERROR_UNSUPPORTED_FUNCTION;
+}
+
+#pragma code_seg("nfspath_TEXT")
+
+static word
+NfsOpen(NfsFrame *f, word vol)
+{
+    NfsLookup *lk = &nfsS->NST_lookup;
+    NfsOpenFile *of;
+    word i;
+
+    Boolean writable = (f->NF_ax & 0x03) != 0;  /* FA_WRITE_ONLY, FA_READ_WRITE */
+
+    if (lk->NL_entry.NE_attrs & FA_SUBDIR) {
+        return ERROR_ACCESS_DENIED;
+    }
+    if (writable && (lk->NL_entry.NE_attrs & FA_RDONLY)) {
+        return ERROR_ACCESS_DENIED;
+    }
+    for (i = 0; i < NFS_FILES && nfsS->NST_files[i].NO_used; i++) {
+    }
+    if (i == NFS_FILES) {
+        return ERROR_TOO_MANY_OPEN_FILES;
+    }
+    of = &nfsS->NST_files[i];
+    if (unfs4_open_fh(nfsVolumes[vol].NV_unfs4, lk->NL_rel, 0, of->NO_fh)) {
+        return NfsError(ERROR_FILE_NOT_FOUND);
+    }
+    of->NO_used = TRUE;
+    of->NO_vol = (byte)vol;
+    of->NO_refs = 1;
+    of->NO_pos = 0;
+    of->NO_writable = writable;
+    of->NO_dirty = FALSE;
+    of->NO_parentId = lk->NL_parentId;
+    memcpy(&of->NO_entry, &lk->NL_entry, sizeof(NfsEntry));
+    of->NO_skip = lk->NL_entry.NE_hasHeader ? NFS_HEADER_SIZE : 0;
+    of->NO_size = lk->NL_entry.NE_size;
+    if (f->NF_ax & 0x80 && of->NO_skip) {   /* FFAF_RAW: with the header */
+        of->NO_skip = 0;
+        of->NO_size += NFS_HEADER_SIZE;
+    }
+    f->NF_ax = i + 1;
+    NfsIdOut(f, lk->NL_entry.NE_id);
+    return 0;
+}
+
+/* CREATE: a new file, with a GEOS header unless FCF_NATIVE */
+static word
+NfsCreate(NfsFrame *f, word vol)
+{
+    NfsLookup *lk = &nfsS->NST_lookup;
+    struct unfs4_context *u = nfsVolumes[vol].NV_unfs4;
+    Boolean native = (f->NF_cx & FCF_NATIVE) != 0;
+    NfsOpenFile *of;
+    NfsEntry *e;
+    word i, err;
+
+    if (lk->NL_exists) {
+        return ERROR_FILE_EXISTS;
+    }
+    if ((err = NfsMakeHostName(vol, lk->NL_parentRel, lk->NL_last,
+                               nfsS->NST_host)) != 0) {
+        return err;
+    }
+    if (NfsJoin(nfsS->NST_newRel, lk->NL_parentRel, nfsS->NST_host)) {
+        return ERROR_PATH_TOO_LONG;
+    }
+    for (i = 0; i < NFS_FILES && nfsS->NST_files[i].NO_used; i++) {
+    }
+    if (i == NFS_FILES) {
+        return ERROR_TOO_MANY_OPEN_FILES;
+    }
+    of = &nfsS->NST_files[i];
+    if (unfs4_open_fh(u, nfsS->NST_newRel, O_CREAT | O_EXCL, of->NO_fh)) {
+        return NfsError(ERROR_PATH_NOT_FOUND);
+    }
+    NfsListingInvalidate(vol, lk->NL_parentId, 0);
+
+    e = &of->NO_entry;
+    memset(e, 0, sizeof(NfsEntry));
+    e->NE_id = NfsIdFor(vol, nfsS->NST_newRel);
+    NfsNow(&e->NE_date, &e->NE_time);
+    e->NE_attrs = (byte)f->NF_cx & ~FA_SUBDIR;
+    strcpy(e->NE_longName, lk->NL_last);
+    NfsDosNameOf(nfsS->NST_host, e->NE_dosName);
+    if (!native) {
+        NfsNewHeader(lk->NL_last, GFT_DATA);
+        if (unfs4_pwrite(u, of->NO_fh, nfsS->NST_hdr, NFS_HEADER_SIZE, 0) !=
+            NFS_HEADER_SIZE) {
+            err = NfsError(ERROR_WRITE_FAULT);
+            unfs4_unlink(u, nfsS->NST_newRel);
+            return err;
+        }
+        NfsEntryFromHeader(e);
+    }
+    of->NO_used = TRUE;
+    of->NO_vol = (byte)vol;
+    of->NO_refs = 1;
+    of->NO_pos = 0;
+    of->NO_size = 0;
+    of->NO_skip = native ? 0 : NFS_HEADER_SIZE;
+    of->NO_writable = (f->NF_ax & 0x03) != 0;
+    of->NO_dirty = TRUE;
+    of->NO_parentId = lk->NL_parentId;
+
+    f->NF_ax = i + 1;
+    NfsIdOut(f, e->NE_id);
+    NfsNotify(f, FCNT_CREATE, lk->NL_parentId, lk->NL_last);
+    return 0;
 }
 
 /* After a rename or move to newRel: the GEOS header keeps the long
@@ -1663,6 +1675,8 @@ NfsDiskInfo(NfsFrame *f, word vol)
     f->NF_bx = (word)t;
     return 0;
 }
+
+#pragma code_seg("nfsfile_TEXT")
 
 /*
  * POLL_CHANGES: the next change made on the server, in the notify
