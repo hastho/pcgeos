@@ -185,7 +185,7 @@ typedef struct {
 typedef struct {
     byte                    NV_valid;   /* the INI line was usable */
     dword                   NV_ip;      /* network byte order */
-    char                    NV_export[NFS_MAX_REL + 1];
+    ChunkHandle             NV_export;  /* path (NfsStrGet) */
     struct unfs4_context    *NV_unfs4;  /* NULL until connected */
     word                    NV_socket;  /* Socket, 0 if none */
 } NfsVolume;
@@ -209,6 +209,11 @@ word NfsConnectVolume(word vol);
 word NfsError(word dflt);
 
 /* nfsdir.c */
+word NfsDirBegin(void);
+void NfsDirEnd(void);
+ChunkHandle NfsStrSet(ChunkHandle ch, const char *s);
+void NfsStrGet(ChunkHandle ch, char *buf);
+void NfsStrFree(ChunkHandle ch);
 dword NfsIdFor(word vol, const char *rel);
 void NfsRememberDir(word vol, dword id, const char *rel);
 word NfsDirRel(word vol, dword id, char *rel);
