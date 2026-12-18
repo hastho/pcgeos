@@ -554,9 +554,10 @@ NfsAssignNames(NfsEntry *e, const byte *header)
     } else {
         strcpy(e->NE_longName, natural);
     }
-    /* ATTENTION: no check for two entries with the same long or DOS
-     * name (the host file system adds a salt to the hash then). The
-     * hash makes this rare. */
+    /* ATTENTION: known limitation: no check for two entries with the
+     * same long or DOS name ("a.txt" and "A.TXT", or a server name equal
+     * to the long name of a GEOS file). Both are shown, a lookup finds
+     * the first. The upgrade path is a ~hash name for the later one. */
     NfsDosNameOf(host, e->NE_dosName);
 }
 
