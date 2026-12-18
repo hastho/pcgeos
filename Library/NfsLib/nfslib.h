@@ -186,7 +186,10 @@ typedef struct {
     byte                    NV_valid;   /* the INI line was usable */
     dword                   NV_ip;      /* network byte order */
     ChunkHandle             NV_export;  /* path (NfsStrGet) */
-    struct unfs4_context    *NV_unfs4;  /* NULL until connected */
+    struct unfs4_context    *NV_unfs4;  /* NULL until connected; it
+                                         * points into NV_unfs4Block,
+                                         * so only during a request */
+    MemHandle               NV_unfs4Block;  /* locked during a request */
     word                    NV_socket;  /* Socket, 0 if none */
 } NfsVolume;
 

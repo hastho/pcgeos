@@ -18,8 +18,9 @@
  *      NfsWrite and NfsClose (nfslib.goc, GEOS socket library). They
  *      work on the socket of the volume being served (nfsCurVol);
  *      only the worker thread calls them, so the descriptor is
- *      always 1. Memory comes from locked GEOS blocks (NfsAlloc,
- *      NfsFree), not from malloc.
+ *      always 1. Memory comes from movable GEOS blocks, locked when
+ *      allocated (NfsAlloc, NfsFree), not from malloc. NfsLibCall
+ *      keeps the block of a connection locked only during a request.
  *
  ***********************************************************************/
 #ifndef _PS2IOP_COMPAT_H_

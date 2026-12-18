@@ -307,9 +307,29 @@ NfsDropConnection(NfsVolume *v)
     if (v->NV_unfs4) {
         NfsFree(v->NV_unfs4);
         v->NV_unfs4 = NULL;
+        v->NV_unfs4Block = NullHandle;
     }
     NfsClose();
     nfsCurVol = save;
+}
+
+/* Lock (TRUE) or unlock the connections of all volumes: their blocks
+ * are locked only during a request (NfsAlloc gives a new one locked) */
+static void
+NfsLockConnections(Boolean lock)
+{
+    NfsVolume *v;
+
+    for (v = nfsVolumes; v < nfsVolumes + nfsVolCount; v++) {
+        if (v->NV_unfs4Block == NullHandle) {
+            continue;
+        }
+        if (lock) {
+            v->NV_unfs4 = MemLock(v->NV_unfs4Block);
+        } else {
+            MemUnlock(v->NV_unfs4Block);
+        }
+    }
 }
 
 /* Make sure volume vol is connected and mounted; it becomes nfsCurVol */
@@ -340,6 +360,7 @@ NfsConnectVolume(word vol)
         return ERROR_DISK_UNAVAILABLE;
     }
     v->NV_unfs4 = u;
+    v->NV_unfs4Block = MemPtrToHandle(u);
     return 0;
 }
 
@@ -1741,7 +1762,8 @@ NfsPollOp(NfsFrame *f, word vol)
  * PASS:        f = the request frame (on the caller's stack)
  * RETURN:      f->NF_result = FileError, 0 if successful; outputs in
  *              the frame and the caller's buffers
- * STRATEGY:    Lock the state for the request. Read the volume list
+ * STRATEGY:    Lock the state and the connections for the request
+ *              (they are movable blocks). Read the volume list
  *              on the first call. Handle operations find their volume
  *              through the open file; all others use NF_volume,
  *              connecting it if needed.
@@ -1766,6 +1788,7 @@ NfsLibCall(NfsFrame *f)
                                   NfsReadVolume, NULL);
         nfsReady = TRUE;
     }
+    NfsLockConnections(TRUE);
     nfsHdrValid = FALSE;
 
     if (f->NF_func >= NFF_READ && f->NF_func < NFF_ENUM_BEGIN) {
@@ -1783,6 +1806,7 @@ NfsLibCall(NfsFrame *f)
             err = NfsPathOp(f, vol);
         }
     }
+    NfsLockConnections(FALSE);
     MemUnlock(nfsStateBlock);
     nfsS = NULL;
     NfsDirEnd();
