@@ -183,17 +183,27 @@ NfsConnect(struct sockaddr_in *sin)
                          NFS_TIMEOUT) == SE_NORMAL ? 0 : -1;
 }
 
+/* unfs4 closes a failed socket and reads or writes on with fd -1, which
+ * must fail at once: the socket library has a fatal error for socket 0 */
 int
 NfsRead(void *buf, int len)
 {
-    int n = SocketRecv(nfsCurVol->NV_socket, buf, len, NFS_TIMEOUT, 0,
-                       NULL);
+    int n;
+
+    if (nfsCurVol->NV_socket == 0) {
+        return -1;
+    }
+    n = SocketRecv(nfsCurVol->NV_socket, buf, len, NFS_TIMEOUT, 0,
+                   NULL);
     return n > 0 ? n : -1;
 }
 
 int
 NfsWrite(const void *buf, int len)
 {
+    if (nfsCurVol->NV_socket == 0) {
+        return -1;
+    }
     return SocketSend(nfsCurVol->NV_socket, (void *)buf, len, 0, NULL) ==
            SE_NORMAL ? len : -1;
 }
@@ -368,6 +378,9 @@ NfsError(word dflt)
         return ERROR_WRITE_PROTECTED;
     case 66:    /* NFS4ERR_NOTEMPTY */
         return ERROR_DIRECTORY_NOT_EMPTY;
+    case 10008: /* NFS4ERR_DELAY */
+    case 10013: /* NFS4ERR_GRACE: about 90 s after a server restart */
+        return ERROR_DRIVE_NOT_READY;
     default:
         return ERROR_GENERAL_FAILURE;
     }
