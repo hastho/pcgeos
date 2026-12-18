@@ -85,8 +85,8 @@ typedef struct {
 typedef struct {
     MemHandle   NEN_listing;        /* 0 if the slot is free */
     word        NEN_vol;
-    word        NEN_next;           /* index of the next entry */
-    word        NEN_offset;         /* its offset in the listing */
+    MemHandle   NEN_block;          /* block of the last entry, 0 at first */
+    word        NEN_offset;         /* its offset in the block */
     ChunkHandle NEN_rel;            /* path of the directory */
 } NfsEnum;
 
@@ -1228,7 +1228,7 @@ NfsEnumOp(NfsFrame *f, word vol)
     NfsEntry *e;
     NfsSource src;
     char rel[NFS_MAX_REL + 1];
-    NfsListingHeader *lh;
+    MemHandle cur;
     word i, err;
 
     switch (f->NF_func) {
@@ -1247,8 +1247,7 @@ NfsEnumOp(NfsFrame *f, word vol)
         NfsWatchDir(vol, rel, en->NEN_listing);
         en->NEN_rel = NfsStrSet(0, rel);
         en->NEN_vol = vol;
-        en->NEN_next = 0;
-        en->NEN_offset = 0;
+        en->NEN_block = NullHandle;
         f->NF_ax = i + 1;
         return 0;
 
@@ -1260,14 +1259,17 @@ NfsEnumOp(NfsFrame *f, word vol)
         }
         en = &nfsS->NST_enums[f->NF_ax - 1];
         if (f->NF_func == NFF_ENUM_NEXT) {
-            lh = MemLock(en->NEN_listing);
-            if (en->NEN_next < lh->NLH_count) {
-                if (en->NEN_offset == 0) {
-                    en->NEN_offset = sizeof(NfsListingHeader);
-                }
-                e = (NfsEntry *)((byte *)lh + en->NEN_offset);
-                en->NEN_offset = (byte *)NFS_ENTRY_NEXT(e) - (byte *)lh;
-                en->NEN_next++;
+            cur = en->NEN_block;
+            if (cur) {
+                e = NfsListingNext(&cur, (NfsEntry *)((byte *)MemLock(cur) +
+                                                      en->NEN_offset));
+            } else {
+                cur = en->NEN_listing;
+                e = NfsListingNext(&cur, NULL);
+            }
+            if (e) {
+                en->NEN_block = cur;
+                en->NEN_offset = (byte *)e - (byte *)MemDeref(cur);
                 NfsStrGet(en->NEN_rel, rel);
                 if (NfsJoin(rel, rel, NFS_ENTRY_NAME(e)) == 0) {
                     src.NS_vol = vol;
@@ -1278,10 +1280,9 @@ NfsEnumOp(NfsFrame *f, word vol)
                 } else {
                     err = ERROR_PATH_TOO_LONG;
                 }
-                MemUnlock(en->NEN_listing);
+                MemUnlock(cur);
                 return err;
             }
-            MemUnlock(en->NEN_listing);
         }
         NfsListingRelease(en->NEN_listing);
         NfsStrFree(en->NEN_rel);

@@ -170,12 +170,14 @@ typedef struct {
 #define NFS_ENTRY_NAME(e)   ((char *)((e) + 1))
 #define NFS_ENTRY_NEXT(e)   ((NfsEntry *)((byte *)((e) + 1) + (e)->NE_hostLen + 1))
 
-/* A listing block: this header, then NLH_count entries */
+/* A listing is a chain of movable blocks of at most NFS_LISTING_BLOCK
+ * bytes: each has this header, then NLH_count entries. The first block
+ * is the listing; it has no entries if the directory is empty. */
+#define NFS_LISTING_BLOCK   6144
+
 typedef struct {
-    word    NLH_vol;
-    dword   NLH_dirId;
-    dword   NLH_built;              /* TimerGetCount() */
-    word    NLH_count;
+    MemHandle NLH_next;             /* next block, 0 at the end */
+    word    NLH_count;              /* entries in this block */
     word    NLH_used;               /* bytes, with this header */
 } NfsListingHeader;
 
@@ -240,6 +242,7 @@ word NfsLookupPath(word vol, dword baseId, const char *path,
                    Boolean finalAlias, NfsLookup *lk);
 word NfsListingFind(word vol, const char *rel, MemHandle *mh);
 void NfsListingRelease(MemHandle mh);
+NfsEntry *NfsListingNext(MemHandle *mh, NfsEntry *e);
 void NfsListingInvalidate(word vol, dword dirId, dword itemId);
 void NfsForgetDirs(word vol, const char *rel);
 void NfsDosNameOf(const char *host, char *out);

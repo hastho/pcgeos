@@ -11,10 +11,11 @@
  *      them (names, GEOS headers), directory IDs and path lookup.
  *      See nfslib.h for the naming rules.
  *
- *      A listing is a movable block: a NfsListingHeader, then the
- *      entries (NfsEntry plus the server name). A few listings are
- *      kept, so a FileEnum followed by a lookup for each file reads
- *      the directory only once.
+ *      A listing is a chain of movable blocks of at most 6 kbytes: a
+ *      NfsListingHeader, then the entries (NfsEntry plus the server
+ *      name). NfsListingNext walks it with one block locked. A few
+ *      listings are kept, so a FileEnum followed by a lookup for each
+ *      file reads the directory only once.
  *
  *      The tables below are a movable block too, locked only during a
  *      request (NfsDirBegin). The paths they keep are chunks of one
@@ -40,7 +41,6 @@
  * as the host file system does. */
 #define NFS_LISTING_AGE     (3 * 60)
 #define NFS_LISTINGS        4
-#define NFS_LISTING_MAX     65000U  /* ATTENTION: entries beyond are not shown */
 
 /* Remembered directories (ID -> path). ATTENTION: a thread whose
  * current directory was pushed out gets ERROR_PATH_NOT_FOUND for
@@ -80,6 +80,11 @@ typedef struct {
     word    NS_time;
     byte    NS_attrs;
 } NfsSeen;
+
+/* ATTENTION: a watch sees only the first entries of a directory (one
+ * block of NfsSeen); changes beyond are not reported, and an entry that
+ * moves across this limit shows as deleted or new */
+#define NFS_SEEN_MAX        (8000 / sizeof(NfsSeen))
 
 typedef struct {
     word        NW_vol;
@@ -501,10 +506,9 @@ word
 NfsMakeHostName(word vol, const char *parentRel, const char *geosName,
                 char *host)
 {
-    NfsListingHeader *lh;
     NfsEntry *e;
-    MemHandle mh;
-    word len = strlen(geosName), i, err;
+    MemHandle mh, cur;
+    word len = strlen(geosName), err;
 
     if (len == 0 || len > NFS_LONGNAME || strchr(geosName, '\\')) {
         return ERROR_INVALID_LONGNAME;
@@ -516,16 +520,15 @@ NfsMakeHostName(word vol, const char *parentRel, const char *geosName,
     if ((err = NfsListingFind(vol, parentRel, &mh)) != 0) {
         return err;
     }
-    lh = MemLock(mh);
-    e = (NfsEntry *)(lh + 1);
-    for (i = 0; i < lh->NLH_count; i++, e = NFS_ENTRY_NEXT(e)) {
+    cur = mh;
+    for (e = NfsListingNext(&cur, NULL); e; e = NfsListingNext(&cur, e)) {
         if (LocalCmpStringsNoCase(e->NE_longName, geosName, 0) == 0 ||
             LocalCmpStringsNoCase(NFS_ENTRY_NAME(e), host, 0) == 0) {
             err = ERROR_FILE_EXISTS;
+            MemUnlock(cur);
             break;
         }
     }
-    MemUnlock(mh);
     NfsListingRelease(mh);
     return err;
 }
@@ -602,6 +605,72 @@ NfsDateTime(int64_t secs, word *date, word *time)
 /***********************************************************************
  *      Listings
  ***********************************************************************/
+/* Next entry of listing mh: e = NULL for the first one. *mh is the
+ * block of the entry returned, locked; at the end NULL, and no block is
+ * locked. A caller that stops early unlocks *mh. */
+NfsEntry *
+NfsListingNext(MemHandle *mh, NfsEntry *e)
+{
+    NfsListingHeader *lh;
+    MemHandle next;
+
+    if (e == NULL) {
+        lh = MemLock(*mh);
+        e = (NfsEntry *)(lh + 1);
+    } else {
+        lh = MemDeref(*mh);
+        e = NFS_ENTRY_NEXT(e);
+    }
+    while ((byte *)e >= (byte *)lh + lh->NLH_used) {
+        next = lh->NLH_next;
+        MemUnlock(*mh);
+        if (next == NullHandle) {
+            return NULL;
+        }
+        *mh = next;
+        lh = MemLock(next);
+        e = (NfsEntry *)(lh + 1);
+    }
+    return e;
+}
+
+static void
+NfsListingFree(MemHandle mh)
+{
+    MemHandle next;
+
+    while (mh) {
+        next = ((NfsListingHeader *)MemLock(mh))->NLH_next;
+        MemUnlock(mh);
+        MemFree(mh);
+        mh = next;
+    }
+}
+
+/* A new listing block, locked; NullHandle if no memory */
+static MemHandle
+NfsListingBlock(void)
+{
+    MemHandle mh = MemAlloc(NFS_LISTING_BLOCK, HF_SWAPABLE,
+                            HAF_ZERO_INIT | HAF_LOCK);
+
+    if (mh) {
+        ((NfsListingHeader *)MemDeref(mh))->NLH_used =
+            sizeof(NfsListingHeader);
+    }
+    return mh;
+}
+
+/* Unlock the last block of a new listing and cut it to its size */
+static void
+NfsListingClose(MemHandle mh)
+{
+    word used = ((NfsListingHeader *)MemDeref(mh))->NLH_used;
+
+    MemUnlock(mh);
+    MemReAlloc(mh, used, 0);
+}
+
 /* Read the GEOS header of a file into nfsD->DS_header. Returns the bytes
  * read (0 if the file has no header or can't be read). */
 static word
@@ -626,21 +695,21 @@ NfsReadHeader(struct unfs4_context *u, const char *rel, word want)
  * same (name, size, time), else from the server. */
 static void
 NfsFillHeader(struct unfs4_context *u, const char *dirRel, NfsEntry *e,
-              const NfsListingHeader *old)
+              MemHandle old)
 {
-    const NfsEntry *o;
-    word i, got;
+    NfsEntry *o;
+    word got;
     dword rawSize = e->NE_size;
 
     if (old) {
-        o = (const NfsEntry *)(old + 1);
-        for (i = 0; i < old->NLH_count; i++, o = NFS_ENTRY_NEXT(o)) {
+        for (o = NfsListingNext(&old, NULL); o; o = NfsListingNext(&old, o)) {
             if (o->NE_id == e->NE_id && o->NE_date == e->NE_date &&
                 o->NE_time == e->NE_time && o->NE_attrs == e->NE_attrs &&
                 o->NE_size + (o->NE_hasHeader && !(o->NE_attrs & FA_SUBDIR) ?
                               NFS_HEADER_SIZE : 0) == rawSize &&
                 strcmp(NFS_ENTRY_NAME(o), NFS_ENTRY_NAME(e)) == 0) {
                 memcpy(e, o, sizeof(NfsEntry));
+                MemUnlock(old);
                 return;
             }
         }
@@ -675,33 +744,29 @@ NfsFillHeader(struct unfs4_context *u, const char *dirRel, NfsEntry *e,
     NfsAssignNames(e, got ? nfsD->DS_header : NULL);
 }
 
-/* Read a directory into a new listing block */
+/* Read a directory into a new listing */
 static word
-NfsBuildListing(word vol, const char *rel, dword dirId,
-                const NfsListingHeader *old, MemHandle *mhOut)
+NfsBuildListing(word vol, const char *rel, MemHandle old, MemHandle *mhOut)
 {
     struct unfs4_context *u = nfsVolumes[vol].NV_unfs4;
     struct unfs4_dir *dir;
     struct unfs4_dirent *de;
     NfsListingHeader *lh;
     NfsEntry *e;
-    MemHandle mh;
-    word size = 4096, need, len, i;
+    MemHandle first, mh, next;
+    word need, len, err = 0;
     dword status;
 
     dir = unfs4_opendir(u, rel);
     if (dir == NULL) {
         return NfsError(ERROR_PATH_NOT_FOUND);
     }
-    mh = MemAlloc(size, HF_SWAPABLE, HAF_ZERO_INIT | HAF_LOCK);
+    first = mh = NfsListingBlock();
     if (mh == NullHandle) {
         unfs4_closedir(u, dir);
         return ERROR_INSUFFICIENT_MEMORY;
     }
     lh = MemDeref(mh);
-    lh->NLH_vol = vol;
-    lh->NLH_dirId = dirId;
-    lh->NLH_used = sizeof(NfsListingHeader);
 
     /* Pass 1: names and attributes from READDIR */
     while ((de = unfs4_readdir(u, dir)) != NULL) {
@@ -713,15 +778,14 @@ NfsBuildListing(word vol, const char *rel, dword dirId,
             continue;
         }
         need = sizeof(NfsEntry) + len + 1;
-        if ((dword)lh->NLH_used + need > NFS_LISTING_MAX) {
-            break;
-        }
-        if (lh->NLH_used + need > size) {
-            size = (dword)size * 2 > NFS_LISTING_MAX ? NFS_LISTING_MAX :
-                   size * 2;
-            if (MemReAlloc(mh, size, HAF_ZERO_INIT) == NullHandle) {
+        if (lh->NLH_used + need > NFS_LISTING_BLOCK) {
+            if ((next = NfsListingBlock()) == NullHandle) {
+                err = ERROR_INSUFFICIENT_MEMORY;
                 break;
             }
+            lh->NLH_next = next;
+            NfsListingClose(mh);
+            mh = next;
             lh = MemDeref(mh);
         }
         e = (NfsEntry *)((byte *)lh + lh->NLH_used);
@@ -744,25 +808,29 @@ NfsBuildListing(word vol, const char *rel, dword dirId,
         lh->NLH_used += need;
         lh->NLH_count++;
     }
+    NfsListingClose(mh);
     status = u->status;
     unfs4_closedir(u, dir);
     if (status == UNFS4_ERR_CONN) {
-        MemFree(mh);
-        return NfsError(ERROR_PATH_NOT_FOUND);
+        err = NfsError(ERROR_PATH_NOT_FOUND);   /* frees u */
     }
 
     /* Pass 2: GEOS headers and names */
-    e = (NfsEntry *)(lh + 1);
-    for (i = 0; i < lh->NLH_count; i++, e = NFS_ENTRY_NEXT(e)) {
+    mh = first;
+    for (e = err ? NULL : NfsListingNext(&mh, NULL); e;
+         e = NfsListingNext(&mh, e)) {
         NfsFillHeader(u, rel, e, old);
         if (u->status == UNFS4_ERR_CONN) {
-            MemFree(mh);
-            return NfsError(ERROR_PATH_NOT_FOUND);
+            MemUnlock(mh);
+            err = NfsError(ERROR_PATH_NOT_FOUND);
+            break;
         }
     }
-    lh->NLH_built = TimerGetCount();
-    MemUnlock(mh);
-    *mhOut = mh;
+    if (err) {
+        NfsListingFree(first);
+        return err;
+    }
+    *mhOut = first;
     return 0;
 }
 
@@ -772,8 +840,7 @@ NfsListingFind(word vol, const char *rel, MemHandle *mh)
 {
     dword id = NfsIdFor(vol, rel), now = TimerGetCount();
     NfsListingSlot *s, *same = NULL, *slot = NULL;
-    NfsListingHeader *old = NULL;
-    MemHandle oldBlock = NullHandle, newBlock;
+    MemHandle newBlock;
     word i, err;
 
     for (i = 0; i < NFS_LISTINGS; i++) {
@@ -806,19 +873,13 @@ NfsListingFind(word vol, const char *rel, MemHandle *mh)
     if (!slot) {
         return ERROR_TOO_MANY_OPEN_FILES;
     }
-    if (same) {
-        oldBlock = same->NLS_block;
-        old = MemLock(oldBlock);
-    }
-    err = NfsBuildListing(vol, rel, id, old, &newBlock);
-    if (old) {
-        MemUnlock(oldBlock);
-    }
+    err = NfsBuildListing(vol, rel, same ? same->NLS_block : NullHandle,
+                          &newBlock);
     if (err) {
         return err;
     }
     if (slot->NLS_block) {
-        MemFree(slot->NLS_block);
+        NfsListingFree(slot->NLS_block);
     }
     slot->NLS_block = newBlock;
     slot->NLS_vol = vol;
@@ -839,10 +900,10 @@ void
 NfsListingInvalidate(word vol, dword dirId, dword itemId)
 {
     NfsListingSlot *s;
-    NfsListingHeader *lh;
     NfsEntry *e;
     NfsWatch *w;
-    word i, j;
+    MemHandle cur;
+    word i;
 
     for (i = 0; i < NFS_WATCHES; i++) {
         w = &nfsD->DS_watches[i];
@@ -856,15 +917,12 @@ NfsListingInvalidate(word vol, dword dirId, dword itemId)
             continue;
         }
         s->NLS_built -= NFS_LISTING_AGE;    /* too old now */
-        if (itemId) {
-            lh = MemLock(s->NLS_block);
-            e = (NfsEntry *)(lh + 1);
-            for (j = 0; j < lh->NLH_count; j++, e = NFS_ENTRY_NEXT(e)) {
-                if (e->NE_id == itemId) {
-                    e->NE_id = 0;
-                }
+        cur = s->NLS_block;
+        for (e = itemId ? NfsListingNext(&cur, NULL) : NULL; e;
+             e = NfsListingNext(&cur, e)) {
+            if (e->NE_id == itemId) {
+                e->NE_id = 0;
             }
-            MemUnlock(s->NLS_block);
         }
     }
 }
@@ -890,29 +948,31 @@ NfsWatchFree(NfsWatch *w)
 static void
 NfsWatchTake(NfsWatch *w, MemHandle listing)
 {
-    NfsListingHeader *lh = MemLock(listing);
-    NfsEntry *e = (NfsEntry *)(lh + 1);
+    NfsEntry *e;
     NfsSeen *seen;
-    word i, n = lh->NLH_count;
-    MemHandle mh = NullHandle;
+    word n = 0;
+    MemHandle mh;
 
-    if (n) {
-        mh = MemAlloc(n * sizeof(NfsSeen), HF_SWAPABLE, HAF_LOCK);
-    }
+    mh = MemAlloc(NFS_SEEN_MAX * sizeof(NfsSeen), HF_SWAPABLE, HAF_LOCK);
     if (mh) {
         seen = MemDeref(mh);
-        for (i = 0; i < n; i++, e = NFS_ENTRY_NEXT(e)) {
-            seen[i].NS_id = e->NE_id;
-            seen[i].NS_size = e->NE_size;
-            seen[i].NS_date = e->NE_date;
-            seen[i].NS_time = e->NE_time;
-            seen[i].NS_attrs = e->NE_attrs;
+        for (e = NfsListingNext(&listing, NULL); e;
+             e = NfsListingNext(&listing, e)) {
+            if (n == NFS_SEEN_MAX) {
+                MemUnlock(listing);
+                break;
+            }
+            seen[n].NS_id = e->NE_id;
+            seen[n].NS_size = e->NE_size;
+            seen[n].NS_date = e->NE_date;
+            seen[n].NS_time = e->NE_time;
+            seen[n].NS_attrs = e->NE_attrs;
+            n++;
         }
         MemUnlock(mh);
-    } else {
-        n = 0;      /* ATTENTION: no memory: everything shows as new */
+        MemReAlloc(mh, n ? n * sizeof(NfsSeen) : 1, 0);
     }
-    MemUnlock(listing);
+    /* ATTENTION: no memory: everything shows as new */
     if (w->NW_seen) {
         MemFree(w->NW_seen);
     }
@@ -966,46 +1026,48 @@ NfsQueueChange(word vol, word type, dword id, const char *name)
     strcpy(c->NC_name, name ? name : "");
 }
 
-/* Compare a watch with a new listing of its directory */
+/* Compare a watch with a new listing of its directory. Clears NS_id
+ * of the entries it finds: what NfsWatchTake then replaces. */
 static void
 NfsWatchCompare(NfsWatch *w, MemHandle listing)
 {
-    NfsListingHeader *lh = MemLock(listing);
     NfsEntry *e;
     NfsSeen *seen = w->NW_seen ? MemLock(w->NW_seen) : NULL;
-    word i, j;
+    word i = 0, j;
 
     /* New and changed entries */
-    e = (NfsEntry *)(lh + 1);
-    for (i = 0; i < lh->NLH_count; i++, e = NFS_ENTRY_NEXT(e)) {
+    for (e = NfsListingNext(&listing, NULL); e;
+         e = NfsListingNext(&listing, e)) {
+        if (i++ == NFS_SEEN_MAX) {
+            MemUnlock(listing);
+            break;
+        }
         for (j = 0; j < w->NW_count && seen[j].NS_id != e->NE_id; j++) {
         }
         if (j == w->NW_count) {
             NfsQueueChange(w->NW_vol, NFS_CHANGE_CREATE, w->NW_dirId,
                            e->NE_longName);
-        } else if (!(e->NE_attrs & FA_SUBDIR) &&
-                   (seen[j].NS_size != e->NE_size ||
-                    seen[j].NS_date != e->NE_date ||
-                    seen[j].NS_time != e->NE_time)) {
+            continue;
+        }
+        seen[j].NS_id = 0;
+        if (!(e->NE_attrs & FA_SUBDIR) &&
+            (seen[j].NS_size != e->NE_size ||
+             seen[j].NS_date != e->NE_date ||
+             seen[j].NS_time != e->NE_time)) {
             NfsQueueChange(w->NW_vol, NFS_CHANGE_CONTENTS, e->NE_id, NULL);
         } else if (seen[j].NS_attrs != e->NE_attrs) {
             NfsQueueChange(w->NW_vol, NFS_CHANGE_ATTRIBUTES, e->NE_id, NULL);
         }
     }
-    /* Deleted entries */
+    /* Deleted entries: those not found */
     for (j = 0; j < w->NW_count; j++) {
-        e = (NfsEntry *)(lh + 1);
-        for (i = 0; i < lh->NLH_count && e->NE_id != seen[j].NS_id;
-             i++, e = NFS_ENTRY_NEXT(e)) {
-        }
-        if (i == lh->NLH_count) {
+        if (seen[j].NS_id) {
             NfsQueueChange(w->NW_vol, NFS_CHANGE_DELETE, seen[j].NS_id, NULL);
         }
     }
     if (seen) {
         MemUnlock(w->NW_seen);
     }
-    MemUnlock(listing);
 }
 
 /*
@@ -1112,14 +1174,12 @@ static Boolean
 NfsFindEntry(MemHandle mh, const char *name, Boolean byHost, Boolean aliases,
              NfsLookup *lk)
 {
-    NfsListingHeader *lh = MemLock(mh);
-    NfsEntry *e = (NfsEntry *)(lh + 1);
+    NfsEntry *e;
     char dos[NFS_DOSNAME];
     Boolean isDos = !byHost && aliases && NfsToDosName(name, dos);
     Boolean found = FALSE;
-    word i;
 
-    for (i = 0; i < lh->NLH_count; i++, e = NFS_ENTRY_NEXT(e)) {
+    for (e = NfsListingNext(&mh, NULL); e; e = NfsListingNext(&mh, e)) {
         if (strcmp(NFS_ENTRY_NAME(e), name) == 0 ||
             (!byHost &&
              (LocalCmpStringsNoCase(e->NE_longName, name, 0) == 0 ||
@@ -1127,10 +1187,10 @@ NfsFindEntry(MemHandle mh, const char *name, Boolean byHost, Boolean aliases,
             memcpy(&lk->NL_entry, e, sizeof(NfsEntry));
             strcpy(lk->NL_host, NFS_ENTRY_NAME(e));
             found = TRUE;
+            MemUnlock(mh);
             break;
         }
     }
-    MemUnlock(mh);
     return found;
 }
 
