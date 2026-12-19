@@ -1167,6 +1167,11 @@ DesktopErrorTable	label	DesktopErrorTableEntry
 		0
 	>
 	DesktopErrorTableEntry	<
+		ERROR_DISK_UNAVAILABLE,
+		InvalidVolumeErrStr,
+		0
+	>
+	DesktopErrorTableEntry	<
 		ERROR_IS_CURRENT_DIRECTORY,
 		IsCurrentDirectoryErrStr,
 		0

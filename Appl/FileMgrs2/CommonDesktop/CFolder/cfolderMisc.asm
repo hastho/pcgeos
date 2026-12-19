@@ -63,6 +63,8 @@ FolderSetPath	method	dynamic	FolderClass,
 
 	mov	es, cx
 	mov	di, dx
+	push	es, di, bp			; save path and disk for an
+						;  error message
 	mov	ax, ATTR_FOLDER_PATH_DATA
 	mov	dx, TEMP_FOLDER_SAVED_DISK_HANDLE
 	call	GenPathSetObjectPath
@@ -129,6 +131,7 @@ afterSetActual:
 	mov	cx, size byte
 	call	ObjVarAddData
 	mov	{byte} ds:[bx], dl
+	pop	es, di, bp
 	clc					; indicate no error
 
 done:
@@ -137,10 +140,255 @@ done:
 
 closeError:
 	call	FolderSendCloseViaQueue
+	pop	cx, dx, bx			; cx:dx = path, bx = disk
+	call	FolderReportPathError
 	stc						; indicate an error
 	jmp	done
 
 FolderSetPath	endm
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		FolderReportPathError
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+DESCRIPTION:	Tell the user why the window of a folder closes again.
+		There is no message for a dummy folder object (it has no
+		window), or if the user cancelled the prompt for a
+		removable disk.
+
+PASS:		*ds:si	- FolderClass object
+		ax	- FileError
+		bx	- disk handle or StandardPath (0 if not known)
+		cx:dx	- path of the folder
+
+RETURN:		nothing
+
+DESTROYED:	nothing
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+FolderReportPathError	proc	near
+	class	FolderClass
+	uses	ax, bx, cx, dx, si, di, ds, es
+	.enter
+
+	DerefFolderObject	ds, si, di
+	tst	ds:[di].FOI_windowBlock		; are we a dummy?
+	jz	done
+
+	call	FolderGetLinkTargetError
+	cmp	ax, ERROR_DISK_UNAVAILABLE
+	jne	report
+	call	FolderIsDiskRemovable
+	jc	done				; user cancelled the prompt
+
+report:
+	;
+	; Some messages show the file name: use the last part of the path.
+	;
+	push	ax
+	movdw	dssi, cxdx
+findName:
+	LocalGetChar	ax, dssi
+	LocalIsNull	ax
+	jz	haveName
+	LocalCmpChar	ax, C_BACKSLASH
+	jne	findName
+SBCS <	tst	<{char}ds:[si]>						>
+DBCS <	tst	<{wchar}ds:[si]>					>
+	jz	findName			; nothing after the backslash
+	mov	dx, si
+	jmp	findName
+
+haveName:
+	mov	si, dx				; ds:si = name
+	segmov	es, ss
+	mov	di, offset fileOperationInfoEntryBuffer.FOIE_name
+	mov	cx, FILE_LONGNAME_LENGTH
+copyName:
+	LocalGetChar	ax, dssi
+	LocalPutChar	esdi, ax
+	LocalIsNull	ax
+	loopne	copyName
+	LocalClrChar	ax
+	LocalPutChar	esdi, ax
+	pop	ax
+	call	DesktopOKError
+done:
+	.leave
+	ret
+FolderReportPathError	endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		FolderGetLinkTargetError
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+DESCRIPTION:	Find the real error for a path that goes through a link
+		below a standard path, such as a drive in the Computer
+		folder. The kernel gives ERROR_PATH_NOT_FOUND for all
+		errors there, because it looks for the folder in all
+		directories of the standard path.
+
+PASS:		ax	- FileError
+		bx	- disk handle or StandardPath
+		cx:dx	- path of the folder
+
+RETURN:		ax	- FileError of the link target
+		bx	- disk handle of the link target (0 if not known)
+		both unchanged if there is no such link, or if ax is not
+		ERROR_PATH_NOT_FOUND
+
+DESTROYED:	nothing
+
+PSEUDO CODE/STRATEGY:
+		Find the first part of the path that is a link. Go to its
+		target and the rest of the path, to get the error. Not if
+		the disk is removable: the user would get the prompt for
+		the disk again.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+FolderGetLinkTargetError	proc	near
+linkPath	local	PathName
+targetPath	local	PathName
+	uses	cx, dx, si, di, ds, es
+	.enter
+
+	cmp	ax, ERROR_PATH_NOT_FOUND
+	LONG jne	exit
+	test	bx, DISK_IS_STD_PATH_MASK
+	LONG jz	exit
+
+	call	FilePushDir
+	push	ax, bx
+	mov_tr	ax, bx
+	call	FileSetStandardPath
+
+	movdw	dssi, cxdx
+	LocalCmpChar	ds:[si], C_BACKSLASH
+	jne	copyPath
+	LocalNextChar	dssi
+copyPath:
+	segmov	es, ss
+	lea	di, ss:[linkPath]
+	LocalCopyString				; es:di = path, to change it
+	segmov	ds, ss
+	lea	si, ss:[linkPath]
+
+	;
+	; Try the path up to each backslash, the shortest one first.
+	;
+nextChar:
+	LocalGetChar	ax, dssi
+	LocalIsNull	ax
+	jz	tryPart
+	LocalCmpChar	ax, C_BACKSLASH
+	jne	nextChar
+tryPart:
+SBCS <	clr	ah							>
+	LocalPrevChar	dssi			; ds:si = end of this part
+SBCS <	mov	{char}ds:[si], 0					>
+DBCS <	mov	{wchar}ds:[si], 0					>
+	push	ax
+	lea	dx, ss:[linkPath]
+	lea	di, ss:[targetPath]
+	mov	cx, size targetPath
+	call	FileReadLink			; bx = disk handle, or 0 if
+						;  the target has a drive name
+	pop	ax
+	jnc	isLink
+	LocalIsNull	ax
+	jz	notLink				; that was the full path
+SBCS <	mov	ds:[si], al						>
+DBCS <	mov	ds:[si], ax						>
+	LocalNextChar	dssi
+	jmp	nextChar
+
+isLink:
+	push	ax
+	mov	ax, ERROR_DISK_UNAVAILABLE
+	call	FolderIsDiskRemovable
+	pop	cx				; cx = char after this part
+	jc	haveTarget
+
+	;
+	; Add the rest of the path to the target.
+	;
+	jcxz	setPath
+	LocalNextChar	dssi			; ds:si = rest of the path
+	LocalClrChar	ax
+	mov	cx, length targetPath
+	LocalFindChar				; es:di = after the null
+	jne	notLink
+	inc	cx				; cx = room, with the null
+	LocalPrevChar	esdi
+	LocalLoadChar	ax, C_BACKSLASH
+SBCS <	cmp	es:[di-1], al						>
+DBCS <	cmp	es:[di-2], ax						>
+	je	addRest
+	LocalPutChar	esdi, ax
+	dec	cx
+addRest:
+	jcxz	notLink				; too long
+	LocalGetChar	ax, dssi
+	LocalPutChar	esdi, ax
+	dec	cx
+	LocalIsNull	ax
+	jnz	addRest
+
+setPath:
+	lea	dx, ss:[targetPath]		; ds:dx = target
+	call	FileSetCurrentPath
+	jnc	notLink				; there is no error now
+	tst	ax				; the kernel loses the error
+	jnz	haveTarget			;  if there is no disk in the
+	mov	ax, ERROR_DRIVE_NOT_READY	;  drive
+haveTarget:
+	add	sp, 2 * size word		; drop the passed values
+	jmp	done
+
+notLink:
+	pop	ax, bx
+done:
+	call	FilePopDir
+exit:
+	.leave
+	ret
+FolderGetLinkTargetError	endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		FolderIsDiskRemovable
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+DESCRIPTION:	Check if a disk is in a drive with removable disks.
+
+PASS:		bx	- disk handle or StandardPath (0 if not known)
+
+RETURN:		carry	- set if removable
+
+DESTROYED:	nothing
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+FolderIsDiskRemovable	proc	near
+	uses	ax
+	.enter
+
+	tst	bx				; (clears the carry)
+	jz	done
+	test	bx, DISK_IS_STD_PATH_MASK	; (clears the carry)
+	jnz	done
+	call	DiskGetDrive			; al = drive number
+	call	DriveGetStatus			; ah = DriveStatus
+	cmc
+	jnc	done				; no such drive
+	test	ah, mask DS_MEDIA_REMOVABLE	; (clears the carry)
+	jz	done
+	stc
+done:
+	.leave
+	ret
+FolderIsDiskRemovable	endp
 
 
 
@@ -254,7 +502,7 @@ FolderEnsurePathIDs proc	near
 	LONG	jc	done			; not ok
 
 	call	FolderCompareActualAndLogicalPaths
-	je	copyIDs
+	LONG je	copyIDs
 	;
 	; The actual and logical paths differ, so we were reached by a link
 	; somewhere. Fetch the ID for the logical path.
@@ -311,6 +559,7 @@ FolderEnsurePathIDs proc	near
 	lea	sp, ss:[bp+2*size FileExtAttrDesc]
 	pop	bx			; bx <- disk handle
 	popdw	cxdx			; cxdx <- ID
+	mov	di, ax			; di <- error code, if any
 	pop	ax			; ax <- chunk
 	jc	doneFreeIDs
 	
@@ -359,6 +608,7 @@ done:
 
 doneFreeIDs:
 	call	LMemFree
+	mov_tr	ax, di			; ax <- error code
 	stc
 	jmp	done
 
@@ -516,13 +766,13 @@ FolderScan	method	dynamic FolderClass, MSG_SCAN
 	mov	ax, ATTR_FOLDER_PATH_DATA
 	mov	dx, TEMP_FOLDER_SAVED_DISK_HANDLE
 	call	GenPathSetCurrentPathFromObjectPath
-	jc	closeError
+	jc	pathError
 
 	;
 	; Make sure we have array of IDs for this path.
 	; 
 	call	FolderEnsurePathIDs
-	jc	closeError
+	jc	pathError
 
 	;
 	; first, set up volume name and disk ID for floppy nonsense
@@ -538,8 +788,8 @@ FolderScan	method	dynamic FolderClass, MSG_SCAN
 						; info fields
 	pop	si
 	jnc	noError
-closeError:
-	call	FolderSendCloseViaQueue		; error, close us up
+	call	FolderSendCloseViaQueue		; error (already reported),
+						;  close us up
 exit:
 	; update the number of files open
 	mov	ax, ds:[di].FOI_fileCount
@@ -548,6 +798,32 @@ exit:
 	call	FilePopDir
 	.leave
 	ret			; <--- EXIT HERE ALSO
+
+pathError:
+	;
+	; Close us up and report the error. There is no message if the folder
+	; does not exist any more, or if its disk could not be restored.
+	;
+	call	FolderSendCloseViaQueue
+	push	ax
+	mov	ax, ATTR_FOLDER_PATH_DATA
+	call	ObjVarFindData			; ds:bx = GenFilePath
+	pop	ax
+	jnc	pathErrorDone
+	mov	cx, ds
+	lea	dx, ds:[bx].GFP_path		; cx:dx = path
+	mov	bx, ds:[bx].GFP_disk
+	tst	bx
+	jz	pathErrorDone
+	call	FolderGetLinkTargetError
+	cmp	ax, ERROR_PATH_NOT_FOUND
+	je	pathErrorDone
+	cmp	ax, ERROR_FILE_NOT_FOUND
+	je	pathErrorDone
+	call	FolderReportPathError
+pathErrorDone:
+	DerefFolderObject	ds, si, di
+	jmp	exit
 
 noError:
 	DerefFolderObject	ds, si, di 
