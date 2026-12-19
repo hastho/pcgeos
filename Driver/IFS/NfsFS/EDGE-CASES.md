@@ -24,6 +24,32 @@ Status values:
 The result is checked on the server (`cmp`, `stat`) or in the disk image, not
 only on the screen.
 
+## Names of new files: `nameFlags`
+
+`GEOS.INI` sets how the driver names new files and folders on the server:
+
+```
+[nfsfs]
+drives = {
+NFS=192.168.1.10:/srv/nfs/dos
+}
+nameFlags = 0
+nameFlags NFS = 5
+```
+
+`nameFlags <drive>` is for one drive, `nameFlags` is for all other drives. The
+value is the sum of these flags:
+
+| Value | Meaning |
+|---|---|
+| 1 | New names are upper-case 8.3 names, as on a DOS drive. The long name is in the GEOS header or in `@DIRNAME.000`. Files and folders with lower-case letters are hidden |
+| 2 | With 1: lower case, not upper case |
+| 4 | With 1: show all files and folders, and ignore the case |
+
+Without a key the value is 0 (native long names). If `[os2] lfn = false`, it is
+5. The flags agree with the volume options of mars_nwe: 1 is no option, 3 is
+`k`, 5 is `i`.
+
 ## Connection
 
 | ID | Case | Expected | Result | Status | Date |
@@ -69,7 +95,7 @@ only on the screen.
 | A3 | Header without a long name | Server name shown | Server name shown | PASS | 2026-12-19 |
 | A4 | Header with 36 name characters and no end | Cut to 32 | Cut to 32 | PASS | 2026-12-19 |
 | A5 | Two files with the same GEOS long name | Both can be used | Both are shown. From the source code: a lookup finds only the first | CODE | 2026-12-19 |
-| A6 | Backslash in the GEOS long name | A usable name | Shown with the backslash, which is the GEOS path separator. Opening it: not tested | OPEN | 2026-12-19 |
+| A6 | Backslash in the GEOS long name | A usable name | Shown with the backslash, which is the GEOS path separator. GEOS cannot find the file: a copy of its folder stops with FM-02. Without this file the folder copies | LIMIT | 2026-12-19 |
 | A7 | `@DIRNAME.000` empty, too short, or garbage | Server name shown | Server name shown | PASS | 2026-12-19 |
 | A8 | Sizes 2 GB - 1, 2 GB, 4 GB - 1 | Exact size | Exact size | PASS | 2026-12-19 |
 | A9 | Sizes 4 GB and 5 GB | A safe result | Shown as 4,294,967,295 bytes. Copying: not tested | LIMIT | 2026-12-19 |
@@ -110,9 +136,17 @@ items), 266 names are upper case and 23 contain lower-case letters.
 
 | ID | Case | Expected | Result | Status | Date |
 |---|---|---|---|---|---|
-| M1 | Upper-case 8.3 folder with `@DIRNAME.000` | Long name shown | From the source code: the name comes from `@DIRNAME.000` | CODE | 2026-12-19 |
-| M2 | New files and folders, long file names off | Upper-case 8.3 names, long name in the header | Not supported: the driver always writes native long names | OPEN | 2026-12-19 |
-| M3 | Option to hide names with lower-case letters | Only DOS names shown | Not supported. Proposed as an option for each drive. Model: the volume options of mars_nwe (no option: upper case only, `k`: lower case, `i`: ignore the case) | OPEN | 2026-12-19 |
+| M1 | Upper-case 8.3 folder with `@DIRNAME.000` | Long name shown | Long name shown. Tested with folders that the driver made in the same layout, not with files from a Samba server | PASS | 2026-12-19 |
+| M2 | New files and folders with `nameFlags` 1 or 5 | Upper-case 8.3 names, long name in the header | `Meine Briefe` gives `MEINE_BR.000`, a second name with the same start gives `.001`, `Briefe` gives `BRIEFE`. The long names are in the header or in `@DIRNAME.000`. `GROSS` needs no `@DIRNAME.000` | PASS | 2026-12-19 |
+| M3 | Same folder on three drives with `nameFlags` 1, 3 and 5 | 1: upper case only. 3: lower case only. 5: all | As expected | PASS | 2026-12-19 |
+| M4 | New folder with `nameFlags` 3 | Lower-case names | `meine_br.000` with `@dirname.000` | PASS | 2026-12-19 |
+| M5 | New folder `BÜRO` with `nameFlags` 5 | Name kept | `B_RO.000` on the server, `BÜRO` in GEOS. A DOS drive keeps the umlaut in the 8.3 name, if its code page has it | PASS | 2026-12-19 |
+| M6 | Rename a folder with `nameFlags` 5 | Correct 8.3 name and long name | `GROSS` to `Ein langer Name`: `EIN_LANG.000` with a new `@DIRNAME.000`. `Meine Briefe 2` to `Meine Briefe 3`: stays `MEINE_BR.001` | PASS | 2026-12-19 |
+| M7 | Rename that changes only the case (`Briefe` to `briefe`) | New name | FM-57. The file manager refuses this on all drives, because it finds the old name (`RenameWithOverwrite`) | LIMIT | 2026-12-19 |
+| M8 | Delete a folder that contains a hidden file (`nameFlags` 1) | Error message, nothing lost | FM-17. The folder keeps its file and its long name: the driver writes `@DIRNAME.000` again | PASS | 2026-12-19 |
+| M9 | Copy folders with long names, GEOS documents and lower-case files with `nameFlags` 5 | Identical | Identical. `s1.txt` becomes `S1.TXT` | PASS | 2026-12-19 |
+| M10 | Copy a file without GEOS header and with a long name, `nameFlags` 5 | As on drive C: | FM-10, as on drive C:. Such a file has no header for the long name | PASS | 2026-12-19 |
+| M11 | The tests M2, M6 and M9 with `nameFlags` 0 | Native long names | Native long names, no `@DIRNAME.000` | PASS | 2026-12-19 |
 
 ## Server stop and restart
 
