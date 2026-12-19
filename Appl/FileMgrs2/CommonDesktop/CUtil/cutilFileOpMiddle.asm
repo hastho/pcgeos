@@ -824,7 +824,9 @@ exit:
 	ret
 
 FQTerror:
-	pop	es, si, di
+	pop	ds
+	pop	es
+	pop	si, di				; flags and ax unchanged
 	jmp	exit
 
 FileCopyMoveDir	endp
