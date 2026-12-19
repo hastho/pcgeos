@@ -1,7 +1,7 @@
 /***********************************************************************
  *
  * PROJECT:      PC GEOS
- * MODULE:         NfsLib
+ * MODULE:         NFS4
  * FILE:         stdint.h
  *
  * DESCRIPTION:
@@ -14,8 +14,8 @@
  *      they stay far below 2^63. Swat shows these fields as char.
  *
  ***********************************************************************/
-#ifndef _NFSLIB_STDINT_H_
-#define _NFSLIB_STDINT_H_
+#ifndef _NFS4_STDINT_H_
+#define _NFS4_STDINT_H_
 
 /* Watcom's guard: <sys/types.h> then does not define them again. */
 #define _EXACT_WIDTH_INTS
@@ -29,4 +29,4 @@ typedef unsigned long   uint32_t;
 typedef long long       int64_t;
 typedef long long       uint64_t;
 
-#endif /* _NFSLIB_STDINT_H_ */
+#endif /* _NFS4_STDINT_H_ */

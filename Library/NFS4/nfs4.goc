@@ -1,21 +1,21 @@
 /***********************************************************************
  *
  * PROJECT:      PC GEOS
- * MODULE:       NfsLib
- * FILE:         nfslib.goc
+ * MODULE:       NFS4
+ * FILE:         nfs4.goc
  *
  * AUTHOR:       OpenCode/Thomas Hass, Dec 2026
  *
  * DESCRIPTION:
- *      Backend of the NFS file system driver (Driver/IFS/NfsFS).
+ *      Backend of the NFS file system driver (Driver/IFS/NFS).
  *
- *      The driver's worker thread calls NfsLibCall for each request
+ *      The driver's worker thread calls Nfs4Call for each request
  *      frame; requests come one at a time, so nothing here is
  *      reentrant. The frame points to the caller's memory (paths,
  *      buffers, extended attribute arrays), which we read and write
  *      directly.
  *
- *      Volumes are the lines of [nfsfs] drives = { NAME=IP:/EXPORT }
+ *      Volumes are the lines of [nfs] drives = { NAME=IP:/EXPORT }
  *      in GEOS.INI. Each has its own connection, made on its first
  *      request and made again after the server dropped it.
  *
@@ -23,10 +23,10 @@
  *      during a request. Data kept in dgroup stays small, as dgroup is
  *      fixed.
  *
- *      Code resources: volumes and connections (nfslib_TEXT), extended
+ *      Code resources: volumes and connections (nfs4_TEXT), extended
  *      attributes (nfsattr_TEXT), handle operations, enumerations and
  *      dispatch (nfsfile_TEXT), path operations (nfspath_TEXT). Watcom
- *      can't select its default segment (nfslib_TEXT) again: glue then
+ *      can't select its default segment (nfs4_TEXT) again: glue then
  *      gets two segments of that name.
  *
  *      Changes follow the HostFS rules: a new GEOS file gets a GEOS
@@ -43,7 +43,7 @@
 #include <timer.h>
 #include <timedate.h>
 #include <string.h>
-#include "nfslib.h"
+#include "nfs4.h"
 
 #define NFS_TIMEOUT         (10 * 60)   /* socket calls, ticks */
 #define NFS_ACCPNT          1           /* LAN access point */
@@ -128,9 +128,9 @@ static NfsState *nfsS;              /* locked during a request */
 static Boolean nfsHdrValid;
 static char tcpDomain[] = "TCPIP";
 
-#define NFS_CATEGORY        "nfsfs"
+#define NFS_CATEGORY        "nfs"
 #define NFS_FLAGS_KEY       "nameFlags"
-#define NFS_MAX_DRIVE_NAME  31      /* more is cut, see nfsfsInit.asm */
+#define NFS_MAX_DRIVE_NAME  31      /* more is cut, see nfsInit.asm */
 
 /***********************************************************************
  *      Socket and memory layer for unfs4 (see ps2iop-compat.h)
@@ -267,8 +267,8 @@ NfsParseIp(const char *s, byte *ip)
 }
 
 /*
- * One line of [nfsfs] drives: "NAME=IP:/EXPORT". Lines without '=' or
- * with an empty name are skipped, exactly as NfsFSInitDriveCallback
+ * One line of [nfs] drives: "NAME=IP:/EXPORT". Lines without '=' or
+ * with an empty name are skipped, exactly as NfsInitDriveCallback
  * does, so the volume numbers match the driver's drives. A line with
  * a bad server part still takes its number (the drive then reports
  * ERROR_DISK_UNAVAILABLE).
@@ -298,7 +298,7 @@ NfsReadVolume(const char *line, word sectionNum, void *enumData)
     v = &nfsVolumes[nfsVolCount++];
     len = eq - p;
     if (len > NFS_MAX_DRIVE_NAME) {
-        len = NFS_MAX_DRIVE_NAME;       /* as NfsFSInitDriveCallback */
+        len = NFS_MAX_DRIVE_NAME;       /* as NfsInitDriveCallback */
     }
     memcpy(path, p, len);
     while (len && path[len - 1] == ' ') {
@@ -1950,10 +1950,10 @@ NfsPollOp(NfsFrame *f, word vol)
 }
 
 /***********************************************************************
- *      NfsLibCall
+ *      Nfs4Call
  ***********************************************************************
  * SYNOPSIS:    Execute one request of the NFS file system driver.
- * CALLED BY:   NfsFsWorker (Driver/IFS/NfsFS), on its worker thread
+ * CALLED BY:   NfsWorker (Driver/IFS/NFS), on its worker thread
  * PASS:        f = the request frame (on the caller's stack)
  * RETURN:      f->NF_result = FileError, 0 if successful; outputs in
  *              the frame and the caller's buffers
@@ -1964,7 +1964,7 @@ NfsPollOp(NfsFrame *f, word vol)
  *              connecting it if needed.
  ***********************************************************************/
 void _pascal _export
-NfsLibCall(NfsFrame *f)
+Nfs4Call(NfsFrame *f)
 {
     word vol = f->NF_volume, err;
 

@@ -3,13 +3,13 @@
 #
 # If you edit it, you will lose your changes, should it be regenerated.
 #
-GEODE           = nfsfs
-ASM_TO_OBJS     = nfsfsManager.asm
+GEODE           = nfs
+ASM_TO_OBJS     = nfsManager.asm
 UI_TO_RDFS      =
-SRCS            = nfsfsIO.asm nfsfsManager.asm nfsfsPath.asm nfsfsDisk.asm\
-                  nfsfsCall.asm nfsfsEntry.asm nfsfsInit.asm\
-                  nfsfsVariable.def nfsfsConstant.def nfsfsGeode.def
-OBJS            = nfsfsManager.obj
+SRCS            = nfsPath.asm nfsIO.asm nfsManager.asm nfsInit.asm\
+                  nfsEntry.asm nfsDisk.asm nfsCall.asm nfsVariable.def\
+                  nfsConstant.def nfsGeode.def
+OBJS            = nfsManager.obj
 LOBJS           =
 LIBNAME         = fsd
 PROTOCONST      = FS

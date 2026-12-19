@@ -4,17 +4,17 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 PROJECT:	PC GEOS
 MODULE:		File System Drivers
-FILE:		nfsfsPath.asm
+FILE:		nfsPath.asm
 
 ROUTINES:
 	Name			Description
 	----			-----------
-    EXT	NfsFSCurPathSet	DR_FS_CUR_PATH_SET
-    EXT	NfsFSCurPathGetID	DR_FS_CUR_PATH_GET_ID
-    EXT	NfsFSAllocOp		DR_FS_ALLOC_OP (open, create)
-    EXT	NfsFSPathOp		DR_FS_PATH_OP
-    EXT	NfsFSFileEnum		DR_FS_FILE_ENUM
-    INT	NfsFsGetAllExtAttrs	Two-phase FSPOF/FSHOF_GET_ALL_EXT_ATTRIBUTES
+    EXT	NfsCurPathSet	DR_FS_CUR_PATH_SET
+    EXT	NfsCurPathGetID	DR_FS_CUR_PATH_GET_ID
+    EXT	NfsAllocOp		DR_FS_ALLOC_OP (open, create)
+    EXT	NfsPathOp		DR_FS_PATH_OP
+    EXT	NfsFileEnum		DR_FS_FILE_ENUM
+    INT	NfsGetAllExtAttrs	Two-phase FSPOF/FSHOF_GET_ALL_EXT_ATTRIBUTES
 
 DESCRIPTION:
 	Operations on paths.
@@ -24,7 +24,7 @@ DESCRIPTION:
 Resident	segment	resource
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSCurPathSet
+		NfsCurPathSet
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Change the thread's current directory.
@@ -38,20 +38,20 @@ RETURN:		carry clear if successful:
 DESTROYED:	nothing
 
 PSEUDO CODE/STRATEGY:
-	nfslib checks the directory exists and gives us its ID, which
+	nfs4 checks the directory exists and gives us its ID, which
 	is all we keep (in FP_private): relative paths are resolved by
-	nfslib starting from that ID.
+	nfs4 starting from that ID.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSCurPathSet proc	far
-frame		local	NfsFsFrame
+NfsCurPathSet proc	far
+frame		local	NfsFrame
 		uses	bx, cx, dx, si, di, ds, es
 		.enter
 		lea	di, ss:[frame]
 		mov	ax, HFF_CUR_PATH_SET
-		call	NfsFsInitFrame
-		call	NfsFsPrepPath
-		call	NfsFsCallFrame
+		call	NfsInitFrame
+		call	NfsPrepPath
+		call	NfsCallFrame
 		jc	done
 	;
 	; Make sure there's room in the path block for our private data.
@@ -61,7 +61,7 @@ frame		local	NfsFsFrame
 		mov	bx, ss:[TPD_curPath]
 		mov	ax, MGIT_SIZE
 		call	MemGetInfo
-		mov	cx, size FilePath + size NfsFsPathPrivate
+		mov	cx, size FilePath + size NfsPathPrivate
 		cmp	ax, cx
 		jae	informPrevFSD
 		mov_tr	ax, cx
@@ -80,9 +80,9 @@ informPrevFSD:
 		mov	ds, ax
 		mov	ds:[FP_path], cx	; path goes after our data
 		mov	ax, ss:[di].HFF_dx
-		mov	({NfsFsPathPrivate}ds:[FP_private]).HFPP_dirId.low, ax
+		mov	({NfsPathPrivate}ds:[FP_private]).HFPP_dirId.low, ax
 		mov	ax, ss:[di].HFF_cx
-		mov	({NfsFsPathPrivate}ds:[FP_private]).HFPP_dirId.high, ax
+		mov	({NfsPathPrivate}ds:[FP_private]).HFPP_dirId.high, ax
 		mov	ds:[FP_stdPath], SP_NOT_STANDARD_PATH
 		mov	ds:[FP_pathInfo], FS_NOT_STANDARD_PATH
 		call	MemUnlock
@@ -90,11 +90,11 @@ informPrevFSD:
 done:
 		.leave
 		ret
-NfsFSCurPathSet endp
+NfsCurPathSet endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSCurPathGetID
+		NfsCurPathGetID
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Fetch the 32-bit ID of the thread's current directory.
@@ -104,19 +104,19 @@ RETURN:		cx:dx	= ID
 DESTROYED:	nothing
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSCurPathGetID proc	far
+NfsCurPathGetID proc	far
 		uses	ax
 		.enter
-		call	NfsFsCurDirId		; dx:ax <- ID, cx <- path info
+		call	NfsCurDirId		; dx:ax <- ID, cx <- path info
 		mov	cx, dx
 		mov_tr	dx, ax
 		.leave
 		ret
-NfsFSCurPathGetID endp
+NfsCurPathGetID endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSAllocOp
+		NfsAllocOp
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Open or create a file.
@@ -130,14 +130,14 @@ PASS:		al	= FullFileAccessFlags
 RETURN:		carry clear if successful:
 			al	= SFN (low byte of our handle)
 			ah	= 0 (not a device)
-			dx	= private data: the nfslib file handle
+			dx	= private data: the nfs4 file handle
 		carry set on error:
 			ax	= FileError
 DESTROYED:	nothing else
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSAllocOp	proc	far
-frame		local	NfsFsFrame
+NfsAllocOp	proc	far
+frame		local	NfsFrame
 		uses	bx, cx, si, di
 		.enter
 		lea	di, ss:[frame]
@@ -148,37 +148,37 @@ frame		local	NfsFsFrame
 		jne	haveFunc
 		mov	ax, HFF_CREATE
 haveFunc:
-		call	NfsFsInitFrame
+		call	NfsInitFrame
 		pop	ax
 		clr	ah
 		mov	ss:[di].HFF_ax, ax	; access flags
 		mov	ss:[di].HFF_cx, cx	; attrs and create flags
-		call	NfsFsPrepPath
-		call	NfsFsCallFrame
+		call	NfsPrepPath
+		call	NfsCallFrame
 		jc	done
-		call	NfsFsSendNotifications	; FCNT_CREATE
+		call	NfsSendNotifications	; FCNT_CREATE
 		mov	si, ss:[di].HFF_disk
 		mov	ax, FCNT_OPEN
 		mov	cx, ss:[di].HFF_cx
 		mov	dx, ss:[di].HFF_dx
-		call	NfsFsNotifyOpenClose
-		mov	dx, ss:[di].HFF_ax	; dx <- nfslib handle
+		call	NfsNotifyOpenClose
+		mov	dx, ss:[di].HFF_ax	; dx <- nfs4 handle
 		mov	al, dl
 		clr	ah
 		clc
 done:
 		.leave
 		ret
-NfsFSAllocOp	endp
+NfsAllocOp	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFsGetAllExtAttrs
+		NfsGetAllExtAttrs
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Fetch all extended attributes into a new block.
-CALLED BY:	NfsFSPathOp, NfsFSHandleOp
-PASS:		ss:di	= NfsFsFrame, prepared for the path or handle, with
+CALLED BY:	NfsPathOp, NfsHandleOp
+PASS:		ss:di	= NfsFrame, prepared for the path or handle, with
 			  HFF_func = HFF_PATH_GET_ALL_SIZE or
 			  HFF_HANDLE_GET_ALL_SIZE (FILL must follow it)
 RETURN:		carry clear if successful:
@@ -190,8 +190,8 @@ RETURN:		carry clear if successful:
 DESTROYED:	bx, dx, si
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFsGetAllExtAttrs proc near
-		call	NfsFsCallFrame		; size phase
+NfsGetAllExtAttrs proc near
+		call	NfsCallFrame		; size phase
 		jc	done
 		mov	ax, ss:[di].HFF_ax	; ax <- bytes needed
 		mov	cx, ALLOC_DYNAMIC_LOCK
@@ -200,7 +200,7 @@ NfsFsGetAllExtAttrs proc near
 		mov	ss:[di].HFF_es, ax
 		inc	ss:[di].HFF_func	; fill phase
 		push	bx
-		call	NfsFsCallFrame
+		call	NfsCallFrame
 		pop	bx
 		jc	fillFailed
 		mov	cx, ss:[di].HFF_cx
@@ -218,11 +218,11 @@ fillFailed:
 		pop	ax
 		stc
 		ret
-NfsFsGetAllExtAttrs endp
+NfsGetAllExtAttrs endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSPathOp
+		NfsPathOp
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Perform an operation on a path.
@@ -239,15 +239,15 @@ RETURN:		carry clear if successful:
 DESTROYED:	nothing else
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSPathOp	proc	far
-frame		local	NfsFsFrame
+NfsPathOp	proc	far
+frame		local	NfsFrame
 		uses	bx, dx, si, di, ds, es
 		.enter
 		lea	di, ss:[frame]
 		push	ax
 		clr	ax
-		call	NfsFsInitFrame		; function set below
-		call	NfsFsPrepPath
+		call	NfsInitFrame		; function set below
+		call	NfsPrepPath
 		mov	ss:[di].HFF_cx, cx
 		pop	ax
 	;
@@ -262,7 +262,7 @@ frame		local	NfsFsFrame
 		pop	bx
 		jmp	dispatch
 
-pathOpFuncs	NfsFsFunction	\
+pathOpFuncs	NfsFunction	\
 		HFF_CREATE_DIR,		; FSPOF_CREATE_DIR
 		HFF_DELETE_DIR,		; FSPOF_DELETE_DIR
 		HFF_DELETE_FILE,	; FSPOF_DELETE_FILE
@@ -326,7 +326,7 @@ move:
 		cmp	{char}ds:[si], C_BACKSLASH
 		pop	ds, si
 		je	callIt			; absolute: HFF_auxId stays 0
-		call	NfsFsCurDirId		; dx:ax <- dir, cx destroyed
+		call	NfsCurDirId		; dx:ax <- dir, cx destroyed
 		mov	ss:[di].HFF_auxId.low, ax
 		mov	ss:[di].HFF_auxId.high, dx
 		jmp	callIt
@@ -342,7 +342,7 @@ extAttrs:
 		jmp	callIt
 
 getAll:
-		call	NfsFsGetAllExtAttrs	; ax, cx <- block, count
+		call	NfsGetAllExtAttrs	; ax, cx <- block, count
 		jmp	done
 
 notALink:
@@ -357,10 +357,10 @@ unsupported:
 
 callIt:
 		push	cx
-		call	NfsFsCallFrame
+		call	NfsCallFrame
 		pop	cx
 		jc	done
-		call	NfsFsSendNotifications
+		call	NfsSendNotifications
 		cmp	ss:[di].HFF_func, HFF_GET_ATTRS
 		jne	ok
 		mov	cx, ss:[di].HFF_cx	; FileAttrs
@@ -369,11 +369,11 @@ ok:
 done:
 		.leave
 		ret
-NfsFSPathOp	endp
+NfsPathOp	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSFileEnum
+		NfsFileEnum
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Enumerate the thread's current directory, calling the
@@ -389,14 +389,14 @@ RETURN:		carry set if no files/dirs to enumerate:
 DESTROYED:	ax, bx, cx, dx; bp before & after the callback
 
 PSEUDO CODE/STRATEGY:
-	nfslib lists the directory as it is now, and for each entry
+	nfs4 lists the directory as it is now, and for each entry
 	fills in the attribute descriptors in the FileEnumCallbackData
 	itself (value stored and FEAD_value.segment = ds, or segment 0
 	if the file doesn't have the attribute). We only call back.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSFileEnum	proc	far
-frame		local	NfsFsFrame
+NfsFileEnum	proc	far
+frame		local	NfsFrame
 callback	local	fptr.far
 kernelFrame	local	word
 enumHandle	local	word
@@ -410,20 +410,20 @@ fecd		local	sptr
 
 		lea	di, ss:[frame]
 		mov	ax, HFF_ENUM_BEGIN
-		call	NfsFsInitFrame
-		call	NfsFsPrepDisk
-		call	NfsFsCurDirId		; dx:ax <- dir, cx <- path info
+		call	NfsInitFrame
+		call	NfsPrepDisk
+		call	NfsCurDirId		; dx:ax <- dir, cx <- path info
 		mov	ss:[di].HFF_dirId.low, ax
 		mov	ss:[di].HFF_dirId.high, dx
 		mov	ss:[di].HFF_pathInfo, cx
-		call	NfsFsCallFrame		; ax <- handle, or
+		call	NfsCallFrame		; ax <- handle, or
 		jc	done			;  ERROR_NO_MORE_FILES
 		mov	ax, ss:[di].HFF_ax
 		mov	ss:[enumHandle], ax
 
 nextFile:
 	;
-	; Have nfslib fill in the attributes of the next entry.
+	; Have nfs4 fill in the attributes of the next entry.
 	;
 		lea	di, ss:[frame]
 		mov	ss:[di].HFF_func, HFF_ENUM_NEXT
@@ -431,7 +431,7 @@ nextFile:
 		mov	ss:[di].HFF_ax, ax
 		mov	ax, ss:[fecd]
 		mov	ss:[di].HFF_ds, ax
-		call	NfsFsCallFrame
+		call	NfsCallFrame
 		jc	enumEnded
 	;
 	; Call the kernel back. It may biff es, bx, cx, dx, di and si.
@@ -448,7 +448,7 @@ nextFile:
 		pop	bp
 		jnc	nextFile
 	;
-	; The callback stopped the enumeration: tell nfslib, then return
+	; The callback stopped the enumeration: tell nfs4, then return
 	; what the callback returned.
 	;
 		push	ax
@@ -456,14 +456,14 @@ nextFile:
 		mov	ss:[di].HFF_func, HFF_ENUM_END
 		mov	ax, ss:[enumHandle]
 		mov	ss:[di].HFF_ax, ax
-		call	NfsFsCallFrame
+		call	NfsCallFrame
 		pop	ax
 		stc
 		jmp	done
 
 enumEnded:
 	; ERROR_NO_MORE_FILES after at least one entry is the normal end
-	; (nfslib has already let go of the enumeration).
+	; (nfs4 has already let go of the enumeration).
 		cmp	ax, ERROR_NO_MORE_FILES
 		stc
 		jne	done
@@ -471,6 +471,6 @@ enumEnded:
 done:
 		.leave
 		ret
-NfsFSFileEnum	endp
+NfsFileEnum	endp
 
 Resident	ends

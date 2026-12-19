@@ -1,5 +1,5 @@
-nfsfsManager.obj \
-nfsfsManager.eobj: nfsfsGeode.def geos.def heap.def geode.def resource.def \
+nfsManager.obj \
+nfsManager.eobj: nfsGeode.def geos.def heap.def geode.def resource.def \
                 ec.def lmem.def system.def localize.def sllang.def \
                 drive.def disk.def file.def driver.def timedate.def \
                 char.def sem.def timer.def initfile.def gcnlist.def \
@@ -10,8 +10,7 @@ nfsfsManager.eobj: nfsfsGeode.def geos.def heap.def geode.def resource.def \
                 Internal/driveInt.def Internal/diskInt.def \
                 Internal/fsd.def Internal/heapInt.def sysstats.def \
                 thread.def library.def Internal/fsDriver.def \
-                nfsfsConstant.def nfsfsVariable.def nfsfsEntry.asm \
-                nfsfsCall.asm nfsfsInit.asm nfsfsDisk.asm nfsfsPath.asm \
-                nfsfsIO.asm
+                nfsConstant.def nfsVariable.def nfsEntry.asm nfsCall.asm \
+                nfsInit.asm nfsDisk.asm nfsPath.asm nfsIO.asm
 
-nfsfsEC.geo nfsfs.geo : geos.ldf 
+nfsEC.geo nfs.geo : geos.ldf 

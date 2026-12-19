@@ -4,7 +4,7 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 PROJECT:	PC GEOS
 MODULE:		File System Drivers
-FILE:		nfsfsGeode.def
+FILE:		nfsGeode.def
 
 DESCRIPTION:
 	Include files for the NFS file system driver.
@@ -38,7 +38,7 @@ include	Internal/driveInt.def
 include	Internal/fsd.def
 include	Internal/heapInt.def		; ThreadPrivateData
 include	thread.def
-include	library.def		; GeodeUseLibrary (loading nfslib.geo)
+include	library.def		; GeodeUseLibrary (loading nfs4.geo)
 
 DefDriver Internal/fsDriver.def
 

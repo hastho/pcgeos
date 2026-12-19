@@ -4,17 +4,17 @@
 #
 # PROJECT:	PC GEOS
 # MODULE:	File Systems
-# FILE:		nfsfs.gp
+# FILE:		nfs.gp
 #
 # AUTHOR:	OpenCode/Thomas Hass, Dec 2026 (from hostfs.gp)
 #
 # DESCRIPTION:
 #	NFS file system driver: serves NFSv4 exports as GEOS drives.
-#	The NFS client is in nfslib.geo, loaded on the first access.
+#	The NFS client is in nfs4.geo, loaded on the first access.
 #
 ##############################################################################
 #
-name nfsfs.ifsd
+name nfs.ifsd
 type driver, single system
 library geos
 #

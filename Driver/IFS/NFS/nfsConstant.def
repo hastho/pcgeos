@@ -4,115 +4,115 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 PROJECT:	PC GEOS
 MODULE:		File System Drivers
-FILE:		nfsfsConstant.def
+FILE:		nfsConstant.def
 
 AUTHOR:		OpenCode/Thomas Hass, Dec 2026 (from hostfsConstant.def)
 
 DESCRIPTION:
 	Constants and structures of the NFS file system driver.
 
-	The request frame must match NfsFrame in Library/NfsLib/nfslib.h.
+	The request frame must match NfsFrame in Library/NFS4/nfs4.h.
 	It is the HostFsFrame of the host file system driver, so the
 	GEOS half of both drivers stays the same.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 
 ;------------------------------------------------------------------------------
-;			nfslib.geo and the worker thread
+;			nfs4.geo and the worker thread
 ;------------------------------------------------------------------------------
 ;
-; The worker thread loads nfslib.geo from SP_SYSTEM and calls its first
+; The worker thread loads nfs4.geo from SP_SYSTEM and calls its first
 ; exported routine for each frame:
-;	void _pascal NfsLibCall(NfsFrame *frame)
+;	void _pascal Nfs4Call(NfsFrame *frame)
 ;
-NFSLIB_ENTRY_CALL	equ	0
+NFS4_ENTRY_CALL	equ	0
 
 ;
 ; The worker blocks in socket calls and runs the NFS client, so it needs
 ; more stack than the threads that call us usually have.
 ;
-NFSFS_WORKER_STACK	equ	4096
+NFS_WORKER_STACK	equ	4096
 
 ;
-; Disk IDs are the root directory IDs: NFSFS_ROOT_ID_HIGH:volume.
-; Must match NFS_ROOT_ID in nfslib.h.
+; Disk IDs are the root directory IDs: NFS_ROOT_ID_HIGH:volume.
+; Must match NFS_ROOT_ID in nfs4.h.
 ;
-NFSFS_ROOT_ID_HIGH	equ	4e46h	; 'NF'
+NFS_ROOT_ID_HIGH	equ	4e46h	; 'NF'
 
 ;
 ; The worker looks for changes made on the server (by other clients)
 ; when it had no request for this long (ticks).
 ; ATTENTION: a fixed interval; each poll reads the watched directories.
 ;
-NFSFS_POLL_INTERVAL	equ	3 * 60
+NFS_POLL_INTERVAL	equ	3 * 60
 
 ;------------------------------------------------------------------------------
 ;			Request frame
 ;------------------------------------------------------------------------------
-NfsFsFunction	etype	word
+NfsFunction	etype	word
     ; Paths. In: ds:dx = path, HFF_dirId = base for relative paths.
-    HFF_CUR_PATH_SET	enum	NfsFsFunction, 1	; -> cx:dx = dir ID
-    HFF_OPEN		enum	NfsFsFunction		; al = access
+    HFF_CUR_PATH_SET	enum	NfsFunction, 1	; -> cx:dx = dir ID
+    HFF_OPEN		enum	NfsFunction		; al = access
 							; -> ax = handle,
 							;    cx:dx = file ID
-    HFF_CREATE		enum	NfsFsFunction		; al = access,
+    HFF_CREATE		enum	NfsFunction		; al = access,
 							;  cl = FileAttrs,
 							;  ch = FileCreateFlags
-    HFF_CREATE_DIR	enum	NfsFsFunction
-    HFF_DELETE_DIR	enum	NfsFsFunction
-    HFF_DELETE_FILE	enum	NfsFsFunction
-    HFF_RENAME		enum	NfsFsFunction		; bx:cx = new name
-    HFF_MOVE		enum	NfsFsFunction		; HFF_aux = dest path,
+    HFF_CREATE_DIR	enum	NfsFunction
+    HFF_DELETE_DIR	enum	NfsFunction
+    HFF_DELETE_FILE	enum	NfsFunction
+    HFF_RENAME		enum	NfsFunction		; bx:cx = new name
+    HFF_MOVE		enum	NfsFunction		; HFF_aux = dest path,
 							; HFF_auxId = dest base
-    HFF_GET_ATTRS	enum	NfsFsFunction		; -> cx = FileAttrs
-    HFF_SET_ATTRS	enum	NfsFsFunction		; cx = FileAttrs
-    HFF_PATH_GET_EXT	enum	NfsFsFunction		; ax = attr,
+    HFF_GET_ATTRS	enum	NfsFunction		; -> cx = FileAttrs
+    HFF_SET_ATTRS	enum	NfsFunction		; cx = FileAttrs
+    HFF_PATH_GET_EXT	enum	NfsFunction		; ax = attr,
 							;  es:di = buffer,
 							;  cx = size or count
-    HFF_PATH_SET_EXT	enum	NfsFsFunction		; (same)
-    HFF_PATH_GET_ALL_SIZE enum	NfsFsFunction		; -> ax = bytes,
+    HFF_PATH_SET_EXT	enum	NfsFunction		; (same)
+    HFF_PATH_GET_ALL_SIZE enum	NfsFunction		; -> ax = bytes,
 							;    cx = count
-    HFF_PATH_GET_ALL_FILL enum	NfsFsFunction		; es = block
+    HFF_PATH_GET_ALL_FILL enum	NfsFunction		; es = block
 
     ; Open files. In: HFF_handle.
-    HFF_READ		enum	NfsFsFunction, 32	; ds:dx, cx -> ax
-    HFF_WRITE		enum	NfsFsFunction		; ds:dx, cx -> ax
-    HFF_POSITION	enum	NfsFsFunction		; al, cx:dx -> dx:ax
-    HFF_TRUNCATE	enum	NfsFsFunction		; cx:dx
-    HFF_COMMIT		enum	NfsFsFunction
-    HFF_GET_DATE_TIME	enum	NfsFsFunction		; -> cx, dx
-    HFF_SET_DATE_TIME	enum	NfsFsFunction		; cx, dx
-    HFF_FILE_SIZE	enum	NfsFsFunction		; -> dx:ax
-    HFF_ADD_REFERENCE	enum	NfsFsFunction
-    HFF_CHECK_DIRTY	enum	NfsFsFunction		; -> ax
-    HFF_CLOSE		enum	NfsFsFunction		; -> ax = closed,
+    HFF_READ		enum	NfsFunction, 32	; ds:dx, cx -> ax
+    HFF_WRITE		enum	NfsFunction		; ds:dx, cx -> ax
+    HFF_POSITION	enum	NfsFunction		; al, cx:dx -> dx:ax
+    HFF_TRUNCATE	enum	NfsFunction		; cx:dx
+    HFF_COMMIT		enum	NfsFunction
+    HFF_GET_DATE_TIME	enum	NfsFunction		; -> cx, dx
+    HFF_SET_DATE_TIME	enum	NfsFunction		; cx, dx
+    HFF_FILE_SIZE	enum	NfsFunction		; -> dx:ax
+    HFF_ADD_REFERENCE	enum	NfsFunction
+    HFF_CHECK_DIRTY	enum	NfsFunction		; -> ax
+    HFF_CLOSE		enum	NfsFunction		; -> ax = closed,
 							;    cx:dx = file ID
-    HFF_GET_FILE_ID	enum	NfsFsFunction		; -> cx:dx
-    HFF_CHECK_NATIVE	enum	NfsFsFunction		; ch -> ax
-    HFF_HANDLE_GET_EXT	enum	NfsFsFunction
-    HFF_HANDLE_SET_EXT	enum	NfsFsFunction
-    HFF_HANDLE_GET_ALL_SIZE enum NfsFsFunction
-    HFF_HANDLE_GET_ALL_FILL enum NfsFsFunction
+    HFF_GET_FILE_ID	enum	NfsFunction		; -> cx:dx
+    HFF_CHECK_NATIVE	enum	NfsFunction		; ch -> ax
+    HFF_HANDLE_GET_EXT	enum	NfsFunction
+    HFF_HANDLE_SET_EXT	enum	NfsFunction
+    HFF_HANDLE_GET_ALL_SIZE enum NfsFunction
+    HFF_HANDLE_GET_ALL_FILL enum NfsFunction
 
     ; Enumeration of HFF_dirId.
-    HFF_ENUM_BEGIN	enum	NfsFsFunction, 64	; -> ax = enum handle
-    HFF_ENUM_NEXT	enum	NfsFsFunction		; ax, ds = FECD
-    HFF_ENUM_END	enum	NfsFsFunction		; ax
+    HFF_ENUM_BEGIN	enum	NfsFunction, 64	; -> ax = enum handle
+    HFF_ENUM_NEXT	enum	NfsFunction		; ax, ds = FECD
+    HFF_ENUM_END	enum	NfsFunction		; ax
 
     ; Volume.
-    HFF_DISK_INFO	enum	NfsFsFunction, 80	; -> dx:ax = free,
+    HFF_DISK_INFO	enum	NfsFunction, 80	; -> dx:ax = free,
 							;    cx:bx = total
-    HFF_POLL_CHANGES	enum	NfsFsFunction		; next change made on
+    HFF_POLL_CHANGES	enum	NfsFunction		; next change made on
 							;  the server (notify
 							;  fields), else
 							;  ERROR_NO_MORE_FILES
 
 ;
-; One request to nfslib.geo. The register image is both input and output;
-; which registers matter depends on the function (see NfsFsFunction).
+; One request to nfs4.geo. The register image is both input and output;
+; which registers matter depends on the function (see NfsFunction).
 ;
-NfsFsFrame	struct
-    HFF_func		NfsFsFunction	; what to do
+NfsFrame	struct
+    HFF_func		NfsFunction	; what to do
     HFF_result		word		; out: FileError, 0 if successful
     HFF_ax		word
     HFF_bx		word
@@ -124,7 +124,7 @@ NfsFsFrame	struct
     HFF_es		word
     HFF_dirId		dword		; directory relative paths start in
 					;  (0 = root)
-    HFF_handle		word		; nfslib file handle (handle ops)
+    HFF_handle		word		; nfs4 file handle (handle ops)
     HFF_disk		word		; disk handle, for FEA_DISK
     HFF_pathInfo	word		; DirPathInfo, for FEA_PATH_INFO
     HFF_driveStatus	word		; DriveExtendedStatus, for
@@ -140,7 +140,7 @@ NfsFsFrame	struct
     HFF_notify2Id	dword
     HFF_volume		word		; volume of the drive (not used
 					;  for handle operations)
-NfsFsFrame	ends
+NfsFrame	ends
 
 ;------------------------------------------------------------------------------
 ;			Private data
@@ -149,9 +149,9 @@ NfsFsFrame	ends
 ; Stored at FP_private in the path blocks of threads whose current
 ; directory is on our drive.
 ;
-NfsFsPathPrivate	struct
+NfsPathPrivate	struct
     HFPP_dirId		dword		; ID of the directory
-NfsFsPathPrivate	ends
+NfsPathPrivate	ends
 
 ;
 ; The FSDFlags that describe this driver's capabilities.
@@ -164,27 +164,27 @@ FSD_FLAGS	equ	FSDFlags	<
 		0	; FSDF_CAN_COPY
 	>
 
-NFSFS_DRIVE_STATUS	equ	mask DS_PRESENT or (DRIVE_FIXED shl offset DS_TYPE)
+NFS_DRIVE_STATUS	equ	mask DS_PRESENT or (DRIVE_FIXED shl offset DS_TYPE)
 
 ;
 ; One entry per drive we manage, as configured in GEOS.INI:
-;	[nfsfs]
+;	[nfs]
 ;	drives = {
 ;	NAS=192.168.1.10:/srv/nfs/geos
 ;	}
-; nfslib.geo reads the same list again for the server and export; the
+; nfs4.geo reads the same list again for the server and export; the
 ; volume number of a drive is the index of its line among the valid ones.
 ;
-NFSFS_MAX_DRIVES	equ	8		; must match NFS_MAX_VOLUMES
+NFS_MAX_DRIVES	equ	8		; must match NFS_MAX_VOLUMES
 
-NfsFsDrive	struct
+NfsDrive	struct
     HFD_dse		word		; DriveStatusEntry, 0 if unused
     HFD_disk		word		; disk handle, once GEOS used the drive
 					;  (needed for notifications)
-    HFD_volume		word		; volume number for nfslib.geo
+    HFD_volume		word		; volume number for nfs4.geo
     HFD_rootId		dword		; root directory ID, also disk ID
     HFD_name		char	DRIVE_NAME_MAX_LENGTH dup(?)
-NfsFsDrive	ends
+NfsDrive	ends
 
 ;
 ; Fatal errors

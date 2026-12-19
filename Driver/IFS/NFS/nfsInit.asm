@@ -4,33 +4,33 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 PROJECT:	PC GEOS
 MODULE:		File System Drivers
-FILE:		nfsfsInit.asm
+FILE:		nfsInit.asm
 
 AUTHOR:		OpenCode/Thomas Hass, Dec 2026 (from hostfsInit.asm)
 
 ROUTINES:
 	Name			Description
 	----			-----------
-    EXT	NfsFSInit		DR_INIT: register the drives
-    EXT	NfsFSExit		DR_EXIT
+    EXT	NfsInit		DR_INIT: register the drives
+    EXT	NfsExit		DR_EXIT
 
 DESCRIPTION:
 	Initialization and exit.
 
 	At boot we must not touch the network: the socket library needs
 	the UI, which is not loaded yet. So we only create the drives
-	listed in GEOS.INI. nfslib.geo connects on the first request.
+	listed in GEOS.INI. nfs4.geo connects on the first request.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 
 Init	segment	resource
 
-nfsfsKeyStr	char	'nfsfs', 0
+nfsKeyStr	char	'nfs', 0
 drivesKeyStr	char	'drives', 0
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSInit
+		NfsInit
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Register ourselves and create a drive for each export
@@ -41,7 +41,7 @@ RETURN:		carry set if we can't run (the driver is unloaded again)
 DESTROYED:	ax, bx, cx, dx, si, di, ds, es
 
 PSEUDO CODE/STRATEGY:
-	Every valid line of [nfsfs] drives = { NAME=SERVER:/EXPORT ... }
+	Every valid line of [nfs] drives = { NAME=SERVER:/EXPORT ... }
 	becomes a drive. With no drive configured we fail, so we're
 	unloaded.
 
@@ -52,35 +52,35 @@ REVISION HISTORY:
 	TH	12/17/26	NFS version: no host interface
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSInit	proc	far
+NfsInit	proc	far
 		.enter
 	;
 	; Register ourselves, so the drives have an FSD to point to.
 	;
-		mov	cx, segment NfsFSStrategy
-		mov	dx, offset NfsFSStrategy
+		mov	cx, segment NfsStrategy
+		mov	dx, offset NfsStrategy
 		mov	ax, FSD_FLAGS
 		mov	bx, handle 0
 		clr	di			; no private data with disks
 		call	FSDRegister
 		segmov	ds, dgroup, ax
-		mov	ds:[nfsfsFSD], dx
+		mov	ds:[nfsFSD], dx
 	;
-	; The worker's request semaphore (see NfsFsWorker), owned by us.
+	; The worker's request semaphore (see NfsWorker), owned by us.
 	;
 		clr	bx
 		call	ThreadAllocSem		; bx <- semaphore
 		mov	ax, handle 0
 		call	HandleModifyOwner
-		mov	ds:[nfsfsReqSem], bx
+		mov	ds:[nfsReqSem], bx
 	;
 	; Create the configured drives.
 	;
 		segmov	ds, cs, cx
-		mov	si, offset nfsfsKeyStr	; ds:si <- category
+		mov	si, offset nfsKeyStr	; ds:si <- category
 		mov	dx, offset drivesKeyStr	; cx:dx <- key
 		mov	di, cs
-		mov	ax, offset NfsFSInitDriveCallback
+		mov	ax, offset NfsInitDriveCallback
 		clr	bx			; bx <- drives so far
 		push	bp
 		mov	bp, IFCC_INTACT shl offset IFRF_CHAR_CONVERT
@@ -95,19 +95,19 @@ done:
 
 noDrives:
 		segmov	ds, dgroup, ax
-		mov	dx, ds:[nfsfsFSD]
+		mov	dx, ds:[nfsFSD]
 		call	FSDUnregister
 		stc
 		jmp	done
-NfsFSInit	endp
+NfsInit	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSInitDriveCallback
+		NfsInitDriveCallback
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Create the drive for one line of [nfsfs] drives.
-CALLED BY:	NfsFSInit via InitFileEnumStringSection
+SYNOPSIS:	Create the drive for one line of [nfs] drives.
+CALLED BY:	NfsInit via InitFileEnumStringSection
 PASS:		ds:si	= the line ("NAME=SERVER:/EXPORT", null-terminated)
 		cx	= its length
 		bx	= number of drives created so far
@@ -117,26 +117,26 @@ DESTROYED:	ax, cx, dx, di, si, bp, ds, es
 
 PSEUDO CODE/STRATEGY:
 	The name is the text before '=', without spaces around it. Lines
-	without '=' or with an empty name are skipped. nfslib.geo skips
+	without '=' or with an empty name are skipped. nfs4.geo skips
 	the same lines (NfsReadVolume), so the volume number of a drive,
 	its index in our table, is also the index of its line there.
 
-	nfslib.geo checks the server and export only on the first
+	nfs4.geo checks the server and export only on the first
 	request: a bad entry gives a drive that reports
 	ERROR_DISK_UNAVAILABLE.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSInitDriveCallback proc far
-		cmp	bx, NFSFS_MAX_DRIVES
+NfsInitDriveCallback proc far
+		cmp	bx, NFS_MAX_DRIVES
 		jae	full
 		jcxz	done			; empty line
 	;
 	; es:di <- the name field of our entry.
 	;
-		mov	ax, size NfsFsDrive
+		mov	ax, size NfsDrive
 		mul	bx
 		mov	di, ax
-		add	di, offset nfsfsDrives	; dgroup:di <- our entry
+		add	di, offset nfsDrives	; dgroup:di <- our entry
 		segmov	es, dgroup, ax
 		push	di
 		add	di, offset HFD_name
@@ -180,13 +180,13 @@ terminate:
 	;
 		segmov	ds, dgroup, ax
 		mov	ds:[di].HFD_volume, bx
-		mov	ds:[di].HFD_rootId.high, NFSFS_ROOT_ID_HIGH
+		mov	ds:[di].HFD_rootId.high, NFS_ROOT_ID_HIGH
 		mov	ds:[di].HFD_rootId.low, bx
 		push	bx
 		mov	al, -1			; next free drive number
 		mov	ah, MEDIA_FIXED_DISK
-		mov	cx, NFSFS_DRIVE_STATUS
-		mov	dx, ds:[nfsfsFSD]
+		mov	cx, NFS_DRIVE_STATUS
+		mov	dx, ds:[nfsFSD]
 		lea	si, ds:[di].HFD_name
 		push	di
 		call	FSDInitDrive		; dx <- DriveStatusEntry
@@ -205,7 +205,7 @@ skip:
 full:
 		stc
 		ret
-NfsFSInitDriveCallback endp
+NfsInitDriveCallback endp
 
 Init	ends
 
@@ -213,7 +213,7 @@ Init	ends
 Resident	segment	resource
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSExit
+		NfsExit
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Finish with the filesystem.
@@ -223,14 +223,14 @@ RETURN:		carry clear
 DESTROYED:	nothing
 
 PSEUDO CODE/STRATEGY:
-	ATTENTION: the worker thread and nfslib.geo stay until GEOS
+	ATTENTION: the worker thread and nfs4.geo stay until GEOS
 	exits; the server drops the connection then. Stopping the worker
 	here needs a "quit" request for it.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSExit	proc	far
+NfsExit	proc	far
 		clc
 		ret
-NfsFSExit	endp
+NfsExit	endp
 
 Resident	ends

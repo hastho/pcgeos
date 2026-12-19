@@ -4,24 +4,24 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 PROJECT:	PC GEOS
 MODULE:		File System Drivers
-FILE:		nfsfsIO.asm
+FILE:		nfsIO.asm
 
 ROUTINES:
 	Name			Description
 	----			-----------
-    EXT	NfsFSHandleOp		DR_FS_HANDLE_OP
-    EXT	NfsFSCompareFiles	DR_FS_COMPARE_FILES
+    EXT	NfsHandleOp		DR_FS_HANDLE_OP
+    EXT	NfsCompareFiles	DR_FS_COMPARE_FILES
 
 DESCRIPTION:
 	Operations on open files. The private data of each file handle is
-	the nfslib handle for the file.
+	the nfs4 handle for the file.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 
 Resident	segment	resource
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSHandleOp
+		NfsHandleOp
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Perform an operation on an open file.
@@ -39,22 +39,22 @@ DESTROYED:	nothing else (bx must survive: the kernel returns to
 		control calling FileGetHandleExtAttributes twice in a row)
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSHandleOp	proc	far
-frame		local	NfsFsFrame
+NfsHandleOp	proc	far
+frame		local	NfsFrame
 		uses	bx, si, di, ds, es
 		.enter
 		lea	di, ss:[frame]
 		push	ax
 		clr	ax
-		call	NfsFsInitFrame		; function set below
+		call	NfsInitFrame		; function set below
 		pop	ax
-		call	NfsFsPrepDisk
+		call	NfsPrepDisk
 		mov	ss:[di].HFF_ax, ax
 		mov	ss:[di].HFF_cx, cx
 		mov	ss:[di].HFF_dx, dx
 		mov	ss:[di].HFF_ds, ds
 	;
-	; Our private data in the file handle is the nfslib handle.
+	; Our private data in the file handle is the nfs4 handle.
 	;
 		push	es
 		mov	es, es:[FIH_dgroup]
@@ -100,7 +100,7 @@ doWrite:
 doCheckDirty:
 		mov	ax, HFF_CHECK_DIRTY
 callAxResult:
-		call	NfsFsHandleCall
+		call	NfsHandleCall
 		jc	done
 		mov	ax, ss:[di].HFF_ax
 		jmp	doneOK
@@ -112,7 +112,7 @@ doPos:
 doSize:
 		mov	ax, HFF_FILE_SIZE
 callDxAxResult:
-		call	NfsFsHandleCall
+		call	NfsHandleCall
 		jc	done
 		mov	ax, ss:[di].HFF_ax
 		mov	dx, ss:[di].HFF_dx
@@ -125,7 +125,7 @@ doGetDate:
 doGetFileID:
 		mov	ax, HFF_GET_FILE_ID
 callCxDxResult:
-		call	NfsFsHandleCall
+		call	NfsHandleCall
 		jc	done
 		mov	cx, ss:[di].HFF_cx
 		mov	dx, ss:[di].HFF_dx
@@ -144,14 +144,14 @@ doSetDate:
 doAddRef:
 		mov	ax, HFF_ADD_REFERENCE
 callNoResult:
-		call	NfsFsHandleCall
+		call	NfsHandleCall
 		jc	done
 		jmp	doneOK
 
 	;--------------------
 doClose:
 		mov	ax, HFF_CLOSE
-		call	NfsFsHandleCall
+		call	NfsHandleCall
 		jc	done
 		tst	ss:[di].HFF_ax		; really closed?
 		jz	doneOK
@@ -160,7 +160,7 @@ doClose:
 		mov	cx, ss:[di].HFF_cx
 		mov	dx, ss:[di].HFF_dx
 		mov	si, ss:[di].HFF_disk
-		call	NfsFsNotifyOpenClose
+		call	NfsNotifyOpenClose
 		pop	cx, dx
 		jmp	doneOK
 
@@ -168,7 +168,7 @@ doClose:
 doCheckNative:
 	; ch = FileCreateFlags -> carry set if the file matches
 		mov	ax, HFF_CHECK_NATIVE
-		call	NfsFsHandleCall
+		call	NfsHandleCall
 		jc	done
 		tst	ss:[di].HFF_ax
 		jz	doneOK			; doesn't match: carry clear
@@ -197,7 +197,7 @@ extAttrs:
 	;--------------------
 doGetAllExtAttrs:
 		mov	ss:[di].HFF_func, HFF_HANDLE_GET_ALL_SIZE
-		call	NfsFsGetAllExtAttrs	; ax, cx <- block, count
+		call	NfsGetAllExtAttrs	; ax, cx <- block, count
 		jmp	done
 
 	;--------------------
@@ -207,63 +207,63 @@ doneOK:
 done:
 		.leave
 		ret
-NfsFSHandleOp	endp
+NfsHandleOp	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFsHandleCall
+		NfsHandleCall
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Have nfslib perform a handle operation, then generate
+SYNOPSIS:	Have nfs4 perform a handle operation, then generate
 		the notifications it asks for.
-CALLED BY:	NfsFSHandleOp
-PASS:		ax	= NfsFsFunction
-		ss:di	= NfsFsFrame
+CALLED BY:	NfsHandleOp
+PASS:		ax	= NfsFunction
+		ss:di	= NfsFrame
 RETURN:		carry clear if successful (outputs in the frame)
 		carry set on error: ax = FileError
 DESTROYED:	bx, si
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFsHandleCall proc	near
+NfsHandleCall proc	near
 		uses	cx, dx
 		.enter
 		mov	ss:[di].HFF_func, ax
-		call	NfsFsCallFrame
+		call	NfsCallFrame
 		jc	done
-		call	NfsFsSendNotifications
+		call	NfsSendNotifications
 done:
 		.leave
 		ret
-NfsFsHandleCall endp
+NfsHandleCall endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSCompareFiles
+		NfsCompareFiles
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	See if two open files refer to the same file on the server.
 CALLED BY:	DR_FS_COMPARE_FILES
 PASS:		al	= SFN of first file
-		bx	= private data of first file (nfslib handle)
+		bx	= private data of first file (nfs4 handle)
 		cl	= SFN of second file
-		dx	= private data of second file (nfslib handle)
+		dx	= private data of second file (nfs4 handle)
 RETURN:		ah	= flags byte for sahf: je if the same file, carry
 			  clear after sahf. Handles that are no longer valid
 			  compare unequal.
 DESTROYED:	nothing
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSCompareFiles proc	far
-frame		local	NfsFsFrame
+NfsCompareFiles proc	far
+frame		local	NfsFrame
 firstId		local	dword
 		uses	bx, cx, dx, si, di
 		.enter
 		lea	di, ss:[frame]
 		push	dx			; second handle
 		mov	ax, HFF_GET_FILE_ID
-		call	NfsFsInitFrame
+		call	NfsInitFrame
 		mov	ss:[di].HFF_handle, bx
-		call	NfsFsCallFrame
+		call	NfsCallFrame
 		pop	si			; si <- second handle
 		jc	unequal
 		mov	ax, ss:[di].HFF_cx
@@ -272,9 +272,9 @@ firstId		local	dword
 		mov	ss:[firstId].low, ax
 
 		mov	ax, HFF_GET_FILE_ID
-		call	NfsFsInitFrame
+		call	NfsInitFrame
 		mov	ss:[di].HFF_handle, si
-		call	NfsFsCallFrame
+		call	NfsCallFrame
 		jc	unequal
 		mov	ax, ss:[di].HFF_cx
 		cmp	ax, ss:[firstId].high
@@ -289,6 +289,6 @@ unequal:
 done:
 		.leave
 		ret
-NfsFSCompareFiles endp
+NfsCompareFiles endp
 
 Resident	ends

@@ -4,7 +4,7 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 PROJECT:	PC GEOS
 MODULE:		File System Drivers
-FILE:		nfsfsVariable.def
+FILE:		nfsVariable.def
 
 DESCRIPTION:
 	Variables of the NFS file system driver.
@@ -14,27 +14,27 @@ DESCRIPTION:
 idata	segment
 
 ;
-; One request at a time goes to the worker: callers hold nfsfsCallSem,
-; hand over the frame with nfsfsReqSem and wait for nfsfsDoneSem.
+; One request at a time goes to the worker: callers hold nfsCallSem,
+; hand over the frame with nfsReqSem and wait for nfsDoneSem.
 ;
-nfsfsCallSem	Semaphore <1, 0>
-nfsfsDoneSem	Semaphore <0, 0>
+nfsCallSem	Semaphore <1, 0>
+nfsDoneSem	Semaphore <0, 0>
 
 idata	ends
 
 udata	segment
 
-nfsfsFSD	word			; offset of our FSDriver record
-nfsfsDrives	NfsFsDrive NFSFS_MAX_DRIVES dup(<>)
+nfsFSD	word			; offset of our FSDriver record
+nfsDrives	NfsDrive NFS_MAX_DRIVES dup(<>)
 					; the drives we manage
 
-nfsfsWorker	hptr			; worker thread, 0 until the first
+nfsWorker	hptr			; worker thread, 0 until the first
 					;  request
-nfsfsLibEntry	fptr.far		; NfsLibCall (virtual far pointer),
-					;  0 if nfslib.geo could not be
+nfsLibEntry	fptr.far		; Nfs4Call (virtual far pointer),
+					;  0 if nfs4.geo could not be
 					;  loaded
-nfsfsFrame	fptr.NfsFsFrame		; the request for the worker
-nfsfsReqSem	hptr			; semaphore (ThreadAllocSem) the
+nfsFrame	fptr.NfsFrame		; the request for the worker
+nfsReqSem	hptr			; semaphore (ThreadAllocSem) the
 					;  worker waits on for a request,
 					;  with a timeout to poll for
 					;  changes on the server

@@ -1059,7 +1059,7 @@ int unfs4_stat(struct unfs4_context *unfs4, const char *name, struct unfs4_attr 
         return unfs4_getattr(unfs4, put_path(unfs4, unfs4_cmd_hdr(unfs4), name, NULL), st);
 }
 
-/* Added for PC/GEOS (NfsLib): free and total bytes of the file system
+/* Added for PC/GEOS (NFS4): free and total bytes of the file system
  * that holds name, from SPACE_AVAIL (42) and SPACE_TOTAL (44) */
 int unfs4_space(struct unfs4_context *unfs4, const char *name, uint64_t *avail, uint64_t *total)
 {
@@ -1166,7 +1166,7 @@ int unfs4_truncate(struct unfs4_context *unfs4, uint8_t *fh, uint64_t size)
         return unfs4_rpc(unfs4, p, NULL, 0, NULL, 0) ? -1 : 0;
 }
 
-/* Added for PC/GEOS (NfsLib): set the modification time of a file */
+/* Added for PC/GEOS (NFS4): set the modification time of a file */
 int unfs4_set_mtime(struct unfs4_context *unfs4, uint8_t *fh, int64_t mtime)
 {
         uint8_t *p = put_fh(unfs4, unfs4_cmd_hdr(unfs4), fh);

@@ -3,15 +3,15 @@
 #
 # If you edit it, you will lose your changes, should it be regenerated.
 #
-GEODE           = nfslib
+GEODE           = nfs4
 ASM_TO_OBJS     = u8shift.asm
 UI_TO_RDFS      =
-SRCS            = u8shift.asm nfsdir.c unfs4.c nfslib.h unfs4.h stdint.h\
-                  ps2iop-compat.h nfslib.goc
-OBJS            = u8shift.obj nfsdir.obj unfs4.obj nfslib.obj
+SRCS            = u8shift.asm nfsdir.c unfs4.c unfs4.h stdint.h\
+                  ps2iop-compat.h nfs4.h nfs4.goc
+OBJS            = u8shift.obj nfsdir.obj unfs4.obj nfs4.obj
 LOBJS           =
 LIBOBJ          = $(DEVEL_DIR)/Include/$(GEODE).ldf
-LIBNAME         = nfslib
+LIBNAME         = nfs4
 
 SYSMAKEFILE     = geode.mk
 

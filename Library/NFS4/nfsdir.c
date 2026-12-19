@@ -1,7 +1,7 @@
 /***********************************************************************
  *
  * PROJECT:      PC GEOS
- * MODULE:       NfsLib
+ * MODULE:       NFS4
  * FILE:         nfsdir.c
  *
  * AUTHOR:       OpenCode/Thomas Hass, Dec 2026
@@ -9,7 +9,7 @@
  * DESCRIPTION:
  *      Directories: listings of the server's directories as GEOS sees
  *      them (names, GEOS headers), directory IDs and path lookup.
- *      See nfslib.h for the naming rules.
+ *      See nfs4.h for the naming rules.
  *
  *      A listing is a chain of movable blocks of at most 6 kbytes: a
  *      NfsListingHeader, then the entries (NfsEntry plus the server
@@ -33,7 +33,7 @@
 #include <localize.h>
 #include <lmem.h>
 #include <string.h>
-#include "nfslib.h"
+#include "nfs4.h"
 
 /* Listings younger than this are used again (ticks).
  * ATTENTION: changes made on the server show only after that. The

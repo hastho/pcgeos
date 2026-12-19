@@ -1,7 +1,7 @@
 /***********************************************************************
  *
  * PROJECT:      PC GEOS
- * MODULE:       NfsLib
+ * MODULE:       NFS4
  * FILE:         ps2iop-compat.h
  *
  * AUTHOR:       OpenCode/Thomas Hass, Dec 2026
@@ -15,11 +15,11 @@
  *      POSIX socket headers, so the file must have this name.
  *
  *      The socket calls go to NfsSocket, NfsConnect, NfsRead,
- *      NfsWrite and NfsClose (nfslib.goc, GEOS socket library). They
+ *      NfsWrite and NfsClose (nfs4.goc, GEOS socket library). They
  *      work on the socket of the volume being served (nfsCurVol);
  *      only the worker thread calls them, so the descriptor is
  *      always 1. Memory comes from movable GEOS blocks, locked when
- *      allocated (NfsAlloc, NfsFree), not from malloc. NfsLibCall
+ *      allocated (NfsAlloc, NfsFree), not from malloc. Nfs4Call
  *      keeps the block of a connection locked only during a request.
  *
  ***********************************************************************/

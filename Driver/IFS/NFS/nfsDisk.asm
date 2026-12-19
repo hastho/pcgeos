@@ -4,17 +4,17 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 PROJECT:	PC GEOS
 MODULE:		File System Drivers
-FILE:		nfsfsDisk.asm
+FILE:		nfsDisk.asm
 
 ROUTINES:
 	Name			Description
 	----			-----------
-    EXT	NfsFSDiskID		DR_FS_DISK_ID
-    EXT	NfsFSDiskInit		DR_FS_DISK_INIT
-    EXT	NfsFSDiskInfo		DR_FS_DISK_INFO
-    EXT	NfsFSDiskFindFree	DR_FS_DISK_FIND_FREE
-    EXT	NfsFSDiskSave		DR_FS_DISK_SAVE
-    INT	NfsFsGetVolumeName	Copy the volume name
+    EXT	NfsDiskID		DR_FS_DISK_ID
+    EXT	NfsDiskInit		DR_FS_DISK_INIT
+    EXT	NfsDiskInfo		DR_FS_DISK_INFO
+    EXT	NfsDiskFindFree	DR_FS_DISK_FIND_FREE
+    EXT	NfsDiskSave		DR_FS_DISK_SAVE
+    INT	NfsGetVolumeName	Copy the volume name
 
 DESCRIPTION:
 	Each of our drives holds one always present "disk".
@@ -24,22 +24,22 @@ DESCRIPTION:
 Resident	segment	resource
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFsGetVolumeName
+		NfsGetVolumeName
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Copy a drive's name as volume name, space-padded to
 		VOLUME_NAME_LENGTH.
-CALLED BY:	NfsFSDiskInit, NfsFSDiskInfo
+CALLED BY:	NfsDiskInit, NfsDiskInfo
 PASS:		es:di	= buffer for VOLUME_NAME_LENGTH chars
 		bx	= DriveStatusEntry offset
 RETURN:		es:di	= after the name
 DESTROYED:	nothing
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFsGetVolumeName proc near
+NfsGetVolumeName proc near
 		uses	ax, bx, cx, si, ds
 		.enter
-		call	NfsFsFindDrive		; ds:bx <- our entry
+		call	NfsFindDrive		; ds:bx <- our entry
 		lea	si, ds:[bx].HFD_name
 		jnc	haveName
 		segmov	ds, cs
@@ -57,13 +57,13 @@ storeIt:
 		loop	copyLoop
 		.leave
 		ret
-NfsFsGetVolumeName endp
+NfsGetVolumeName endp
 
 unknownName	char	0
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSDiskID
+		NfsDiskID
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Identify the disk in one of our drives.
@@ -77,11 +77,11 @@ RETURN:		carry clear
 DESTROYED:	nothing
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSDiskID	proc	far
+NfsDiskID	proc	far
 		uses	bx, ds
 		.enter
 		mov	bx, si
-		call	NfsFsFindDrive		; ds:bx <- our entry
+		call	NfsFindDrive		; ds:bx <- our entry
 		jc	done
 		mov	cx, ds:[bx].HFD_rootId.high
 		mov	dx, ds:[bx].HFD_rootId.low
@@ -91,11 +91,11 @@ NfsFSDiskID	proc	far
 done:
 		.leave
 		ret
-NfsFSDiskID	endp
+NfsDiskID	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSDiskInit
+		NfsDiskInit
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Fill in the volume label of a new DiskDesc.
@@ -105,20 +105,20 @@ RETURN:		carry clear
 DESTROYED:	nothing
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSDiskInit	proc	far
+NfsDiskInit	proc	far
 		uses	bx, di
 		.enter
 		mov	bx, es:[si].DD_drive
 		lea	di, es:[si].DD_volumeLabel
-		call	NfsFsGetVolumeName
+		call	NfsGetVolumeName
 		clc
 		.leave
 		ret
-NfsFSDiskInit	endp
+NfsDiskInit	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSDiskInfo
+		NfsDiskInfo
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Return information about the disk.
@@ -129,18 +129,18 @@ RETURN:		carry set on error (ax = FileError)
 DESTROYED:	nothing
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSDiskInfo	proc	far
-frame		local	NfsFsFrame
+NfsDiskInfo	proc	far
+frame		local	NfsFrame
 		uses	bx, cx, dx, si, di, es
 		.enter
 		push	bx, cx			; DiskInfoStruct
 		lea	di, ss:[frame]
 		mov	ax, HFF_DISK_INFO
-		call	NfsFsInitFrame
-		call	NfsFsPrepDisk
+		call	NfsInitFrame
+		call	NfsPrepDisk
 		mov	ax, es:[si].DD_drive
 		push	ax
-		call	NfsFsCallFrame
+		call	NfsCallFrame
 		pop	dx			; dx <- DriveStatusEntry
 		pop	es, bx			; es:bx <- DiskInfoStruct
 		jc	done
@@ -155,17 +155,17 @@ frame		local	NfsFsFrame
 		mov	es:[bx].DIS_totalSpace.high, ax
 		lea	di, es:[bx].DIS_name
 		mov	bx, dx
-		call	NfsFsGetVolumeName
+		call	NfsGetVolumeName
 		mov	{char}es:[di], 0
 		clc
 done:
 		.leave
 		ret
-NfsFSDiskInfo	endp
+NfsDiskInfo	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSDiskFindFree
+		NfsDiskFindFree
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Return the free space on the disk.
@@ -176,26 +176,26 @@ RETURN:		carry clear: dx:ax = bytes free
 DESTROYED:	nothing
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSDiskFindFree proc	far
-frame		local	NfsFsFrame
+NfsDiskFindFree proc	far
+frame		local	NfsFrame
 		uses	bx, cx, si, di
 		.enter
 		lea	di, ss:[frame]
 		mov	ax, HFF_DISK_INFO
-		call	NfsFsInitFrame
-		call	NfsFsPrepDisk
-		call	NfsFsCallFrame
+		call	NfsInitFrame
+		call	NfsPrepDisk
+		call	NfsCallFrame
 		jc	done
 		mov	ax, ss:[di].HFF_ax
 		mov	dx, ss:[di].HFF_dx
 done:
 		.leave
 		ret
-NfsFSDiskFindFree endp
+NfsDiskFindFree endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFSDiskSave
+		NfsDiskSave
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Nothing to save: there is only one disk.
@@ -204,9 +204,9 @@ RETURN:		cx = 0, carry clear
 DESTROYED:	nothing
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFSDiskSave	proc	far
+NfsDiskSave	proc	far
 		clr	cx			; clears carry
 		ret
-NfsFSDiskSave	endp
+NfsDiskSave	endp
 
 Resident	ends

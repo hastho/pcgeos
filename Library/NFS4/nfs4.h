@@ -1,18 +1,18 @@
 /***********************************************************************
  *
  * PROJECT:      PC GEOS
- * MODULE:       NfsLib
- * FILE:         nfslib.h
+ * MODULE:       NFS4
+ * FILE:         nfs4.h
  *
  * AUTHOR:       OpenCode/Thomas Hass, Dec 2026
  *
  * DESCRIPTION:
  *      Shared definitions of the NFS library, the backend of the NFS
- *      file system driver (Driver/IFS/NfsFS).
+ *      file system driver (Driver/IFS/NFS).
  *
  *      The driver hands each request over as a NfsFrame. Its layout
- *      and the function numbers must match NfsFsFrame and
- *      NfsFsFunction in Driver/IFS/NfsFS/nfsfsConstant.def, which are
+ *      and the function numbers must match NfsFrame and
+ *      NfsFunction in Driver/IFS/NFS/nfsConstant.def, which are
  *      the HostFsFrame of the host file system driver.
  *
  *      Names and IDs follow the semantics of the host file system
@@ -31,8 +31,8 @@
  *        - IDs are FNV-1a hashes of the path from the export root.
  *
  ***********************************************************************/
-#ifndef _NFSLIB_H_
-#define _NFSLIB_H_
+#ifndef _NFS4_H_
+#define _NFS4_H_
 
 #include <geos.h>
 #include <file.h>
@@ -40,10 +40,10 @@
 #include "ps2iop-compat.h"
 #include "unfs4.h"
 
-/* Must match NFSFS_MAX_DRIVES (nfsfsConstant.def) */
+/* Must match NFS_MAX_DRIVES (nfsConstant.def) */
 #define NFS_MAX_VOLUMES     8
 
-/* Root directory ID of volume v: NFS_ROOT_ID_HIGH:v (NFSFS_ROOT_ID_HIGH) */
+/* Root directory ID of volume v: NFS_ROOT_ID_HIGH:v (nfsConstant.def) */
 #define NFS_ROOT_ID_HIGH    0x4e46
 #define NFS_ROOT_ID(v)      (((dword)NFS_ROOT_ID_HIGH << 16) | (v))
 
@@ -55,7 +55,7 @@
 #define NFS_MAX_HOST        (3 * NFS_LONGNAME + 1)  /* new server name */
 
 /*
- * Request frame (NfsFsFrame)
+ * Request frame (NfsFrame)
  */
 typedef enum {
     NFF_CUR_PATH_SET = 1,
@@ -185,7 +185,7 @@ typedef struct {
  * A volume: one export of a server.
  */
 /*
- * Name flags: GEOS.INI [nfsfs] "nameFlags <drive>" = sum of the values,
+ * Name flags: GEOS.INI [nfs] "nameFlags <drive>" = sum of the values,
  * for one drive, or nameFlags for all drives. Without a key: 0, or
  * NFS_NAMES_DOS + NFS_NAMES_ANY_CASE if [os2] lfn = false.
  */
@@ -229,7 +229,7 @@ typedef struct {
     char        NL_last[NFS_MAX_PATH];  /* final component as given */
 } NfsLookup;
 
-/* nfslib.goc */
+/* nfs4.goc */
 word NfsConnectVolume(word vol);
 word NfsError(word dflt);
 
@@ -273,4 +273,4 @@ const char *NfsDirFile(word vol);
 void NfsDateTime(int64_t secs, word *date, word *time);
 word NfsJoin(char *dst, const char *parent, const char *name);
 
-#endif /* _NFSLIB_H_ */
+#endif /* _NFS4_H_ */

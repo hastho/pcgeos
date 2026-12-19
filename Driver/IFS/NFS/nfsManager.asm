@@ -4,7 +4,7 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 PROJECT:	PC GEOS
 MODULE:		File System Drivers
-FILE:		nfsfsManager.asm
+FILE:		nfsManager.asm
 
 AUTHOR:		OpenCode/Thomas Hass, Dec 2026 (from hostfsManager.asm)
 
@@ -14,13 +14,13 @@ DESCRIPTION:
 	A secondary file system driver that manages up to eight drives,
 	each serving the export of an NFSv4 server. This is the GEOS half
 	of the host file system driver (Driver/IFS/HostFS): every request
-	is a NfsFsFrame, as HostFS sends to the emulator. Here a worker
-	thread of this driver gives the frame to nfslib.geo
-	(Library/NfsLib), which resolves paths, names and GEOS file
+	is a NfsFrame, as HostFS sends to the emulator. Here a worker
+	thread of this driver gives the frame to nfs4.geo
+	(Library/NFS4), which resolves paths, names and GEOS file
 	headers against the export and reads or writes the caller's
 	memory directly for paths, buffers and extended attributes.
 
-	nfslib.geo uses the socket library, which needs the UI. Thus it
+	nfs4.geo uses the socket library, which needs the UI. Thus it
 	is loaded only on the first request, by the worker thread; at boot
 	this driver only registers its drives.
 
@@ -29,15 +29,15 @@ DESCRIPTION:
 	during FileEnum, and file-change notifications.
 
 	Changes made on the server by other clients: when the worker had
-	no request for a while, it has nfslib compare the folders GEOS
+	no request for a while, it has nfs4 compare the folders GEOS
 	shows with what it saw before, and generates FCNT_CREATE,
 	FCNT_DELETE and FCNT_CONTENTS for the differences.
 
 	Configuration, in GEOS.INI:
 		[system]
-		fs = nfsfs.geo
+		fs = nfs.geo
 
-		[nfsfs]
+		[nfs]
 		drives = {
 		NAS=192.168.1.10:/srv/nfs/geos
 		}
@@ -46,13 +46,13 @@ DESCRIPTION:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 
-include	nfsfsGeode.def
-include	nfsfsConstant.def
-include	nfsfsVariable.def
+include	nfsGeode.def
+include	nfsConstant.def
+include	nfsVariable.def
 
-include	nfsfsEntry.asm
-include	nfsfsCall.asm
-include	nfsfsInit.asm
-include	nfsfsDisk.asm
-include	nfsfsPath.asm
-include	nfsfsIO.asm
+include	nfsEntry.asm
+include	nfsCall.asm
+include	nfsInit.asm
+include	nfsDisk.asm
+include	nfsPath.asm
+include	nfsIO.asm

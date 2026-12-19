@@ -1,7 +1,7 @@
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 PROJECT:	PC GEOS
-MODULE:		NfsLib
+MODULE:		NFS4
 FILE:		u8shift.asm
 
 AUTHOR:		Thomas Hass, Dec 2026

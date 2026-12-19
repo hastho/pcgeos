@@ -4,33 +4,33 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 PROJECT:	PC GEOS
 MODULE:		File System Drivers
-FILE:		nfsfsCall.asm
+FILE:		nfsCall.asm
 
 ROUTINES:
 	Name			Description
 	----			-----------
-    INT	NfsFsInitFrame		Clear a frame and set its function
-    INT	NfsFsCallFrame		Have nfslib.geo execute a frame
-    INT	NfsFsWorker		The worker thread
-    INT	NfsFsPollChanges	Notify about changes made on the server
-    INT	NfsFsCurDirId		ID of the thread's current directory
-    INT	NfsFsFindDrive		Our table entry for a DriveStatusEntry
-    INT	NfsFsPrepDisk		Store disk context in a frame
-    INT	NfsFsPrepPath		Store a path and its context in a frame
-    INT	NfsFsSendNotifications	Generate the notifications a frame asks for
-    INT	NfsFsNotifyOpenClose	FCNT_OPEN / FCNT_CLOSE, if enabled
+    INT	NfsInitFrame		Clear a frame and set its function
+    INT	NfsCallFrame		Have nfs4.geo execute a frame
+    INT	NfsWorker		The worker thread
+    INT	NfsPollChanges	Notify about changes made on the server
+    INT	NfsCurDirId		ID of the thread's current directory
+    INT	NfsFindDrive		Our table entry for a DriveStatusEntry
+    INT	NfsPrepDisk		Store disk context in a frame
+    INT	NfsPrepPath		Store a path and its context in a frame
+    INT	NfsSendNotifications	Generate the notifications a frame asks for
+    INT	NfsNotifyOpenClose	FCNT_OPEN / FCNT_CLOSE, if enabled
 
 AUTHOR:		OpenCode/Thomas Hass, Dec 2026 (from hostfsCall.asm)
 
 DESCRIPTION:
-	Talking to nfslib.geo.
+	Talking to nfs4.geo.
 
-	A request is a NfsFsFrame on the caller's stack. Callers do:
+	A request is a NfsFrame on the caller's stack. Callers do:
 		lea	di, ss:[frame]
 		mov	ax, HFF_xxx
-		call	NfsFsInitFrame
+		call	NfsInitFrame
 		...fill in inputs...
-		call	NfsFsCallFrame		; carry/ax = result
+		call	NfsCallFrame		; carry/ax = result
 		...read outputs from ss:[di]...
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
@@ -38,39 +38,39 @@ DESCRIPTION:
 Resident	segment	resource
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFsInitFrame
+		NfsInitFrame
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Clear a request frame and set its function.
 CALLED BY:	INTERNAL
-PASS:		ss:di	= NfsFsFrame
-		ax	= NfsFsFunction
+PASS:		ss:di	= NfsFrame
+		ax	= NfsFunction
 RETURN:		frame cleared, HFF_func set
 DESTROYED:	nothing
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFsInitFrame	proc	near
+NfsInitFrame	proc	near
 		uses	ax, cx, di, es
 		.enter
 		push	ax
 		segmov	es, ss
-		mov	cx, size NfsFsFrame
+		mov	cx, size NfsFrame
 		clr	al
 		rep	stosb
 		pop	ax
 		.leave
 		mov	ss:[di].HFF_func, ax
 		ret
-NfsFsInitFrame	endp
+NfsInitFrame	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFsCallFrame
+		NfsCallFrame
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Have nfslib.geo execute a request frame.
+SYNOPSIS:	Have nfs4.geo execute a request frame.
 CALLED BY:	INTERNAL
-PASS:		ss:di	= NfsFsFrame, inputs filled in
+PASS:		ss:di	= NfsFrame, inputs filled in
 RETURN:		carry clear if successful (outputs in the frame)
 		carry set on error:
 			ax	= FileError
@@ -79,46 +79,46 @@ DESTROYED:	ax, bx, cx, dx, si
 PSEUDO CODE/STRATEGY:
 	The worker thread executes the frame; we wait for it. It is
 	created on the first request. Requests are serialized: there is
-	one connection per export, and nfslib.geo is not reentrant.
+	one connection per export, and nfs4.geo is not reentrant.
 
-	ATTENTION: the worker may load geodes (nfslib.geo, the socket
+	ATTENTION: the worker may load geodes (nfs4.geo, the socket
 	library and its drivers) while we wait. If our caller is itself
 	loading a geode from an NFS drive and holds the kernel's geode
 	lock, this deadlocks. Not an issue until geodes run from NFS
-	drives; loading nfslib.geo at UI startup would avoid most of it.
+	drives; loading nfs4.geo at UI startup would avoid most of it.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFsCallFrame	proc	near
+NfsCallFrame	proc	near
 		uses	ds, bp
 		.enter
 		segmov	ds, dgroup, ax
-		PSem	ds, nfsfsCallSem, TRASH_AX_BX
-		tst	ds:[nfsfsWorker]
+		PSem	ds, nfsCallSem, TRASH_AX_BX
+		tst	ds:[nfsWorker]
 		jnz	haveWorker
 	;
 	; First request: start the worker.
 	;
 		push	di
 		mov	al, PRIORITY_STANDARD
-		mov	cx, segment NfsFsWorker
-		mov	dx, offset NfsFsWorker
-		mov	di, NFSFS_WORKER_STACK
+		mov	cx, segment NfsWorker
+		mov	dx, offset NfsWorker
+		mov	di, NFS_WORKER_STACK
 		mov	bp, handle 0
 		call	ThreadCreate		; bx <- thread
 		pop	di
 		mov	ax, ERROR_INSUFFICIENT_MEMORY
 		jc	failed
-		mov	ds:[nfsfsWorker], bx
+		mov	ds:[nfsWorker], bx
 haveWorker:
 	;
 	; Hand the frame over and wait until the worker is done with it.
 	;
-		mov	ds:[nfsfsFrame].segment, ss
-		mov	ds:[nfsfsFrame].offset, di
-		mov	bx, ds:[nfsfsReqSem]
+		mov	ds:[nfsFrame].segment, ss
+		mov	ds:[nfsFrame].offset, di
+		mov	bx, ds:[nfsReqSem]
 		call	ThreadVSem
-		PSem	ds, nfsfsDoneSem, TRASH_AX_BX
-		VSem	ds, nfsfsCallSem, TRASH_AX_BX
+		PSem	ds, nfsDoneSem, TRASH_AX_BX
+		VSem	ds, nfsCallSem, TRASH_AX_BX
 		mov	ax, ss:[di].HFF_result
 		tst	ax
 		jnz	error
@@ -128,36 +128,36 @@ done:
 		ret
 
 failed:
-		VSem	ds, nfsfsCallSem
+		VSem	ds, nfsCallSem
 error:
 		stc
 		jmp	done
-NfsFsCallFrame	endp
+NfsCallFrame	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFsWorker
+		NfsWorker
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	The worker thread: load nfslib.geo, then execute each
-		frame that NfsFsCallFrame hands over.
+SYNOPSIS:	The worker thread: load nfs4.geo, then execute each
+		frame that NfsCallFrame hands over.
 CALLED BY:	ThreadCreate
 PASS:		ds	= dgroup
 RETURN:		never
 DESTROYED:	everything
 
 PSEUDO CODE/STRATEGY:
-	If nfslib.geo can't be loaded, every request fails with
+	If nfs4.geo can't be loaded, every request fails with
 	ERROR_DISK_UNAVAILABLE. Without a request for
-	NFSFS_POLL_INTERVAL, look for changes made on the server.
+	NFS_POLL_INTERVAL, look for changes made on the server.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-EC <LocalDefNLString	nfslibName, <"EC NFS Library", 0>		>
-NEC<LocalDefNLString	nfslibName, <"NFS Library", 0>		>
+EC <LocalDefNLString	nfs4Name, <"EC NFS 4 Client Library", 0>		>
+NEC<LocalDefNLString	nfs4Name, <"NFS 4 Client Library", 0>		>
 
-NfsFsWorker	proc	far
+NfsWorker	proc	far
 	;
-	; Load nfslib.geo from SP_SYSTEM.
+	; Load nfs4.geo from SP_SYSTEM.
 	;
 		call	FilePushDir
 		mov	ax, SP_SYSTEM
@@ -165,69 +165,69 @@ NfsFsWorker	proc	far
 		jc	loaded
 		clr	ax, bx			; any protocol
 		segmov	ds, cs, si
-		mov	si, offset nfslibName
+		mov	si, offset nfs4Name
 		call	GeodeUseLibrary		; bx <- library
 		jc	loaded
-		mov	ax, NFSLIB_ENTRY_CALL
-		call	ProcGetLibraryEntry	; bx:ax <- NfsLibCall
+		mov	ax, NFS4_ENTRY_CALL
+		call	ProcGetLibraryEntry	; bx:ax <- Nfs4Call
 		segmov	ds, dgroup, cx
-		mov	ds:[nfsfsLibEntry].offset, ax
-		mov	ds:[nfsfsLibEntry].segment, bx
+		mov	ds:[nfsLibEntry].offset, ax
+		mov	ds:[nfsLibEntry].segment, bx
 loaded:
 		call	FilePopDir
 
 requestLoop:
 		segmov	ds, dgroup, ax
-		mov	bx, ds:[nfsfsReqSem]
-		mov	cx, NFSFS_POLL_INTERVAL
+		mov	bx, ds:[nfsReqSem]
+		mov	cx, NFS_POLL_INTERVAL
 		call	ThreadPTimedSem		; ax <- SemaphoreError
 		cmp	ax, SE_TIMEOUT
 		jne	haveRequest
-		call	NfsFsPollChanges
+		call	NfsPollChanges
 		jmp	requestLoop
 haveRequest:
-		les	di, ds:[nfsfsFrame]
+		les	di, ds:[nfsFrame]
 		mov	es:[di].HFF_result, ERROR_DISK_UNAVAILABLE
-		tst	ds:[nfsfsLibEntry].segment
+		tst	ds:[nfsLibEntry].segment
 		jz	finished
 	;
-	; NfsLibCall(frame), Pascal convention: it clears HFF_result if
+	; Nfs4Call(frame), Pascal convention: it clears HFF_result if
 	; successful.
 	;
 		push	es, di
-		pushdw	ds:[nfsfsLibEntry]
+		pushdw	ds:[nfsLibEntry]
 		call	PROCCALLFIXEDORMOVABLE_PASCAL
 		segmov	ds, dgroup, ax
 finished:
-		VSem	ds, nfsfsDoneSem, TRASH_AX_BX
+		VSem	ds, nfsDoneSem, TRASH_AX_BX
 		jmp	requestLoop
-NfsFsWorker	endp
+NfsWorker	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFsPollChanges
+		NfsPollChanges
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Collect the changes nfslib found on the server for each
+SYNOPSIS:	Collect the changes nfs4 found on the server for each
 		drive GEOS uses, and notify about each of them.
-CALLED BY:	NfsFsWorker, when it had no request for a while
+CALLED BY:	NfsWorker, when it had no request for a while
 PASS:		nothing
 RETURN:		nothing
 DESTROYED:	ax, bx, cx, dx, si, di, ds, es
 
 PSEUDO CODE/STRATEGY:
-	We are the worker, so we call nfslib directly. HFF_POLL_CHANGES
+	We are the worker, so we call nfs4 directly. HFF_POLL_CHANGES
 	returns one change at a time, ERROR_NO_MORE_FILES at the end.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFsPollChanges proc	near
-frame		local	NfsFsFrame
+NfsPollChanges proc	near
+frame		local	NfsFrame
 		.enter
 		segmov	ds, dgroup, ax
-		tst	ds:[nfsfsLibEntry].segment
+		tst	ds:[nfsLibEntry].segment
 		jz	done
-		mov	bx, offset nfsfsDrives
-		mov	cx, NFSFS_MAX_DRIVES
+		mov	bx, offset nfsDrives
+		mov	cx, NFS_MAX_DRIVES
 driveLoop:
 		tst	ds:[bx].HFD_dse
 		jz	nextDrive
@@ -236,33 +236,33 @@ driveLoop:
 pollLoop:
 		lea	di, ss:[frame]
 		mov	ax, HFF_POLL_CHANGES
-		call	NfsFsInitFrame
+		call	NfsInitFrame
 		mov	ax, ds:[bx].HFD_volume
 		mov	ss:[di].HFF_volume, ax
 		mov	ax, ds:[bx].HFD_disk
 		mov	ss:[di].HFF_disk, ax
 		push	bx, cx
 		push	ss, di
-		pushdw	ds:[nfsfsLibEntry]
+		pushdw	ds:[nfsLibEntry]
 		call	PROCCALLFIXEDORMOVABLE_PASCAL
 		pop	bx, cx
 		segmov	ds, dgroup, ax
 		lea	di, ss:[frame]
 		tst	ss:[di].HFF_result
 		jnz	nextDrive
-		call	NfsFsSendNotifications
+		call	NfsSendNotifications
 		jmp	pollLoop
 nextDrive:
-		add	bx, size NfsFsDrive
+		add	bx, size NfsDrive
 		loop	driveLoop
 done:
 		.leave
 		ret
-NfsFsPollChanges endp
+NfsPollChanges endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFsCurDirId
+		NfsCurDirId
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Fetch the ID of the thread's current directory and
@@ -275,36 +275,36 @@ RETURN:		dx:ax	= directory ID
 DESTROYED:	nothing
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFsCurDirId	proc	near
+NfsCurDirId	proc	near
 		uses	bx, ds
 		.enter
 		mov	bx, ss:[TPD_curPath]
 		call	MemLock
 		mov	ds, ax
 		mov	cx, ds:[FP_pathInfo]
-		mov	ax, ({NfsFsPathPrivate}ds:[FP_private]).HFPP_dirId.low
-		mov	dx, ({NfsFsPathPrivate}ds:[FP_private]).HFPP_dirId.high
+		mov	ax, ({NfsPathPrivate}ds:[FP_private]).HFPP_dirId.low
+		mov	dx, ({NfsPathPrivate}ds:[FP_private]).HFPP_dirId.high
 		call	MemUnlock
 		.leave
 		ret
-NfsFsCurDirId	endp
+NfsCurDirId	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFsPrepDisk
+		NfsPrepDisk
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Store the volume, disk handle and drive status in a
 		frame (the latter two for FEA_DISK and FEA_DRIVE_STATUS).
 CALLED BY:	INTERNAL
-PASS:		ss:di	= NfsFsFrame
+PASS:		ss:di	= NfsFrame
 		es:si	= DiskDesc
 RETURN:		HFF_volume, HFF_disk, HFF_driveStatus set
-		(HFF_volume = -1 if the drive isn't ours: nfslib fails)
+		(HFF_volume = -1 if the drive isn't ours: nfs4 fails)
 DESTROYED:	nothing
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFsPrepDisk	proc	near
+NfsPrepDisk	proc	near
 		uses	ax, bx, ds
 		.enter
 		mov	ss:[di].HFF_disk, si
@@ -312,7 +312,7 @@ NfsFsPrepDisk	proc	near
 		mov	ax, es:[bx].DSE_status
 		mov	ss:[di].HFF_driveStatus, ax
 		mov	ax, -1
-		call	NfsFsFindDrive		; ds:bx <- our entry
+		call	NfsFindDrive		; ds:bx <- our entry
 		jc	haveVolume
 		mov	ds:[bx].HFD_disk, si	; for change notifications
 		mov	ax, ds:[bx].HFD_volume
@@ -320,36 +320,36 @@ haveVolume:
 		mov	ss:[di].HFF_volume, ax
 		.leave
 		ret
-NfsFsPrepDisk	endp
+NfsPrepDisk	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFsFindDrive
+		NfsFindDrive
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Find our table entry for a drive.
 CALLED BY:	INTERNAL
 PASS:		bx	= DriveStatusEntry offset
 RETURN:		carry clear if found:
-			ds:bx	= NfsFsDrive
+			ds:bx	= NfsDrive
 		carry set if not one of ours
 DESTROYED:	nothing else
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFsFindDrive	proc	near
+NfsFindDrive	proc	near
 		uses	ax, cx
 		.enter
 		segmov	ds, dgroup, ax
 		mov	ax, bx
-		mov	bx, offset nfsfsDrives
-		mov	cx, NFSFS_MAX_DRIVES
+		mov	bx, offset nfsDrives
+		mov	cx, NFS_MAX_DRIVES
 findLoop:
 		tst	ds:[bx].HFD_dse
 		jz	next
 		cmp	ds:[bx].HFD_dse, ax
 		je	found
 next:
-		add	bx, size NfsFsDrive
+		add	bx, size NfsDrive
 		loop	findLoop
 		stc
 		jmp	done
@@ -358,16 +358,16 @@ found:
 done:
 		.leave
 		ret
-NfsFsFindDrive	endp
+NfsFindDrive	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFsPrepPath
+		NfsPrepPath
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Store a path and its context in a frame.
 CALLED BY:	INTERNAL
-PASS:		ss:di	= NfsFsFrame
+PASS:		ss:di	= NfsFrame
 		ds:dx	= path (absolute if it starts with a backslash,
 			  else relative to the thread's current directory)
 		es:si	= DiskDesc
@@ -376,15 +376,15 @@ RETURN:		HFF_ds, HFF_dx, HFF_dirId, HFF_pathInfo, HFF_disk,
 DESTROYED:	nothing
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFsPrepPath	proc	near
+NfsPrepPath	proc	near
 		uses	ax, bx, cx, dx
 		.enter
 		mov	ss:[di].HFF_ds, ds
 		mov	ss:[di].HFF_dx, dx
-		call	NfsFsPrepDisk
+		call	NfsPrepDisk
 		mov	bx, dx
 		push	ds:[bx]			; first character
-		call	NfsFsCurDirId		; dx:ax <- dir, cx <- path info
+		call	NfsCurDirId		; dx:ax <- dir, cx <- path info
 		mov	ss:[di].HFF_pathInfo, cx
 		pop	bx
 		cmp	bl, C_BACKSLASH
@@ -394,21 +394,21 @@ NfsFsPrepPath	proc	near
 done:
 		.leave
 		ret
-NfsFsPrepPath	endp
+NfsPrepPath	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFsSendNotifications
+		NfsSendNotifications
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Generate the file-change notifications nfslib asked for.
-CALLED BY:	INTERNAL, after a successful NfsFsCallFrame
-PASS:		ss:di	= NfsFsFrame (HFF_disk set by NfsFsPrepDisk)
+SYNOPSIS:	Generate the file-change notifications nfs4 asked for.
+CALLED BY:	INTERNAL, after a successful NfsCallFrame
+PASS:		ss:di	= NfsFrame (HFF_disk set by NfsPrepDisk)
 RETURN:		nothing
 DESTROYED:	nothing (flags preserved)
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFsSendNotifications	proc	near
+NfsSendNotifications	proc	near
 		uses	ax, bx, cx, dx, si, ds
 		.enter
 		pushf
@@ -435,15 +435,15 @@ done:
 		popf
 		.leave
 		ret
-NfsFsSendNotifications	endp
+NfsSendNotifications	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		NfsFsNotifyOpenClose
+		NfsNotifyOpenClose
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Generate FCNT_OPEN or FCNT_CLOSE if someone asked for them.
-CALLED BY:	NfsFSAllocOp, NfsFSHandleOp
+CALLED BY:	NfsAllocOp, NfsHandleOp
 PASS:		ax	= FCNT_OPEN or FCNT_CLOSE
 		cx:dx	= file ID
 		si	= disk handle
@@ -451,7 +451,7 @@ RETURN:		nothing
 DESTROYED:	nothing (flags preserved)
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-NfsFsNotifyOpenClose	proc	near
+NfsNotifyOpenClose	proc	near
 		uses	ax, bx, cx, dx
 		.enter
 		pushf
@@ -462,6 +462,6 @@ done:
 		popf
 		.leave
 		ret
-NfsFsNotifyOpenClose	endp
+NfsNotifyOpenClose	endp
 
 Resident	ends
