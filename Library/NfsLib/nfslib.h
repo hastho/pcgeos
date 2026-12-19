@@ -196,6 +196,8 @@ typedef WordFlags NfsNameFlags;
 #define NFS_NAMES_LOWER     2       /* with _DOS: lower case, not upper */
 #define NFS_NAMES_ANY_CASE  4       /* with _DOS: show all items, not only
                                      * those in the case of new names */
+#define NFS_NAMES_CODE_PAGE 8       /* new names in the DOS code page (for
+                                     * mars_nwe), not in UTF-8 */
 
 typedef struct {
     byte                    NV_valid;   /* the INI line was usable */
@@ -262,7 +264,6 @@ NfsEntry *NfsListingNext(MemHandle *mh, NfsEntry *e);
 void NfsListingInvalidate(word vol, dword dirId, dword itemId);
 void NfsForgetDirs(word vol, const char *rel);
 void NfsDosNameOf(const char *host, char *out);
-void NfsEncodeName(const char *geosName, char *out);
 word NfsMakeHostName(word vol, const char *parentRel, const char *geosName,
                      Boolean native, const char *self, char *host);
 const char *NfsDirFile(word vol);

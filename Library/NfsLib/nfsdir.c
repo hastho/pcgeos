@@ -21,8 +21,8 @@
  *      request (NfsDirBegin). The paths they keep are chunks of one
  *      LMem block, as long as they need to be (NfsStrSet).
  *
- *      Code resources: request state, IDs and names (nfsdir_TEXT),
- *      listings and path lookup (nfslist_TEXT), server changes
+ *      Code resources: request state and IDs (nfsdir_TEXT), names
+ *      (nfsname_TEXT), listings and path lookup (nfslist_TEXT), server changes
  *      (nfswatch_TEXT). Watcom can't select its default segment
  *      (nfsdir_TEXT) again: glue then gets two segments of that name.
  *
@@ -147,39 +147,6 @@ static char
 NfsUpper(char c)
 {
     return (c >= 'a' && c <= 'z') ? c - 'a' + 'A' : c;
-}
-
-/* Letters of s to the case of new names in a volume with NFS_NAMES_DOS */
-static void
-NfsSetCase(word vol, char *s)
-{
-    Boolean lower = (nfsVolumes[vol].NV_flags & NFS_NAMES_LOWER) != 0;
-
-    for (; *s; s++) {
-        if (!lower) {
-            *s = NfsUpper(*s);
-        } else if (*s >= 'A' && *s <= 'Z') {
-            *s += 'a' - 'A';
-        }
-    }
-}
-
-/* Is a server name hidden, because it isn't in the case of new names? */
-static Boolean
-NfsIsHidden(word vol, const char *host)
-{
-    NfsNameFlags flags = nfsVolumes[vol].NV_flags;
-    char first = (flags & NFS_NAMES_LOWER) ? 'A' : 'a';
-
-    if ((flags & (NFS_NAMES_DOS | NFS_NAMES_ANY_CASE)) != NFS_NAMES_DOS) {
-        return FALSE;
-    }
-    for (; *host; host++) {
-        if (*host >= first && *host <= first + 25) {
-            return TRUE;
-        }
-    }
-    return FALSE;
 }
 
 /* The file with the GEOS header of a directory.
@@ -386,23 +353,118 @@ NfsDirRel(word vol, dword id, char *rel)
 /***********************************************************************
  *      Names
  ***********************************************************************/
+#pragma code_seg("nfsname_TEXT")
+
+/*
+ * Server names are bytes; nothing tells their character set. Samba and
+ * Linux programs write UTF-8, mars_nwe and old Samba versions the code page
+ * of DOS, also in the same directory. So each name is taken as UTF-8 if it
+ * is valid UTF-8, else as DOS code page: German umlauts in a DOS code page
+ * are never valid UTF-8. New names are UTF-8, or with
+ * NFS_NAMES_CODE_PAGE in the DOS code page.
+ */
+static const word nfsUnicode[0x80] = {  /* GEOS characters from 0x80 on */
+#include <Internal/geosUnicode.h>
+};
+
+/* Character beyond ASCII at s and its length; 0 if it isn't valid UTF-8,
+ * 0xfffd for those beyond 0xffff */
+static word
+NfsUtf8Char(const char *s, word *len)
+{
+    byte c = *s;
+    dword code;
+    word i, more;
+
+    if (c >= 0xc2 && c <= 0xdf) {
+        more = 1;
+        code = c & 0x1f;
+    } else if (c >= 0xe0 && c <= 0xef) {
+        more = 2;
+        code = c & 0x0f;
+    } else if (c >= 0xf0 && c <= 0xf4) {
+        more = 3;
+        code = c & 0x07;
+    } else {
+        return 0;
+    }
+    for (i = 1; i <= more; i++) {
+        c = s[i];
+        if ((c & 0xc0) != 0x80) {
+            return 0;
+        }
+        code = (code << 6) | (c & 0x3f);
+    }
+    /* Longer than needed, or half of a UTF-16 pair */
+    if ((more == 2 && (code < 0x800 || (code >= 0xd800 && code < 0xe000))) ||
+        (more == 3 && (code < 0x10000UL || code > 0x10ffffUL))) {
+        return 0;
+    }
+    *len = more + 1;
+    return more == 3 ? 0xfffd : (word)code;
+}
+
+/* Has a name characters beyond ASCII, all of them valid UTF-8? */
+static Boolean
+NfsIsUtf8(const char *s)
+{
+    Boolean found = FALSE;
+    word len;
+
+    while (*s) {
+        len = 1;
+        if (*s & 0x80) {
+            if (NfsUtf8Char(s, &len) == 0) {
+                return FALSE;
+            }
+            found = TRUE;
+        }
+        s += len;
+    }
+    return found;
+}
+
+/* GEOS character of a Unicode character beyond ASCII, 0 if none.
+ * ATTENTION: a letter with a separate accent (macOS writes such names) is
+ * not put together. */
+static byte
+NfsFromUnicode(word code)
+{
+    word i;
+
+    for (i = 0; i < 0x80; i++) {
+        if (nfsUnicode[i] == code) {
+            return (byte)(0x80 + i);
+        }
+    }
+    return 0;
+}
+
+/* Character of the DOS code page for a GEOS character beyond ASCII, 0 if
+ * none */
+static byte
+NfsToCodePage(byte c)
+{
+    byte d = (byte)LocalGeosToDosChar(c, 0);
+
+    return d >= 0x80 ? d : 0;
+}
+
 /* GEOS name of a server name, uncut. Returns TRUE if a character had
- * no GEOS equivalent (shown as '_').
- * ATTENTION: UTF-8 characters beyond ASCII are not mapped to the GEOS
- * character set yet; the upgrade path is a table made from
- * Include/char.def, as the host file system has. */
+ * no GEOS equivalent (shown as '_'). */
 static Boolean
 NfsDecodeName(const char *host, char *out, word outSize)
 {
-    Boolean lossy = FALSE;
-    word n = 0;
+    Boolean lossy = FALSE, utf8 = NfsIsUtf8(host);
+    word n = 0, len;
     byte c, v;
     int k;
 
-    while ((c = *host++) != 0 && n < outSize - 1) {
-        if (c == '%' && host[0] && host[1]) {
+    while ((c = *host) != 0 && n < outSize - 1) {
+        len = 1;
+        if (c == '%' && host[1] && host[2]) {
             v = 0;
-            for (k = 0; k < 2; k++) {
+            for (k = 1; k <= 2; k++) {
                 c = NfsUpper(host[k]);
                 if (c >= '0' && c <= '9') {
                     v = (v << 4) | (c - '0');
@@ -412,27 +474,54 @@ NfsDecodeName(const char *host, char *out, word outSize)
                     break;
                 }
             }
-            if (k == 2 && v) {
+            if (k == 3 && v) {
                 out[n++] = v;
-                host += 2;
+                host += 3;
                 continue;
             }
             c = '%';
-        }
-        if (c >= 0x80) {
-            while ((*host & 0xc0) == 0x80) {
-                host++;             /* rest of the UTF-8 character */
-            }
-            c = '_';
-            lossy = TRUE;
+        } else if (c >= 0x80) {
+            c = utf8 ? NfsFromUnicode(NfsUtf8Char(host, &len)) :
+                (byte)LocalDosToGeosChar(c, 0);
         } else if (c < ' ' || c == 0x7f || c == '\\') {
+            c = 0;
+        }
+        if (c == 0) {
             c = '_';
             lossy = TRUE;
         }
         out[n++] = c;
+        host += len;
     }
     out[n] = 0;
     return lossy;
+}
+
+/* A GEOS name to the case of new names in a volume with NFS_NAMES_DOS */
+static void
+NfsSetCase(word vol, char *geosName)
+{
+    if (nfsVolumes[vol].NV_flags & NFS_NAMES_LOWER) {
+        LocalDowncaseString(geosName, 0);
+    } else {
+        LocalUpcaseString(geosName, 0);
+    }
+}
+
+/* Is a server name hidden, because it isn't in the case of new names? */
+static Boolean
+NfsIsHidden(word vol, const char *host)
+{
+    char name[256], cased[256];
+
+    if ((nfsVolumes[vol].NV_flags & (NFS_NAMES_DOS | NFS_NAMES_ANY_CASE)) !=
+        NFS_NAMES_DOS) {
+        return FALSE;
+    }
+    NfsDecodeName(host, name, sizeof(name));
+    strcpy(cased, name);
+    NfsSetCase(vol, cased);
+    return strcmp(name, cased) != 0;
 }
 
 /* Cut a name to 32 chars: base + "~HHHHHH" + extension */
@@ -521,18 +610,33 @@ NfsDosNameOf(const char *host, char *out)
     }
 }
 
-/* Server name for a GEOS name: "%XX" for the characters the server or
- * other clients can't take, a leading '.' (hidden) and a trailing '.'
- * or ' ' (Windows). out needs 3 * length + 1 chars.
- * ATTENTION: GEOS characters beyond ASCII become "%XX" too, not UTF-8;
- * the upgrade path is the GEOS -> Unicode table (see NfsDecodeName). */
-void
-NfsEncodeName(const char *geosName, char *out)
+/* NfsEncodeName: characters beyond ASCII in the DOS code page or in
+ * UTF-8; as "%XX" if it doesn't have them, or if ascii is TRUE */
+static void
+NfsEncode(const char *geosName, char *out, Boolean codePage, Boolean ascii)
 {
-    byte c;
     const char *p;
+    byte c, d;
+    word code;
 
     for (p = geosName; (c = *p) != 0; p++) {
+        if (c >= 0x80 && !ascii) {
+            if (codePage) {
+                if ((d = NfsToCodePage(c)) != 0) {
+                    *out++ = d;
+                    continue;
+                }
+            } else if ((code = nfsUnicode[c - 0x80]) != 0) {
+                if (code < 0x800) {
+                    *out++ = 0xc0 | (code >> 6);
+                } else {
+                    *out++ = 0xe0 | (code >> 12);
+                    *out++ = 0x80 | ((code >> 6) & 0x3f);
+                }
+                *out++ = 0x80 | (code & 0x3f);
+                continue;
+            }
+        }
         if (c < ' ' || c >= 0x7f || strchr("\\/:*?\"<>|%", c) ||
             (p == geosName && c == '.') ||
             (p[1] == 0 && (c == '.' || c == ' '))) {
@@ -544,6 +648,33 @@ NfsEncodeName(const char *geosName, char *out)
         }
     }
     *out = 0;
+}
+
+/* Server name for a GEOS name: "%XX" for the characters the server or
+ * other clients can't take, a leading '.' (hidden), a trailing '.' or
+ * ' ' (Windows), and those the character set of new names doesn't have.
+ * out needs 3 * length + 1 chars. */
+static void
+NfsEncodeName(word vol, const char *geosName, char *out)
+{
+    Boolean codePage = (nfsVolumes[vol].NV_flags & NFS_NAMES_CODE_PAGE) != 0;
+
+    NfsEncode(geosName, out, codePage, FALSE);
+    if (codePage && NfsIsUtf8(out)) {
+        NfsEncode(geosName, out, TRUE, TRUE);   /* it would be read as UTF-8 */
+    }
+}
+
+/* Are two server names the same, if case doesn't count for ASCII
+ * letters? (Other bytes: the character set isn't known.) */
+static Boolean
+NfsSameHost(const char *a, const char *b)
+{
+    while (*a && NfsUpper(*a) == NfsUpper(*b)) {
+        a++;
+        b++;
+    }
+    return *a == *b;
 }
 
 /* Does listing mh have an item with this GEOS name (if not NULL) or
@@ -561,7 +692,7 @@ NfsNameTaken(MemHandle mh, const char *geosName, const char *host,
         }
         if ((geosName &&
              LocalCmpStringsNoCase(e->NE_longName, geosName, 0) == 0) ||
-            LocalCmpStringsNoCase(NFS_ENTRY_NAME(e), host, 0) == 0) {
+            NfsSameHost(NFS_ENTRY_NAME(e), host)) {
             MemUnlock(mh);
             return TRUE;
         }
@@ -569,7 +700,7 @@ NfsNameTaken(MemHandle mh, const char *geosName, const char *host,
     return FALSE;
 }
 
-/* Is it an 8.3 name? Characters beyond ASCII are allowed, as in DOS */
+/* Is it an 8.3 name? Also with characters that the DOS code page has */
 static Boolean
 NfsIsShortName(const char *name)
 {
@@ -577,7 +708,8 @@ NfsIsShortName(const char *name)
     word i;
 
     for (i = 0; name[i]; i++) {
-        ascii[i] = (name[i] & 0x80) ? 'X' : name[i];
+        ascii[i] = !(name[i] & 0x80) ? name[i] :
+                   NfsToCodePage(name[i]) ? 'X' : ' ';
     }
     ascii[i] = 0;
     return NfsToDosName(ascii, dos);
@@ -586,31 +718,33 @@ NfsIsShortName(const char *name)
 /*
  * 8.3 server name that the DOS drivers give a GEOS name which isn't an
  * 8.3 name (DOSVirtGenerateDosName): the first 8 characters, '_' for
- * those DOS doesn't take, and the first free extension from .000 on.
- * ATTENTION: characters beyond ASCII become '_' too, DOS keeps those of
- * its code page.
+ * those DOS doesn't take (and for '%', see NfsEncodeName), and the first
+ * free extension from .000 on.
  */
 static word
 NfsGenerateDosName(word vol, MemHandle mh, const char *geosName,
                    const char *self, char *host)
 {
-    word len = strlen(geosName), i;
+    char base[8 + 1];
+    char *ext;
+    word i;
+    byte c;
 
-    if (len > 8) {
-        len = 8;
+    for (i = 0; i < 8 && (c = geosName[i]) != 0; i++) {
+        base[i] = (c & 0x80 ? NfsToCodePage(c) != 0 :
+                   NfsIsDosChar(c) && c != '%') ? c : '_';
     }
-    for (i = 0; i < len; i++) {
-        host[i] = NfsIsDosChar(geosName[i]) ? geosName[i] : '_';
-    }
-    host[len] = '.';
-    host[len + 4] = 0;
-    NfsSetCase(vol, host);
+    base[i] = 0;
+    NfsSetCase(vol, base);
+    NfsEncodeName(vol, base, host);
+    ext = host + strlen(host);
+    strcpy(ext, ".000");
     for (i = 0; i < 1000; i++) {
-        host[len + 1] = '0' + i / 100;
-        host[len + 2] = '0' + i / 10 % 10;
-        host[len + 3] = '0' + i % 10;
+        ext[1] = '0' + i / 100;
+        ext[2] = '0' + i / 10 % 10;
+        ext[3] = '0' + i % 10;
         if (!NfsNameTaken(mh, NULL, host, self) &&
-            LocalCmpStringsNoCase(host, DIRNAME_FILE, 0) != 0) {
+            !NfsSameHost(host, DIRNAME_FILE)) {
             return 0;
         }
     }
@@ -629,6 +763,7 @@ NfsMakeHostName(word vol, const char *parentRel, const char *geosName,
                 Boolean native, const char *self, char *host)
 {
     MemHandle mh;
+    char name[NFS_LONGNAME + 1];
     word len = strlen(geosName), err;
     Boolean dosNames = (nfsVolumes[vol].NV_flags & NFS_NAMES_DOS) != 0;
     Boolean generate;
@@ -636,8 +771,12 @@ NfsMakeHostName(word vol, const char *parentRel, const char *geosName,
     if (len == 0 || len > NFS_LONGNAME || strchr(geosName, '\\')) {
         return ERROR_INVALID_LONGNAME;
     }
-    NfsEncodeName(geosName, host);
-    if (LocalCmpStringsNoCase(host, DIRNAME_FILE, 0) == 0) {
+    strcpy(name, geosName);
+    if (dosNames) {
+        NfsSetCase(vol, name);
+    }
+    NfsEncodeName(vol, name, host);
+    if (NfsSameHost(host, DIRNAME_FILE)) {
         return ERROR_INVALID_LONGNAME;
     }
     generate = FALSE;
@@ -649,7 +788,6 @@ NfsMakeHostName(word vol, const char *parentRel, const char *geosName,
          * its name */
         generate = !native && (!NfsIsShortName(geosName) ||
                                strchr(host, '%') != NULL);
-        NfsSetCase(vol, host);
     }
     if ((err = NfsListingFind(vol, parentRel, &mh)) != 0) {
         return err;
