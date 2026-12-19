@@ -555,9 +555,11 @@ NfsAssignNames(NfsEntry *e, const byte *header)
         strcpy(e->NE_longName, natural);
     }
     /* ATTENTION: known limitation: no check for two entries with the
-     * same long or DOS name ("a.txt" and "A.TXT", or a server name equal
-     * to the long name of a GEOS file). Both are shown, a lookup finds
-     * the first. The upgrade path is a ~hash name for the later one. */
+     * same long or DOS name (two GEOS files with one long name, or a
+     * server name equal to the long name of a GEOS file). Both are
+     * shown, a lookup finds the first of the best matches (see
+     * NfsFindEntry). The upgrade path is a ~hash name for the later
+     * one. */
     NfsDosNameOf(host, e->NE_dosName);
 }
 
@@ -812,8 +814,10 @@ NfsBuildListing(word vol, const char *rel, MemHandle old, MemHandle *mhOut)
     NfsListingClose(mh);
     status = u->status;
     unfs4_closedir(u, dir);
-    if (status == UNFS4_ERR_CONN) {
-        err = NfsError(ERROR_PATH_NOT_FOUND);   /* frees u */
+    /* Not only a lost connection: a directory the server doesn't let us
+     * read must not look empty, a copy would lose its files silently */
+    if (status) {
+        err = NfsError(ERROR_PATH_NOT_FOUND);   /* may free u */
     }
 
     /* Pass 2: GEOS headers and names */
@@ -889,6 +893,40 @@ NfsListingFind(word vol, const char *rel, MemHandle *mh)
     slot->NLS_refs = 1;
     *mh = newBlock;
     return 0;
+}
+
+/*
+ * May we list directory rel? Returns 0, or the error.
+ * ATTENTION: FileEnum in the kernel loses the errors of a file system
+ * driver (a "test" clears the carry at its label "done"), so a directory
+ * the server doesn't let us read looks empty there. The check is made when
+ * GEOS enters the directory instead, where errors are reported.
+ */
+word
+NfsCheckDir(word vol, const char *rel)
+{
+    struct unfs4_context *u = nfsVolumes[vol].NV_unfs4;
+    struct unfs4_dir *dir;
+    NfsListingSlot *s;
+    dword id = NfsIdFor(vol, rel), now = TimerGetCount();
+    dword status;
+    word i;
+
+    for (i = 0; i < NFS_LISTINGS; i++) {
+        s = &nfsD->DS_listings[i];
+        if (s->NLS_block && s->NLS_vol == vol && s->NLS_dirId == id &&
+            now - s->NLS_built < NFS_LISTING_AGE) {
+            return 0;               /* we have just read it */
+        }
+    }
+    dir = unfs4_opendir(u, rel);
+    if (dir == NULL) {
+        return NfsError(ERROR_PATH_NOT_FOUND);
+    }
+    unfs4_readdir(u, dir);
+    status = u->status;
+    unfs4_closedir(u, dir);
+    return status ? NfsError(ERROR_PATH_NOT_FOUND) : 0;
 }
 
 /*
@@ -1091,8 +1129,11 @@ NfsPollChanges(word vol)
         }
         NfsStrGet(w->NW_rel, rel);
         err = NfsListingFind(vol, rel, &mh);
-        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
-            NfsWatchFree(w);    /* the parent's watch reports it */
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND ||
+            err == ERROR_ACCESS_DENIED) {
+            /* Gone: the parent's watch reports it. Or not readable any
+             * more: the other watches must go on. */
+            NfsWatchFree(w);
             continue;
         }
         if (err) {
@@ -1170,7 +1211,9 @@ NfsListingRelease(MemHandle mh)
 
 /* Find an entry by GEOS name, server name or DOS name (byHost: server
  * name only; aliases FALSE: no DOS names). Copies it to lk->NL_entry
- * and lk->NL_host. */
+ * and lk->NL_host. The server's names are case-sensitive: "a.txt" and
+ * "A.TXT" may both be there, so the best match counts, not the first:
+ * GEOS name, server name, GEOS name ignoring case, DOS name. */
 static Boolean
 NfsFindEntry(MemHandle mh, const char *name, Boolean byHost, Boolean aliases,
              NfsLookup *lk)
@@ -1178,21 +1221,33 @@ NfsFindEntry(MemHandle mh, const char *name, Boolean byHost, Boolean aliases,
     NfsEntry *e;
     char dos[NFS_DOSNAME];
     Boolean isDos = !byHost && aliases && NfsToDosName(name, dos);
-    Boolean found = FALSE;
+    word rank, best = 0;            /* 4 = best match, 0 = none */
 
     for (e = NfsListingNext(&mh, NULL); e; e = NfsListingNext(&mh, e)) {
-        if (strcmp(NFS_ENTRY_NAME(e), name) == 0 ||
-            (!byHost &&
-             (LocalCmpStringsNoCase(e->NE_longName, name, 0) == 0 ||
-              (isDos && memcmp(e->NE_dosName, dos, NFS_DOSNAME) == 0)))) {
+        if (!byHost && strcmp(e->NE_longName, name) == 0) {
+            rank = 4;
+        } else if (strcmp(NFS_ENTRY_NAME(e), name) == 0) {
+            rank = byHost ? 4 : 3;
+        } else if (byHost) {
+            continue;
+        } else if (LocalCmpStringsNoCase(e->NE_longName, name, 0) == 0) {
+            rank = 2;
+        } else if (isDos && memcmp(e->NE_dosName, dos, NFS_DOSNAME) == 0) {
+            rank = 1;
+        } else {
+            continue;
+        }
+        if (rank > best) {
+            best = rank;
             memcpy(&lk->NL_entry, e, sizeof(NfsEntry));
             strcpy(lk->NL_host, NFS_ENTRY_NAME(e));
-            found = TRUE;
-            MemUnlock(mh);
-            break;
+            if (best == 4) {
+                MemUnlock(mh);
+                break;
+            }
         }
     }
-    return found;
+    return best != 0;
 }
 
 /* The entry of a directory itself (rel = its path) */

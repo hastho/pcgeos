@@ -517,10 +517,16 @@ static void
 NfsEntryFromHeader(NfsEntry *e)
 {
     e->NE_hasHeader = TRUE;
+    if (nfsS->NST_hdr[4]) {         /* else it shows the server name */
+        memcpy(e->NE_longName, nfsS->NST_hdr + 4, NFS_LONGNAME);
+        e->NE_longName[NFS_LONGNAME] = 0;
+    }
     memcpy(e->NE_kept, nfsS->NST_hdr + NFS_KEPT_START, NFS_KEPT_SIZE);
     memcpy(e->NE_created, nfsS->NST_hdr + NFS_GFH_CREATED, 4);
     memcpy(e->NE_desktop, nfsS->NST_hdr + NFS_GFH_DESKTOP, 16);
 }
+
+static Boolean NfsRetry(struct unfs4_context *u, word *tries);
 
 /* Write nfsS->NST_hdr to an item: to the open file fh, else to the file rel or
  * for a directory to rel/@DIRNAME.000, which is made if needed */
@@ -531,14 +537,18 @@ NfsWriteHeader(const NfsSource *src)
     uint8_t fh[4 + UNFS4_MAX_FH];
     char rel[NFS_MAX_REL + 1 + 13];
     uint8_t *f = src->NS_fh;
+    word tries = 0;
 
     if (f == NULL) {
         strcpy(rel, src->NS_rel);
         if (src->NS_isDir) {
             strcat(rel, *rel ? "/@DIRNAME.000" : "@DIRNAME.000");
-            if (unfs4_open_fh(u, rel, 0, fh) &&
-                unfs4_open_fh(u, rel, O_CREAT, fh)) {
-                return NfsError(ERROR_ACCESS_DENIED);
+            if (unfs4_open_fh(u, rel, 0, fh)) {
+                while (unfs4_open_fh(u, rel, O_CREAT, fh)) {
+                    if (!NfsRetry(u, &tries)) {
+                        return NfsError(ERROR_ACCESS_DENIED);
+                    }
+                }
             }
         } else if (unfs4_open_fh(u, rel, 0, fh)) {
             return NfsError(ERROR_FILE_NOT_FOUND);
@@ -838,6 +848,12 @@ NfsSetAttr(NfsEntry *e, const NfsSource *src, word attr, const byte *value,
     case FEA_PASSWORD:      off = NFS_GFH_PASSWORD; len = 8; text = TRUE; break;
     case FEA_DESKTOP_INFO:  off = NFS_GFH_DESKTOP;  len = 16; text = TRUE; break;
     case FEA_NAME:
+        /* The GEOS name only, the server name stays: FileCopy copies a
+         * program under its DOS name and sets its long name then */
+        if (size == 0 || value[0] == 0) {
+            return ERROR_INVALID_LONGNAME;
+        }
+        off = 4; len = NFS_LONGNAME + 4; text = TRUE; break;
     case FEA_SIZE:
     case FEA_FILE_ID:
     case FEA_DOS_NAME:
@@ -867,6 +883,13 @@ NfsSetAttr(NfsEntry *e, const NfsSource *src, word attr, const byte *value,
     }
     memset(nfsS->NST_hdr + off, 0, len);
     memcpy(nfsS->NST_hdr + off, value, size);
+    if (attr == FEA_NAME) {
+        /* The caller's buffer may have anything after the null */
+        nfsS->NST_hdr[off + NFS_LONGNAME] = 0;
+        for (size = strlen((char *)nfsS->NST_hdr + off); size < len; size++) {
+            nfsS->NST_hdr[off + size] = 0;
+        }
+    }
     *hdrDirty = TRUE;
     return 0;
 }
@@ -1019,6 +1042,29 @@ NfsIsOpen(word vol, dword id)
     return FALSE;
 }
 
+/*
+ * After a failed request: TRUE if the server asked to try again later, and
+ * we waited for that. *tries starts with 0. A server refuses to open,
+ * delete and rename files for a grace period after its start, 90 s on
+ * Linux (NFS4ERR_GRACE); NFS4ERR_DELAY is for short waits.
+ * ATTENTION: all other requests wait too, as only one is executed at a
+ * time, and the state blocks stay locked. Upgrade path: return to the
+ * driver and wait there.
+ */
+#define NFS_RETRY_TICKS     120     /* 2 s */
+#define NFS_RETRY_MAX       50      /* 100 s in all */
+
+static Boolean
+NfsRetry(struct unfs4_context *u, word *tries)
+{
+    if ((u->status != 10008 && u->status != 10013) ||
+        ++*tries > NFS_RETRY_MAX) {
+        return FALSE;
+    }
+    TimerSleep(NFS_RETRY_TICKS);
+    return TRUE;
+}
+
 static NfsOpenFile *
 NfsFile(word handle)
 {
@@ -1034,7 +1080,7 @@ NfsReadFile(NfsFrame *f, NfsOpenFile *of)
 {
     struct unfs4_context *u = nfsVolumes[of->NO_vol].NV_unfs4;
     byte *buf = NFS_PTR(f->NF_ds, f->NF_dx);
-    word count = f->NF_cx, got = 0, want;
+    word count = f->NF_cx, got = 0, want, tries = 0;
     int32_t n;
 
     if (of->NO_pos >= of->NO_size) {
@@ -1047,6 +1093,9 @@ NfsReadFile(NfsFrame *f, NfsOpenFile *of)
         n = unfs4_pread(u, of->NO_fh, buf + got, want,
                         (int64_t)(of->NO_pos + of->NO_skip));
         if (n < 0) {
+            if (NfsRetry(u, &tries)) {
+                continue;
+            }
             f->NF_ax = got;
             return NfsError(ERROR_READ_FAULT);
         }
@@ -1065,7 +1114,7 @@ NfsWriteFile(NfsFrame *f, NfsOpenFile *of)
 {
     struct unfs4_context *u = nfsVolumes[of->NO_vol].NV_unfs4;
     byte *buf = NFS_PTR(f->NF_ds, f->NF_dx);
-    word count = f->NF_cx, put = 0, want, err = 0;
+    word count = f->NF_cx, put = 0, want, err = 0, tries = 0;
     int32_t n;
 
     if (!of->NO_writable) {
@@ -1076,6 +1125,9 @@ NfsWriteFile(NfsFrame *f, NfsOpenFile *of)
         n = unfs4_pwrite(u, of->NO_fh, buf + put, want,
                          (int64_t)(of->NO_pos + of->NO_skip));
         if (n < 0) {
+            if (NfsRetry(u, &tries)) {
+                continue;
+            }
             err = NfsError(ERROR_WRITE_FAULT);
             break;
         }
@@ -1347,7 +1399,7 @@ NfsCreate(NfsFrame *f, word vol)
     Boolean native = (f->NF_cx & FCF_NATIVE) != 0;
     NfsOpenFile *of;
     NfsEntry *e;
-    word i, err;
+    word i, err, tries = 0;
 
     if (lk->NL_exists) {
         return ERROR_FILE_EXISTS;
@@ -1365,8 +1417,10 @@ NfsCreate(NfsFrame *f, word vol)
         return ERROR_TOO_MANY_OPEN_FILES;
     }
     of = &nfsS->NST_files[i];
-    if (unfs4_open_fh(u, nfsS->NST_newRel, O_CREAT | O_EXCL, of->NO_fh)) {
-        return NfsError(ERROR_PATH_NOT_FOUND);
+    while (unfs4_open_fh(u, nfsS->NST_newRel, O_CREAT | O_EXCL, of->NO_fh)) {
+        if (!NfsRetry(u, &tries)) {
+            return NfsError(ERROR_PATH_NOT_FOUND);
+        }
     }
     NfsListingInvalidate(vol, lk->NL_parentId, 0);
 
@@ -1464,7 +1518,7 @@ NfsDeleteDir(NfsFrame *f, word vol)
     struct unfs4_context *u = nfsVolumes[vol].NV_unfs4;
     NfsListingHeader *lh;
     MemHandle mh;
-    word count, err;
+    word count, err, tries = 0;
 
     if (!(lk->NL_entry.NE_attrs & FA_SUBDIR)) {
         return ERROR_PATH_NOT_FOUND;
@@ -1486,10 +1540,13 @@ NfsDeleteDir(NfsFrame *f, word vol)
      * refuses the directory then, but @DIRNAME.000 is gone already */
     if (lk->NL_entry.NE_hasHeader &&
         NfsJoin(nfsS->NST_newRel, lk->NL_rel, "@DIRNAME.000") == 0) {
-        unfs4_unlink(u, nfsS->NST_newRel);
+        while (unfs4_unlink(u, nfsS->NST_newRel) && NfsRetry(u, &tries)) {
+        }
     }
-    if (unfs4_rmdir(u, lk->NL_rel)) {
-        return NfsError(ERROR_PATH_NOT_FOUND);
+    while (unfs4_rmdir(u, lk->NL_rel)) {
+        if (!NfsRetry(u, &tries)) {
+            return NfsError(ERROR_PATH_NOT_FOUND);
+        }
     }
     NfsForgetDirs(vol, lk->NL_rel);
     NfsListingInvalidate(vol, lk->NL_entry.NE_id, 0);
@@ -1502,6 +1559,8 @@ static word
 NfsDeleteFile(NfsFrame *f, word vol)
 {
     NfsLookup *lk = &nfsS->NST_lookup;
+    struct unfs4_context *u = nfsVolumes[vol].NV_unfs4;
+    word tries = 0;
 
     if (lk->NL_entry.NE_attrs & FA_SUBDIR) {
         return ERROR_ACCESS_DENIED;
@@ -1512,11 +1571,28 @@ NfsDeleteFile(NfsFrame *f, word vol)
     if (lk->NL_entry.NE_attrs & FA_RDONLY) {
         return ERROR_ACCESS_DENIED;
     }
-    if (unfs4_unlink(nfsVolumes[vol].NV_unfs4, lk->NL_rel)) {
-        return NfsError(ERROR_FILE_NOT_FOUND);
+    while (unfs4_unlink(u, lk->NL_rel)) {
+        if (!NfsRetry(u, &tries)) {
+            return NfsError(ERROR_FILE_NOT_FOUND);
+        }
     }
     NfsListingInvalidate(vol, lk->NL_parentId, 0);
     NfsNotify(f, FCNT_DELETE, lk->NL_entry.NE_id, NULL);
+    return 0;
+}
+
+/* Rename or move rel to nfsS->NST_newRel on the server */
+static word
+NfsServerRename(word vol, const char *rel)
+{
+    struct unfs4_context *u = nfsVolumes[vol].NV_unfs4;
+    word tries = 0;
+
+    while (unfs4_rename(u, rel, nfsS->NST_newRel)) {
+        if (!NfsRetry(u, &tries)) {
+            return NfsError(ERROR_FILE_NOT_FOUND);
+        }
+    }
     return 0;
 }
 
@@ -1548,8 +1624,8 @@ NfsRename(NfsFrame *f, word vol)
         return ERROR_PATH_TOO_LONG;
     }
     if (strcmp(nfsS->NST_newRel, lk->NL_rel) != 0 &&
-        unfs4_rename(nfsVolumes[vol].NV_unfs4, lk->NL_rel, nfsS->NST_newRel)) {
-        return NfsError(ERROR_FILE_NOT_FOUND);
+        (err = NfsServerRename(vol, lk->NL_rel)) != 0) {
+        return err;
     }
     NfsAfterMove(vol, lk, nfsS->NST_newRel, newName);
     NfsNotify(f, FCNT_RENAME, e->NE_id, newName);
@@ -1591,9 +1667,8 @@ NfsMove(NfsFrame *f, word vol)
     if (NfsJoin(nfsS->NST_newRel, dst->NL_parentRel, nfsS->NST_host)) {
         return ERROR_PATH_TOO_LONG;
     }
-    if (unfs4_rename(nfsVolumes[vol].NV_unfs4, src->NL_rel,
-                     nfsS->NST_newRel)) {
-        return NfsError(ERROR_FILE_NOT_FOUND);
+    if ((err = NfsServerRename(vol, src->NL_rel)) != 0) {
+        return err;
     }
     NfsAfterMove(vol, src, nfsS->NST_newRel, dst->NL_last);
     NfsListingInvalidate(vol, dst->NL_parentId, 0);
@@ -1627,6 +1702,9 @@ NfsPathOp(NfsFrame *f, word vol)
     case NFF_CUR_PATH_SET:
         if (!lk->NL_exists || !(lk->NL_entry.NE_attrs & FA_SUBDIR)) {
             return ERROR_PATH_NOT_FOUND;
+        }
+        if ((err = NfsCheckDir(vol, lk->NL_rel)) != 0) {
+            return err;
         }
         NfsRememberDir(vol, lk->NL_entry.NE_id, lk->NL_rel);
         NfsIdOut(f, lk->NL_entry.NE_id);

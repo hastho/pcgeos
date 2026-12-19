@@ -242,6 +242,7 @@ word NfsLookupPath(word vol, dword baseId, const char *path,
                    Boolean finalAlias, NfsLookup *lk);
 word NfsListingFind(word vol, const char *rel, MemHandle *mh);
 void NfsListingRelease(MemHandle mh);
+word NfsCheckDir(word vol, const char *rel);
 NfsEntry *NfsListingNext(MemHandle *mh, NfsEntry *e);
 void NfsListingInvalidate(word vol, dword dirId, dword itemId);
 void NfsForgetDirs(word vol, const char *rel);
