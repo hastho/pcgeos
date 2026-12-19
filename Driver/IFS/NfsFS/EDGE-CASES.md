@@ -61,6 +61,10 @@ page. Thus files from Samba, Linux and mars_nwe can be in the same folder.
 |---|---|---|---|---|---|
 | C1 | DHCP reply shorter than 300 bytes | Address accepted | The TCP/IP driver rejected it. Fixed in `305987942`, drive opens in about 3 s | PASS | 2026-12-19 |
 | C2 | No DHCP server answers | Error after a short time | `LinkOpenLink` has no timeout, the 10 s `NFS_TIMEOUT` does not apply | CODE | 2026-12-19 |
+| C3 | The server does not export to the network of the client | Error message | Found on a real PC: the window of the drive closed at once, without a message. `FolderSetPath` and `FolderScan` in the file manager dropped the error. Corrected: "Unable to locate this drive" (FM-04). GeoWrite was correct before. When the server allows the client, the drive opens without a restart of GEOS. Test: a tunnel to pi3, which the server sees as 127.0.0.1 | PASS | 2026-12-19 |
+| C4 | The exported folder does not exist on the server | Error message | FM-04, as C3 | PASS | 2026-12-19 |
+| C5 | The connection is lost while a window is open: open a folder, `Rescan` | Error message | FM-04. After `Rescan` the window of the folder closes. When the connection is there again, the windows work without a restart | PASS | 2026-12-19 |
+| C6 | No computer has the IP address of the server | Error message after about 10 s | GEOS does not come back (more than 8 minutes). `SocketDataConnect` (`socketConnection.asm`) waits without a limit: the TCP/IP driver gets the 10 s from `NFS_TIMEOUT`, but does not report that the time is over. Not a fault of nfsfs | FAIL | 2026-12-19 |
 
 ## File data
 
@@ -69,7 +73,8 @@ page. Thus files from Samba, Linux and mars_nwe can be in the same folder.
 | D1 | Copy NFS to NFS, sizes 0, 511, 512, 513, 8191, 8192, 65537 bytes | Identical | Identical (`cmp`) | PASS | 2026-12-19 |
 | D2 | Copy NFS to NFS, GEOS document of 608888 bytes | Identical | Identical (`cmp`) | PASS | 2026-12-19 |
 | D3 | Copy NFS to NFS, GEOS program | Identical, with the long name | Identical, with the long name "EC Text Library". Before the correction the copy had the long name `TEXTEC.GEO`: the driver refused `FEA_NAME`, which `FileCopy` sets after it copies a program. The server name changes from `textec.geo` to `TEXTEC.GEO` | PASS | 2026-12-19 |
-| D4 | Speed of a large copy | Near the network speed | About 2 KB/s. The driver waits 1 to 5 s in `SocketRecv` in the middle of an 8 KB read reply. The server sent all data. The cause is probably a lost packet between the 86Box NAT and GEOS | FAIL | 2026-12-19 |
+| D4 | Speed of a large copy | Near the network speed | About 2 KB/s. The driver waits 1 to 5 s in `SocketRecv` in the middle of an 8 KB read reply. The server sent all data. The cause is probably a lost packet between the 86Box NAT and GEOS. The NC build is not faster (1.7 KB/s). A real PC writes about 37 KB/s, see the last row of this table | FAIL | 2026-12-19 |
+| D5 | Speed on a real PC: copy a 1 MB file from C: to NFS (386DX-25, 8 MB, Novell NE2000, NC build) | Near the network speed | About 28 s, 37 KB/s | PASS | 2026-12-19 |
 
 ## Names on the server, shown in GEOS
 
@@ -129,7 +134,7 @@ in `@DIRNAME.000`. The NFS driver always stores the long name as the server name
 
 | ID | Case | Expected | Result | Status | Date |
 |---|---|---|---|---|---|
-| P1 | Folder that the server does not let us read (mode 000) | Error message | Copy: message FM-02 ("Could not find the requested folder") and the copy stops; an empty folder with this name stays at the destination. Open: the window closes again, but there is no message. Before the correction the folder looked empty and a copy lost its content silently. The driver makes the check when GEOS enters the folder (`NfsCheckDir`), because `FileEnum` in the kernel loses the errors of all file system drivers. Necessary too: the correction of the error exit of `FileCopyMoveDir` in the file manager, which stopped GEOS with KR-06 | LIMIT | 2026-12-19 |
+| P1 | Folder that the server does not let us read (mode 000) | Error message | Open: message FM-03 ("dir-noaccess cannot be accessed"), with the correction of C3; before, the window closed without a message. Copy: message FM-02 ("Could not find the requested folder") and the copy stops; an empty folder with this name stays at the destination. Before the correction the folder looked empty and a copy lost its content silently. The driver makes the check when GEOS enters the folder (`NfsCheckDir`), because `FileEnum` in the kernel loses the errors of all file system drivers. Necessary too: the correction of the error exit of `FileCopyMoveDir` in the file manager, which stopped GEOS with KR-06 | LIMIT | 2026-12-19 |
 | P2 | File without read permission (mode 000), owner is the export user | Server decides | Readable: knfsd lets the owner read | PASS | 2026-12-19 |
 | P3 | Read-only file (mode 444) | Read-only in GEOS | Copied to C: with the read-only attribute | PASS | 2026-12-19 |
 | P4 | Read-only export: list, open and save a file | Open is possible, save gives an error | The file opens. Save gives "Unable to write to file", then DC-12. The file on the server does not change. DC-12 shows error #20, not #19 (write protected), because the text editor writes over the error code. "Discard Changes" lets the user close the file | PASS | 2026-12-19 |
