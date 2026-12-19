@@ -111,6 +111,13 @@ typedef struct {
     byte        NST_value[NFS_HEADER_SIZE];
 } NfsState;
 
+/* GEOS tries to open a drive several times before it shows an error.
+ * If the server does not answer, only the first try waits for it: the
+ * next ones fail at once for NFS_RETRY_DELAY. A try that fails sooner
+ * than NFS_SLOW_CONNECT (refused, not exported) is not remembered. */
+#define NFS_SLOW_CONNECT    (2 * 60)    /* ticks */
+#define NFS_RETRY_DELAY     (15 * 60)
+
 NfsVolume nfsVolumes[NFS_MAX_VOLUMES];
 NfsVolume *nfsCurVol;
 
@@ -370,21 +377,14 @@ NfsLockConnections(Boolean lock)
     }
 }
 
-/* Make sure volume vol is connected and mounted; it becomes nfsCurVol */
-word
-NfsConnectVolume(word vol)
+/* Connect nfsCurVol to its server and mount the export */
+static word
+NfsMountVolume(void)
 {
-    NfsVolume *v = &nfsVolumes[vol];
+    NfsVolume *v = nfsCurVol;
     struct unfs4_context *u;
     char path[NFS_MAX_REL + 1];
 
-    if (vol >= nfsVolCount || !v->NV_valid) {
-        return ERROR_DISK_UNAVAILABLE;
-    }
-    nfsCurVol = v;
-    if (v->NV_unfs4) {
-        return 0;
-    }
     u = unfs4_init_context(v->NV_ip, 0, 0);
     if (u == NULL) {
         NfsClose();
@@ -400,6 +400,31 @@ NfsConnectVolume(word vol)
     v->NV_unfs4 = u;
     v->NV_unfs4Block = MemPtrToHandle(u);
     return 0;
+}
+
+/* Make sure volume vol is connected and mounted; it becomes nfsCurVol */
+word
+NfsConnectVolume(word vol)
+{
+    NfsVolume *v = &nfsVolumes[vol];
+    dword start;
+    word err;
+
+    if (vol >= nfsVolCount || !v->NV_valid) {
+        return ERROR_DISK_UNAVAILABLE;
+    }
+    nfsCurVol = v;
+    if (v->NV_unfs4) {
+        return 0;
+    }
+    start = TimerGetCount();
+    if (v->NV_noAnswer && start - v->NV_noAnswerTime < NFS_RETRY_DELAY) {
+        return ERROR_DISK_UNAVAILABLE;
+    }
+    err = NfsMountVolume();
+    v->NV_noAnswerTime = TimerGetCount();
+    v->NV_noAnswer = err && v->NV_noAnswerTime - start > NFS_SLOW_CONNECT;
+    return err;
 }
 
 /* FileError for the status of the last NFS call. dflt is used for

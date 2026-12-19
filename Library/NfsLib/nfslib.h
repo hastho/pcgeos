@@ -210,6 +210,9 @@ typedef struct {
                                          * so only during a request */
     MemHandle               NV_unfs4Block;  /* locked during a request */
     word                    NV_socket;  /* Socket, 0 if none */
+    Boolean                 NV_noAnswer;    /* the last try to connect
+                                             * ended by a timeout... */
+    dword                   NV_noAnswerTime;    /* ...at this time */
 } NfsVolume;
 
 extern NfsVolume nfsVolumes[NFS_MAX_VOLUMES];

@@ -64,10 +64,11 @@ page. Thus files from Samba, Linux and mars_nwe can be in the same folder.
 | C3 | The server does not export to the network of the client | Error message | Found on a real PC: the window of the drive closed at once, without a message. `FolderSetPath` and `FolderScan` in the file manager dropped the error. Corrected: "Unable to locate this drive" (FM-04). GeoWrite was correct before. When the server allows the client, the drive opens without a restart of GEOS. Test: a tunnel to pi3, which the server sees as 127.0.0.1 | PASS | 2026-12-19 |
 | C4 | The exported folder does not exist on the server | Error message | FM-04, as C3 | PASS | 2026-12-19 |
 | C5 | The connection is lost while a window is open: open a folder, `Rescan` | Error message | FM-04. After `Rescan` the window of the folder closes. When the connection is there again, the windows work without a restart | PASS | 2026-12-19 |
-| C6 | No computer has the IP address of the server | Error message after about 10 s | FM-04 after 42 s: the file manager tries about 4 times, 10 s each. After OK it is busy for about 9 s more. The other drives work then. Before the correction, GEOS did not come back (more than 8 minutes): the TCP/IP driver did not use the timeout of the caller for the connection. Fixed in `90e49a1c9` | LIMIT | 2026-12-19 |
-| C7 | The address stays silent (192.0.2.1) | Error message after about 10 s | FM-04 after 43 s, as C6 | LIMIT | 2026-12-19 |
+| C6 | No computer has the IP address of the server | Error message after about 10 s | FM-04 after 11 s. The other drives work then. Before the correction, GEOS did not come back (more than 8 minutes): the TCP/IP driver did not use the timeout of the caller for the connection. Fixed in `90e49a1c9`. Then the message came after 42 s, because GEOS tries about 4 times. Now nfslib does not try again for 15 s after a server did not answer. If the user selects OK later than that, GEOS is busy for about 9 s more | PASS | 2026-12-19 |
+| C7 | The address stays silent (192.0.2.1) | Error message after about 10 s | FM-04 after 11 s, as C6 | PASS | 2026-12-19 |
 | C8 | No NFS server on the computer: the connection is refused | Error message | FM-04 after 0.5 s | PASS | 2026-12-19 |
-| C9 | Open a folder after 22 s without traffic | The folder opens | The folder opens in 0.5 s | PASS | 2026-12-19 |
+| C9 | The server refuses the connection, then allows it, and the user tries again at once | The drive opens | The drive opens in 0.8 s: nfslib remembers only a server that does not answer | PASS | 2026-12-19 |
+| C10 | Open a folder after 22 s without traffic | The folder opens | The folder opens in 0.5 s | PASS | 2026-12-19 |
 
 ## File data
 
