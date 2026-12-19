@@ -49,6 +49,7 @@
 #define NFS_DIRS            48
 
 #define DIRNAME_FILE        "@DIRNAME.000"
+#define DIRNAME_FILE_LOWER  "@dirname.000"
 
 typedef struct {
     MemHandle   NLS_block;          /* 0 if free */
@@ -146,6 +147,51 @@ static char
 NfsUpper(char c)
 {
     return (c >= 'a' && c <= 'z') ? c - 'a' + 'A' : c;
+}
+
+/* Letters of s to the case of new names in a volume with NFS_NAMES_DOS */
+static void
+NfsSetCase(word vol, char *s)
+{
+    Boolean lower = (nfsVolumes[vol].NV_flags & NFS_NAMES_LOWER) != 0;
+
+    for (; *s; s++) {
+        if (!lower) {
+            *s = NfsUpper(*s);
+        } else if (*s >= 'A' && *s <= 'Z') {
+            *s += 'a' - 'A';
+        }
+    }
+}
+
+/* Is a server name hidden, because it isn't in the case of new names? */
+static Boolean
+NfsIsHidden(word vol, const char *host)
+{
+    NfsNameFlags flags = nfsVolumes[vol].NV_flags;
+    char first = (flags & NFS_NAMES_LOWER) ? 'A' : 'a';
+
+    if ((flags & (NFS_NAMES_DOS | NFS_NAMES_ANY_CASE)) != NFS_NAMES_DOS) {
+        return FALSE;
+    }
+    for (; *host; host++) {
+        if (*host >= first && *host <= first + 25) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* The file with the GEOS header of a directory.
+ * ATTENTION: only in the case of new names, also with
+ * NFS_NAMES_ANY_CASE. */
+const char *
+NfsDirFile(word vol)
+{
+    NfsNameFlags flags = nfsVolumes[vol].NV_flags;
+
+    return (flags & NFS_NAMES_DOS) && (flags & NFS_NAMES_LOWER) ?
+           DIRNAME_FILE_LOWER : DIRNAME_FILE;
 }
 
 static Boolean
@@ -500,15 +546,92 @@ NfsEncodeName(const char *geosName, char *out)
     *out = 0;
 }
 
-/* Server name for a new GEOS name in directory parentRel.
- * ERROR_FILE_EXISTS if a file there has that GEOS or server name. */
-word
-NfsMakeHostName(word vol, const char *parentRel, const char *geosName,
-                char *host)
+/* Does listing mh have an item with this GEOS name (if not NULL) or
+ * server name? Case counts not; the item with server name self (if not
+ * NULL) is left out. */
+static Boolean
+NfsNameTaken(MemHandle mh, const char *geosName, const char *host,
+             const char *self)
 {
     NfsEntry *e;
-    MemHandle mh, cur;
+
+    for (e = NfsListingNext(&mh, NULL); e; e = NfsListingNext(&mh, e)) {
+        if (self && strcmp(NFS_ENTRY_NAME(e), self) == 0) {
+            continue;
+        }
+        if ((geosName &&
+             LocalCmpStringsNoCase(e->NE_longName, geosName, 0) == 0) ||
+            LocalCmpStringsNoCase(NFS_ENTRY_NAME(e), host, 0) == 0) {
+            MemUnlock(mh);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* Is it an 8.3 name? Characters beyond ASCII are allowed, as in DOS */
+static Boolean
+NfsIsShortName(const char *name)
+{
+    char ascii[NFS_LONGNAME + 1], dos[NFS_DOSNAME];
+    word i;
+
+    for (i = 0; name[i]; i++) {
+        ascii[i] = (name[i] & 0x80) ? 'X' : name[i];
+    }
+    ascii[i] = 0;
+    return NfsToDosName(ascii, dos);
+}
+
+/*
+ * 8.3 server name that the DOS drivers give a GEOS name which isn't an
+ * 8.3 name (DOSVirtGenerateDosName): the first 8 characters, '_' for
+ * those DOS doesn't take, and the first free extension from .000 on.
+ * ATTENTION: characters beyond ASCII become '_' too, DOS keeps those of
+ * its code page.
+ */
+static word
+NfsGenerateDosName(word vol, MemHandle mh, const char *geosName,
+                   const char *self, char *host)
+{
+    word len = strlen(geosName), i;
+
+    if (len > 8) {
+        len = 8;
+    }
+    for (i = 0; i < len; i++) {
+        host[i] = NfsIsDosChar(geosName[i]) ? geosName[i] : '_';
+    }
+    host[len] = '.';
+    host[len + 4] = 0;
+    NfsSetCase(vol, host);
+    for (i = 0; i < 1000; i++) {
+        host[len + 1] = '0' + i / 100;
+        host[len + 2] = '0' + i / 10 % 10;
+        host[len + 3] = '0' + i % 10;
+        if (!NfsNameTaken(mh, NULL, host, self) &&
+            LocalCmpStringsNoCase(host, DIRNAME_FILE, 0) != 0) {
+            return 0;
+        }
+    }
+    return ERROR_CANNOT_MAP_NAME;
+}
+
+/*
+ * Server name for a new GEOS name in directory parentRel. native: a file
+ * without GEOS header, which can't keep another name than its server
+ * name. self: server name of the item that gets the new name (it stays
+ * in the same directory), or NULL.
+ * ERROR_FILE_EXISTS if a file there has that GEOS or server name.
+ */
+word
+NfsMakeHostName(word vol, const char *parentRel, const char *geosName,
+                Boolean native, const char *self, char *host)
+{
+    MemHandle mh;
     word len = strlen(geosName), err;
+    Boolean dosNames = (nfsVolumes[vol].NV_flags & NFS_NAMES_DOS) != 0;
+    Boolean generate;
 
     if (len == 0 || len > NFS_LONGNAME || strchr(geosName, '\\')) {
         return ERROR_INVALID_LONGNAME;
@@ -517,17 +640,24 @@ NfsMakeHostName(word vol, const char *parentRel, const char *geosName,
     if (LocalCmpStringsNoCase(host, DIRNAME_FILE, 0) == 0) {
         return ERROR_INVALID_LONGNAME;
     }
+    generate = FALSE;
+    if (dosNames) {
+        if (native && !NfsIsShortName(geosName)) {
+            return ERROR_INVALID_LONGNAME;      /* as on DOS drives */
+        }
+        /* "%XX" is too long for 8.3, but a native file has no header for
+         * its name */
+        generate = !native && (!NfsIsShortName(geosName) ||
+                               strchr(host, '%') != NULL);
+        NfsSetCase(vol, host);
+    }
     if ((err = NfsListingFind(vol, parentRel, &mh)) != 0) {
         return err;
     }
-    cur = mh;
-    for (e = NfsListingNext(&cur, NULL); e; e = NfsListingNext(&cur, e)) {
-        if (LocalCmpStringsNoCase(e->NE_longName, geosName, 0) == 0 ||
-            LocalCmpStringsNoCase(NFS_ENTRY_NAME(e), host, 0) == 0) {
-            err = ERROR_FILE_EXISTS;
-            MemUnlock(cur);
-            break;
-        }
+    if (NfsNameTaken(mh, geosName, host, self)) {
+        err = ERROR_FILE_EXISTS;
+    } else if (generate) {
+        err = NfsGenerateDosName(vol, mh, geosName, self, host);
     }
     NfsListingRelease(mh);
     return err;
@@ -697,9 +827,9 @@ NfsReadHeader(struct unfs4_context *u, const char *rel, word want)
 /* Header data of an entry: from the old listing if the file is the
  * same (name, size, time), else from the server. */
 static void
-NfsFillHeader(struct unfs4_context *u, const char *dirRel, NfsEntry *e,
-              MemHandle old)
+NfsFillHeader(word vol, const char *dirRel, NfsEntry *e, MemHandle old)
 {
+    struct unfs4_context *u = nfsVolumes[vol].NV_unfs4;
     NfsEntry *o;
     word got;
     dword rawSize = e->NE_size;
@@ -723,7 +853,8 @@ NfsFillHeader(struct unfs4_context *u, const char *dirRel, NfsEntry *e,
         if (e->NE_attrs & FA_SUBDIR) {
             if (strlen(nfsD->DS_rel) + 1 + sizeof(DIRNAME_FILE) <=
                 sizeof(nfsD->DS_rel)) {
-                strcat(nfsD->DS_rel, "/" DIRNAME_FILE);
+                strcat(nfsD->DS_rel, "/");
+                strcat(nfsD->DS_rel, NfsDirFile(vol));
                 got = NfsReadHeader(u, nfsD->DS_rel, NFS_HEADER_SIZE);
             }
         } else if (rawSize >= NFS_HEADER_SIZE) {
@@ -776,6 +907,7 @@ NfsBuildListing(word vol, const char *rel, MemHandle old, MemHandle *mhOut)
         len = strlen(de->name);
         if (len == 0 || len > 255 || de->name[0] == '.' ||
             LocalCmpStringsNoCase(de->name, DIRNAME_FILE, 0) == 0 ||
+            NfsIsHidden(vol, de->name) ||
             (de->attr.type != NF4REG && de->attr.type != NF4DIR) ||
             NfsJoin(nfsD->DS_rel, rel, de->name)) {
             continue;
@@ -824,7 +956,7 @@ NfsBuildListing(word vol, const char *rel, MemHandle old, MemHandle *mhOut)
     mh = first;
     for (e = err ? NULL : NfsListingNext(&mh, NULL); e;
          e = NfsListingNext(&mh, e)) {
-        NfsFillHeader(u, rel, e, old);
+        NfsFillHeader(vol, rel, e, old);
         if (u->status == UNFS4_ERR_CONN) {
             MemUnlock(mh);
             err = NfsError(ERROR_PATH_NOT_FOUND);

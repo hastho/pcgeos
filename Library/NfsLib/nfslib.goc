@@ -32,7 +32,8 @@
  *      Changes follow the HostFS rules: a new GEOS file gets a GEOS
  *      header (like on a DOS drive), header attributes of a directory
  *      go to its @DIRNAME.000, and new names are stored with "%XX" for
- *      the characters the server can't take.
+ *      the characters the server can't take. With NFS_NAMES_DOS (see
+ *      NfsNameFlags) new names are 8.3 names, as on a DOS drive.
  *
  ***********************************************************************/
 @include <stdapp.goh>
@@ -119,6 +120,10 @@ static MemHandle nfsStateBlock;     /* NfsState */
 static NfsState *nfsS;              /* locked during a request */
 static Boolean nfsHdrValid;
 static char tcpDomain[] = "TCPIP";
+
+#define NFS_CATEGORY        "nfsfs"
+#define NFS_FLAGS_KEY       "nameFlags"
+#define NFS_MAX_DRIVE_NAME  31      /* more is cut, see nfsfsInit.asm */
 
 /***********************************************************************
  *      Socket and memory layer for unfs4 (see ps2iop-compat.h)
@@ -269,6 +274,7 @@ NfsReadVolume(const char *line, word sectionNum, void *enumData)
     const char *p = line;
     char path[NFS_MAX_REL + 1];
     char *end;
+    word len;
     NfsVolume *v;
 
     /* sectionNum counts skipped lines too, so we count ourselves */
@@ -283,6 +289,16 @@ NfsReadVolume(const char *line, word sectionNum, void *enumData)
         return FALSE;
     }
     v = &nfsVolumes[nfsVolCount++];
+    len = eq - p;
+    if (len > NFS_MAX_DRIVE_NAME) {
+        len = NFS_MAX_DRIVE_NAME;       /* as NfsFSInitDriveCallback */
+    }
+    memcpy(path, p, len);
+    while (len && path[len - 1] == ' ') {
+        len--;
+    }
+    path[len] = 0;
+    v->NV_name = NfsStrSet(0, path);
     p = eq + 1;
     while (*p == ' ') p++;
     p = NfsParseIp(p, (byte *)&v->NV_ip);
@@ -296,6 +312,28 @@ NfsReadVolume(const char *line, word sectionNum, void *enumData)
         v->NV_valid = TRUE;
     }
     return FALSE;
+}
+
+/* NV_flags of all volumes (see NfsNameFlags). InitFileRead... leaves the
+ * value as it is if the key isn't there. */
+static void
+NfsReadNameFlags(void)
+{
+    char key[sizeof(NFS_FLAGS_KEY " ") + NFS_MAX_REL];
+    NfsVolume *v;
+    Boolean lfn = TRUE;
+    NfsNameFlags dflt;
+
+    InitFileReadBoolean("os2", "lfn", &lfn);
+    dflt = lfn ? 0 : NFS_NAMES_DOS | NFS_NAMES_ANY_CASE;
+    InitFileReadInteger(NFS_CATEGORY, NFS_FLAGS_KEY, &dflt);
+
+    for (v = nfsVolumes; v < nfsVolumes + nfsVolCount; v++) {
+        strcpy(key, NFS_FLAGS_KEY " ");
+        NfsStrGet(v->NV_name, key + strlen(key));
+        v->NV_flags = dflt;
+        InitFileReadInteger(NFS_CATEGORY, key, &v->NV_flags);
+    }
 }
 
 static void
@@ -441,7 +479,8 @@ NfsLoadHeader(const NfsSource *src)
     if (f == NULL) {
         strcpy(rel, src->NS_rel);
         if (src->NS_isDir) {
-            strcat(rel, *rel ? "/@DIRNAME.000" : "@DIRNAME.000");
+            strcat(rel, *rel ? "/" : "");
+            strcat(rel, NfsDirFile(src->NS_vol));
         }
         if (unfs4_open_fh(u, rel, 0, fh)) {
             return NfsError(ERROR_ATTR_NOT_FOUND);
@@ -542,7 +581,8 @@ NfsWriteHeader(const NfsSource *src)
     if (f == NULL) {
         strcpy(rel, src->NS_rel);
         if (src->NS_isDir) {
-            strcat(rel, *rel ? "/@DIRNAME.000" : "@DIRNAME.000");
+            strcat(rel, *rel ? "/" : "");
+            strcat(rel, NfsDirFile(src->NS_vol));
             if (unfs4_open_fh(u, rel, 0, fh)) {
                 while (unfs4_open_fh(u, rel, O_CREAT, fh)) {
                     if (!NfsRetry(u, &tries)) {
@@ -1404,8 +1444,8 @@ NfsCreate(NfsFrame *f, word vol)
     if (lk->NL_exists) {
         return ERROR_FILE_EXISTS;
     }
-    if ((err = NfsMakeHostName(vol, lk->NL_parentRel, lk->NL_last,
-                               nfsS->NST_host)) != 0) {
+    if ((err = NfsMakeHostName(vol, lk->NL_parentRel, lk->NL_last, native,
+                               NULL, nfsS->NST_host)) != 0) {
         return err;
     }
     if (NfsJoin(nfsS->NST_newRel, lk->NL_parentRel, nfsS->NST_host)) {
@@ -1457,8 +1497,18 @@ NfsCreate(NfsFrame *f, word vol)
     return 0;
 }
 
-/* After a rename or move to newRel: the GEOS header keeps the long
- * name; IDs and listings of a moved directory are no longer valid */
+/* Must a directory with this server name keep its GEOS name in a
+ * header? */
+static Boolean
+NfsDirNeedsHeader(word vol, const char *host, const char *geosName)
+{
+    return (nfsVolumes[vol].NV_flags & NFS_NAMES_DOS) &&
+           strcmp(host, geosName) != 0;
+}
+
+/* After a rename or move to newRel (server name nfsS->NST_host): the GEOS
+ * header keeps the long name; IDs and listings of a moved directory are
+ * no longer valid */
 static void
 NfsAfterMove(word vol, NfsLookup *lk, const char *newRel,
              const char *newName)
@@ -1466,15 +1516,20 @@ NfsAfterMove(word vol, NfsLookup *lk, const char *newRel,
     NfsEntry *e = &lk->NL_entry;
     NfsSource src;
 
-    if (e->NE_attrs & FA_SUBDIR) {
+    src.NS_vol = vol;
+    src.NS_rel = newRel;
+    src.NS_fh = NULL;
+    src.NS_isDir = (e->NE_attrs & FA_SUBDIR) != 0;
+    if (src.NS_isDir) {
         NfsForgetDirs(vol, lk->NL_rel);
         NfsListingInvalidate(vol, e->NE_id, 0);
     }
-    if (e->NE_hasHeader && strcmp(e->NE_longName, newName) != 0) {
-        src.NS_vol = vol;
-        src.NS_rel = newRel;
-        src.NS_fh = NULL;
-        src.NS_isDir = (e->NE_attrs & FA_SUBDIR) != 0;
+    if (!e->NE_hasHeader) {
+        if (src.NS_isDir && NfsDirNeedsHeader(vol, nfsS->NST_host, newName)) {
+            NfsNewHeader(newName, GFT_DIRECTORY);
+            NfsWriteHeader(&src);
+        }
+    } else if (strcmp(e->NE_longName, newName) != 0) {
         nfsHdrValid = FALSE;
         /* ATTENTION: an error here leaves the old name in the header,
          * which then shows as the GEOS name (as on the host) */
@@ -1491,13 +1546,14 @@ static word
 NfsMakeDir(NfsFrame *f, word vol)
 {
     NfsLookup *lk = &nfsS->NST_lookup;
+    NfsSource src;
     word err;
 
     if (lk->NL_exists) {
         return ERROR_FILE_EXISTS;
     }
-    if ((err = NfsMakeHostName(vol, lk->NL_parentRel, lk->NL_last,
-                               nfsS->NST_host)) != 0) {
+    if ((err = NfsMakeHostName(vol, lk->NL_parentRel, lk->NL_last, FALSE,
+                               NULL, nfsS->NST_host)) != 0) {
         return err;
     }
     if (NfsJoin(nfsS->NST_newRel, lk->NL_parentRel, nfsS->NST_host)) {
@@ -1505,6 +1561,22 @@ NfsMakeDir(NfsFrame *f, word vol)
     }
     if (unfs4_mkdir(nfsVolumes[vol].NV_unfs4, nfsS->NST_newRel)) {
         return NfsError(ERROR_PATH_NOT_FOUND);
+    }
+    if (NfsDirNeedsHeader(vol, nfsS->NST_host, lk->NL_last)) {
+        src.NS_vol = vol;
+        src.NS_rel = nfsS->NST_newRel;
+        src.NS_fh = NULL;
+        src.NS_isDir = TRUE;
+        NfsNewHeader(lk->NL_last, GFT_DIRECTORY);
+        if ((err = NfsWriteHeader(&src)) != 0) {
+            /* ATTENTION: it stays if @DIRNAME.000 was made but not
+             * written */
+            if (nfsVolumes[vol].NV_unfs4) {
+                unfs4_rmdir(nfsVolumes[vol].NV_unfs4, nfsS->NST_newRel);
+            }
+            NfsListingInvalidate(vol, lk->NL_parentId, 0);
+            return err;
+        }
     }
     NfsListingInvalidate(vol, lk->NL_parentId, 0);
     NfsNotify(f, FCNT_CREATE, lk->NL_parentId, lk->NL_last);
@@ -1517,7 +1589,9 @@ NfsDeleteDir(NfsFrame *f, word vol)
     NfsLookup *lk = &nfsS->NST_lookup;
     struct unfs4_context *u = nfsVolumes[vol].NV_unfs4;
     NfsListingHeader *lh;
+    NfsSource src;
     MemHandle mh;
+    Boolean restore = FALSE;
     word count, err, tries = 0;
 
     if (!(lk->NL_entry.NE_attrs & FA_SUBDIR)) {
@@ -1536,16 +1610,29 @@ NfsDeleteDir(NfsFrame *f, word vol)
     if (count) {
         return ERROR_DIRECTORY_NOT_EMPTY;
     }
-    /* ATTENTION: hidden entries ('.' names) are not counted; the server
-     * refuses the directory then, but @DIRNAME.000 is gone already */
+    /* Hidden entries ('.' names, names in the other case) are not
+     * counted: the server refuses the directory then, and it gets its
+     * @DIRNAME.000 back */
     if (lk->NL_entry.NE_hasHeader &&
-        NfsJoin(nfsS->NST_newRel, lk->NL_rel, "@DIRNAME.000") == 0) {
+        NfsJoin(nfsS->NST_newRel, lk->NL_rel, NfsDirFile(vol)) == 0) {
+        src.NS_vol = vol;
+        src.NS_rel = lk->NL_rel;
+        src.NS_fh = NULL;
+        src.NS_isDir = TRUE;
+        if ((err = NfsLoadHeader(&src)) != 0) {
+            return err;
+        }
+        restore = TRUE;
         while (unfs4_unlink(u, nfsS->NST_newRel) && NfsRetry(u, &tries)) {
         }
     }
     while (unfs4_rmdir(u, lk->NL_rel)) {
         if (!NfsRetry(u, &tries)) {
-            return NfsError(ERROR_PATH_NOT_FOUND);
+            err = NfsError(ERROR_PATH_NOT_FOUND);
+            if (restore && nfsVolumes[vol].NV_unfs4) {
+                NfsWriteHeader(&src);
+            }
+            return err;
         }
     }
     NfsForgetDirs(vol, lk->NL_rel);
@@ -1596,6 +1683,13 @@ NfsServerRename(word vol, const char *rel)
     return 0;
 }
 
+/* A file that can't keep a GEOS name (a directory can) */
+static Boolean
+NfsIsNative(const NfsEntry *e)
+{
+    return !e->NE_hasHeader && !(e->NE_attrs & FA_SUBDIR);
+}
+
 /* RENAME: bx:cx = new name, in the same directory */
 static word
 NfsRename(NfsFrame *f, word vol)
@@ -1611,13 +1705,9 @@ NfsRename(NfsFrame *f, word vol)
     if (!(e->NE_attrs & FA_SUBDIR) && NfsIsOpen(vol, e->NE_id)) {
         return ERROR_FILE_IN_USE;
     }
-    err = NfsMakeHostName(vol, lk->NL_parentRel, newName, nfsS->NST_host);
-    if (err == ERROR_FILE_EXISTS &&
-        LocalCmpStringsNoCase(e->NE_longName, newName, 0) == 0) {
-        err = 0;                        /* only the case changes */
-        NfsEncodeName(newName, nfsS->NST_host);
-    }
-    if (err) {
+    if ((err = NfsMakeHostName(vol, lk->NL_parentRel, newName,
+                               NfsIsNative(e), lk->NL_host,
+                               nfsS->NST_host)) != 0) {
         return err;
     }
     if (NfsJoin(nfsS->NST_newRel, lk->NL_parentRel, nfsS->NST_host)) {
@@ -1661,6 +1751,7 @@ NfsMove(NfsFrame *f, word vol)
         return ERROR_ACCESS_DENIED;
     }
     if ((err = NfsMakeHostName(vol, dst->NL_parentRel, dst->NL_last,
+                               NfsIsNative(&src->NL_entry), NULL,
                                nfsS->NST_host)) != 0) {
         return err;
     }
@@ -1862,9 +1953,10 @@ NfsLibCall(NfsFrame *f)
     }
     nfsS = MemLock(nfsStateBlock);
     if (!nfsReady) {
-        InitFileEnumStringSection("nfsfs", "drives",
+        InitFileEnumStringSection(NFS_CATEGORY, "drives",
                                   IFCC_INTACT << IFRF_CHAR_CONVERT_OFFSET,
                                   NfsReadVolume, NULL);
+        NfsReadNameFlags();
         nfsReady = TRUE;
     }
     NfsLockConnections(TRUE);

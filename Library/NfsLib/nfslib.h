@@ -184,8 +184,23 @@ typedef struct {
 /*
  * A volume: one export of a server.
  */
+/*
+ * Name flags: GEOS.INI [nfsfs] "nameFlags <drive>" = sum of the values,
+ * for one drive, or nameFlags for all drives. Without a key: 0, or
+ * NFS_NAMES_DOS + NFS_NAMES_ANY_CASE if [os2] lfn = false.
+ */
+typedef WordFlags NfsNameFlags;
+#define NFS_NAMES_DOS       1       /* new items get 8.3 names, as from the
+                                     * DOS drivers: the GEOS name is in the
+                                     * header or in @DIRNAME.000 */
+#define NFS_NAMES_LOWER     2       /* with _DOS: lower case, not upper */
+#define NFS_NAMES_ANY_CASE  4       /* with _DOS: show all items, not only
+                                     * those in the case of new names */
+
 typedef struct {
     byte                    NV_valid;   /* the INI line was usable */
+    NfsNameFlags            NV_flags;
+    ChunkHandle             NV_name;    /* drive name (NfsStrGet) */
     dword                   NV_ip;      /* network byte order */
     ChunkHandle             NV_export;  /* path (NfsStrGet) */
     struct unfs4_context    *NV_unfs4;  /* NULL until connected; it
@@ -249,7 +264,8 @@ void NfsForgetDirs(word vol, const char *rel);
 void NfsDosNameOf(const char *host, char *out);
 void NfsEncodeName(const char *geosName, char *out);
 word NfsMakeHostName(word vol, const char *parentRel, const char *geosName,
-                     char *host);
+                     Boolean native, const char *self, char *host);
+const char *NfsDirFile(word vol);
 void NfsDateTime(int64_t secs, word *date, word *time);
 word NfsJoin(char *dst, const char *parent, const char *name);
 
