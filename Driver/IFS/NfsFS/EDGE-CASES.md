@@ -45,10 +45,15 @@ value is the sum of these flags:
 | 1 | New names are upper-case 8.3 names, as on a DOS drive. The long name is in the GEOS header or in `@DIRNAME.000`. Files and folders with lower-case letters are hidden |
 | 2 | With 1: lower case, not upper case |
 | 4 | With 1: show all files and folders, and ignore the case |
+| 8 | New names are in the DOS code page, not in UTF-8. Only for servers where mars_nwe uses the same files |
 
 Without a key the value is 0 (native long names). If `[os2] lfn = false`, it is
 5. The flags agree with the volume options of mars_nwe: 1 is no option, 3 is
 `k`, 5 is `i`.
+
+The driver finds the character set of each name on the server without a
+setting: a name that is valid UTF-8 is UTF-8, all others are in the DOS code
+page. Thus files from Samba, Linux and mars_nwe can be in the same folder.
 
 ## Connection
 
@@ -73,7 +78,7 @@ Without a key the value is 0 (native long names). If `[os2] lfn = false`, it is
 | S1 | Folder name of exactly 32 characters | Shown in full | Shown in full | PASS | 2026-12-19 |
 | S2 | Folder name longer than 32 characters (33, 46, 47) | Shown and usable | Cut to 32 characters with `~` and a hash. The folder opens, also when it contains another such folder | PASS | 2026-12-19 |
 | S3 | Two folders with the same first 32 characters | Two different names | Different because of the hash | PASS | 2026-12-19 |
-| S4 | UTF-8 umlauts (`Büro`, `BÜRO.000`, `Müller Brief.txt`) | Umlauts shown | Each character that is not ASCII becomes `_`, and a hash is added (`B_ro~A259CC`). GEOS has these characters, but `NfsDecodeName` has no table | FAIL | 2026-12-19 |
+| S4 | UTF-8 umlauts (`Büro.txt`, `Übergrößenträger für Straßenbeläge 2026`) | Umlauts shown | Umlauts shown, the file opens. Before the correction: `B_ro~A259CC` | PASS | 2026-12-19 |
 | S5 | Decomposed UTF-8 umlaut, emoji, Japanese, raw Latin-1 byte | A usable name | `_` and a hash | LIMIT | 2026-12-19 |
 | S6 | Names that differ only in case (`Readme.txt`, `README.TXT`) | Each name opens its own file | Each name opens its own file. Before the correction both opened `README.TXT`. `NfsFindEntry` now takes the best match, not the first | PASS | 2026-12-19 |
 | S7 | Characters `: * ? " \| ;`, `,`, `+`, leading space, trailing dot or space | Shown | Shown | PASS | 2026-12-19 |
@@ -85,6 +90,8 @@ Without a key the value is 0 (native long names). If `[os2] lfn = false`, it is
 | S13 | Folder with 1200 files | All shown | GEOS shows 520 and the message FM-18. The kernel limits `FileEnum` to one 64 KB block. This is not specific to NFS | LIMIT | 2026-12-19 |
 | S14 | Empty folder | 0 items | 0 items | PASS | 2026-12-19 |
 | S15 | 15 nested folders, each name 18 characters | Opens, or an error message | Levels 1 to 8 open. Level 9 stops GEOS with the system error KR-06. The same folders on drive C: stop GEOS at the same level, thus the NFS driver is not the cause | LIMIT | 2026-12-19 |
+| S16 | Name in the DOS code page, as mars_nwe writes it (`B\232RO.TXT`), in one folder with `Büro.txt` in UTF-8 | Both names correct | `BÜRO.TXT` and `Büro.txt`, each opens its own content | PASS | 2026-12-19 |
+| S17 | Name in ISO-8859-1 (`L\334TIN.TXT`) | A usable name | `_` and a hash. The driver cannot know this character set | LIMIT | 2026-12-19 |
 
 ## Headers, sizes and dates
 
@@ -113,10 +120,10 @@ in `@DIRNAME.000`. The NFS driver always stores the long name as the server name
 |---|---|---|---|---|---|
 | L1 | C: to NFS, nested folders with `@DIRNAME.000` | Folder gets its long name on the server | Correct for `Testverzeichnis/Kapitel A/Sektion 1` and for a name of 32 characters. `@DIRNAME.000` is copied too | PASS | 2026-12-19 |
 | L2 | C: to NFS, data | Identical | Identical, except that the bytes after the end of the long name in the header are cleared | PASS | 2026-12-19 |
-| L3 | C: to NFS, umlauts in names (`Büro`, `PLAINÜ`, `GRÖßE.TXT`, `ÄäÖöÜüß`) | Readable on the server | Stored as `%XX` with the GEOS character code (`B%9Fro`). GEOS keeps the exact name, other clients see the codes | LIMIT | 2026-12-19 |
+| L3 | C: to NFS, umlauts in names (`Büro`, `PLAINÜ`, `GRÖßE.TXT`, `ÄäÖöÜüß`) | Readable on the server | Before the correction: stored as `%XX` (`B%9Fro`). New names are now in UTF-8, see M5 and M12. The copy from C: is not tested again | OPEN | 2026-12-19 |
 | L4 | NFS to C:, folders with names of 32 and more characters, also nested | `SHORTDIR.000` and `@DIRNAME.000` | Correct (`PROJEKTU.000`, `PROJEKTU.001`). The long name on C: is the cut name with the hash, the full server name is lost | PASS | 2026-12-19 |
 | L5 | NFS to C:, plain file with a name that is not 8.3 | The file is copied, or only this file is skipped | Message FM-10, then the whole copy stops. 2 of 10 items were copied | LIMIT | 2026-12-19 |
-| L6 | C: to NFS and back to C:, with umlauts in long names and DOS names | Identical | All 21 files are identical. The names are correct. A folder without `@DIRNAME.000` gets one | PASS | 2026-12-19 |
+| L6 | C: to NFS and back to C:, with umlauts in long names and DOS names | Identical | All 21 files are identical. The names are correct. A folder without `@DIRNAME.000` gets one. Tested before the change to UTF-8 names, not tested again | PASS | 2026-12-19 |
 
 ## Access rights
 
@@ -140,13 +147,15 @@ items), 266 names are upper case and 23 contain lower-case letters.
 | M2 | New files and folders with `nameFlags` 1 or 5 | Upper-case 8.3 names, long name in the header | `Meine Briefe` gives `MEINE_BR.000`, a second name with the same start gives `.001`, `Briefe` gives `BRIEFE`. The long names are in the header or in `@DIRNAME.000`. `GROSS` needs no `@DIRNAME.000` | PASS | 2026-12-19 |
 | M3 | Same folder on three drives with `nameFlags` 1, 3 and 5 | 1: upper case only. 3: lower case only. 5: all | As expected | PASS | 2026-12-19 |
 | M4 | New folder with `nameFlags` 3 | Lower-case names | `meine_br.000` with `@dirname.000` | PASS | 2026-12-19 |
-| M5 | New folder `BÜRO` with `nameFlags` 5 | Name kept | `B_RO.000` on the server, `BÜRO` in GEOS. A DOS drive keeps the umlaut in the 8.3 name, if its code page has it | PASS | 2026-12-19 |
+| M5 | New folders `BÜRO`, `Größe` and `Meine Größen` with `nameFlags` 0, 5 and 13 | Correct in GEOS and on the server | 0: the same names in UTF-8. 5: `BÜRO`, `GRÖßE` and `MEINE_GR.000` in UTF-8. 13: the same 8.3 names in the DOS code page (`B\232RO`) | PASS | 2026-12-19 |
 | M6 | Rename a folder with `nameFlags` 5 | Correct 8.3 name and long name | `GROSS` to `Ein langer Name`: `EIN_LANG.000` with a new `@DIRNAME.000`. `Meine Briefe 2` to `Meine Briefe 3`: stays `MEINE_BR.001` | PASS | 2026-12-19 |
 | M7 | Rename that changes only the case (`Briefe` to `briefe`) | New name | FM-57. The file manager refuses this on all drives, because it finds the old name (`RenameWithOverwrite`) | LIMIT | 2026-12-19 |
 | M8 | Delete a folder that contains a hidden file (`nameFlags` 1) | Error message, nothing lost | FM-17. The folder keeps its file and its long name: the driver writes `@DIRNAME.000` again | PASS | 2026-12-19 |
 | M9 | Copy folders with long names, GEOS documents and lower-case files with `nameFlags` 5 | Identical | Identical. `s1.txt` becomes `S1.TXT` | PASS | 2026-12-19 |
 | M10 | Copy a file without GEOS header and with a long name, `nameFlags` 5 | As on drive C: | FM-10, as on drive C:. Such a file has no header for the long name | PASS | 2026-12-19 |
 | M11 | The tests M2, M6 and M9 with `nameFlags` 0 | Native long names | Native long names, no `@DIRNAME.000` | PASS | 2026-12-19 |
+| M12 | Copy folders and GEOS documents with umlauts with `nameFlags` 5 | Identical | Identical. `Bürobrief` gives `BÜROBRIE.000`, a name with `Übergröß` at the start gives `ÜBERGRÖß.000` | PASS | 2026-12-19 |
+| M13 | Hide names with umlauts: `nameFlags` 1 and 3 | Umlauts have a case too | 1 shows `ÜBER.TXT`, but not `über.txt` or `Aü.TXT`. 3 shows only `über.txt` | PASS | 2026-12-19 |
 
 ## Server stop and restart
 
