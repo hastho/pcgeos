@@ -23,6 +23,7 @@ type	driver, single
 # Import kernel routine definitions
 #
 library	geos
+library	socket
 driver	stream
 #
 # Desktop-related things
@@ -34,6 +35,7 @@ tokenid		0
 # Define resources other than standard discardable code
 #
 resource Resident fixed code read-only shared
+resource JetdirectCode code read-only shared
 #
 # Exported routines
 #

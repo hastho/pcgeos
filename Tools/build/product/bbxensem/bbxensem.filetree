@@ -220,6 +220,7 @@ DIR (ENVAR(layoutCoreRoot)) {
 		Library/StreamC/streamc{ec}.geo GFS LOCALPC
 		Library/ModemC/modemc{ec}.geo GFS LOCALPC
 		Driver/Stream/Filestr/filestr{ec}.geo GFS LOCALPC
+		Driver/Stream/JetDir/jetdir{ec}.geo GFS LOCALPC
 
 		Library/Socket/{dbcs}/socket{ec}.geo GFS LOCALPC
 		Library/Resolver/{dbcs}/resolver{ec}.geo GFS LOCALPC

@@ -1,43 +1,50 @@
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 PROJECT:	PC GEOS
-MODULE:	Stream Drivers -- JetDirect driver
+MODULE:		Stream Drivers -- JetDirect driver
 FILE:		jetdirMain.asm
 
-AUTHOR:	Thomas Hass, Dec 2026
+AUTHOR:		Thomas Hass, Dec 2026
 
 ROUTINES:
 	Name			Description
 	----			-----------
-	JetdirectStrategy	Dispatch for all driver functions
-	JetdirectOpen		Open port: parse customPortData params,
-				create engine stream
-	JetdirectClose		Close port
-	JetdirectCommitData	Engine notify: drain buffer to the device
-	JetdirectEscape...	Spooler escape codes (load options, restart)
+	JetdirectStrategy	Entry point of the driver
+	JetdirectCommitData	The stream buffer is full or will be closed
+
+	JetdirectLoadOptions	Read the address from the .INI file
+	JetdirectOpenPort	Connect to the printer and make the stream
+	JetdirectClosePort	Close the stream and the connection
+	JetdirectSendBuffer	Send the contents of the stream buffer
 
 DESCRIPTION:
-	Printer port driver that raw-streams printer data to a JetDirect
-	network printer over TCP (raw port 9100).  Selected by giving a
-	printer's .INI category:
-	    port = HPJD
-	    portDriver = jetdir.geo (or jetdirec.geo in an EC build)
-	    customPortData = <host>[:<port>]
-	dotted-quad IPv4 only; default port 9100.
+	Port driver for the spooler.  It sends the data of a printer driver
+	without changes to a network printer (raw TCP, usually port 9100).
+	The category of the printer in the .INI file contains:
+	    port = CUSTOM
+	    portDriver = JetDirect Port Driver
+	    customPortData = <IPv4 address>[:<port>]
+	The long name in an EC system is "EC JetDirect Port Driver".
 
-	Implementation skeleton: same shape as the file stream driver
-	(filestr): we sit on top of the generic stream buffer engine
-	(StreamStrategy), drain its buffer from the SNE_DATA notify,
-	and hand bytes to the transport.  The transport step is still
-	a no-op counter (phase P2.1); the socket work arrives in P2.2.
+	The driver reads customPortData itself when the spooler tells it the
+	category (STREAM_ESC_LOAD_OPTIONS).  The spooler passes this key with
+	DR_STREAM_OPEN too, but it expects binary data in hexadecimal digits
+	there.  Thus the address can be plain text, and the driver does not
+	need changes in the spooler.
 
-	Observability (readable in Swat with `sw jetdir` + `print`):
-	jdOpenCount, jdCloseCount, jdCommitCount, jdCommitLo/jdCommitHi
-	(total bytes drained), jdLastChunk, jdMinChunk, jdEmptyCommits,
-	jdParseErr, jdBufSize, jdOptsCount,
-	jdOptsLen, jdOptsCat, jdHostScratch, jdPortScratch.
+	The structure is that of the file stream driver (filestr): the data
+	go into a buffer of the stream driver, which calls us when the
+	buffer is full.  All calls to the socket library are made on the
+	thread that prints.
 
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+	If the printer does not take the data, the printing thread reports an
+	error to the spooler and waits.  The user selects in the dialog of the
+	spooler to try again (STREAM_ESC_RESTART_OUTPUT) or to cancel
+	(DR_STREAM_CLOSE with STREAM_DISCARD).  Both come from another thread,
+	and the spooler has its queue locked during the call.  Thus they only
+	store the answer and wake up the printing thread.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 
 include	jetdir.def
 
@@ -52,42 +59,30 @@ DriverTable	DriverInfoStruct	<
 >
 
 ForceRef	DriverTable
-idata		ends
 
 ;------------------------------------------------------------------------------
 ;		       MISCELLANEOUS VARIABLES
 ;------------------------------------------------------------------------------
 
-idata		segment
-
 jdArray		JetDirData NUM_JDD_ENTRIES dup (<>)
 
-jdAllocSem	Semaphore <>			; protects allocation of unit
+jdTargets	JetDirTarget NUM_JDD_ENTRIES dup (<>)
+jdNextTarget	word	0			; offset of the oldest entry
 
-;	Scratch used while parsing the open parameters
+jdAllocSem	Semaphore <>			; protects the search in jdArray
+						;  and jdTargets
 
-jdHostScratch	byte	JETDIR_HOST_SIZE dup(0) ; parsed host text
-jdHostLen	word	0			; host text length
-jdPortScratch	word	JETDIR_DEFAULT_PORT	; parsed port
-jdParseErr	word	0			; last parse problem
-jdBufSize	word	0			; open: output buffer size, kept across
-							;  JetdirectParseParams
+jdDomain	char	"TCPIP", 0
+jdAddressKey	char	"customPortData", 0
 
-;	Phase P2.1 observation counters (Swat `print` targets)
-
+if	ERROR_CHECK
+;	For tests with Swat ("print jetdir::jdByteCount")
 jdOpenCount	word	0
 jdCloseCount	word	0
-jdCommitCount	word	0
-jdCommitLo	word	0
-jdCommitHi	word	0
-jdLastChunk	word	0
-jdMinChunk	word	0ffffh		; smallest commit, 0ffffh = none yet
-jdEmptyCommits	word	0			; commits that carried no data
-jdOptsCount	word	0
-jdOptsLen		word	0
-jdOptsCat		byte	64 dup(0)		; last category from
-						;  STREAM_ESC_LOAD_OPTIONS
-jdRestartCount	word	0
+jdSendErrors	word	0
+jdLastError	word	0			; SocketExtendedError
+jdByteCount	dword	0			; bytes sent to the printer
+endif
 
 idata		ends
 
@@ -105,7 +100,7 @@ DefFunction	DR_INIT,			JetdirectNull
 DefFunction	DR_EXIT,			JetdirectNull
 DefFunction	DR_SUSPEND,			JetdirectNull
 DefFunction	DR_UNSUSPEND,			JetdirectNull
-DefFunction	DR_STREAM_GET_DEVICE_MAP,	JetdirectCallStreamDriver
+DefFunction	DR_STREAM_GET_DEVICE_MAP,	JetdirectGetDeviceMap
 DefFunction	DR_STREAM_OPEN,			JetdirectOpen
 DefFunction	DR_STREAM_CLOSE,		JetdirectClose
 DefFunction	DR_STREAM_SET_NOTIFY,		JetdirectSetNotify
@@ -114,7 +109,7 @@ DefFunction	DR_STREAM_SET_ERROR,		JetdirectCallStreamDriver
 DefFunction	DR_STREAM_FLUSH,		JetdirectCallStreamDriver
 DefFunction	DR_STREAM_SET_THRESHOLD,	JetdirectCallStreamDriver
 DefFunction	DR_STREAM_READ,			JetdirectRead
-DefFunction	DR_STREAM_READ_BYTE,		JetdirectReadByte
+DefFunction	DR_STREAM_READ_BYTE,		JetdirectRead
 DefFunction	DR_STREAM_WRITE,		JetdirectWrite
 DefFunction	DR_STREAM_WRITE_BYTE,		JetdirectWriteByte
 DefFunction	DR_STREAM_QUERY,		JetdirectCallStreamDriver
@@ -125,22 +120,18 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		JetdirectStrategy
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Entry point for all jetdir-driver functions
+SYNOPSIS:	Entry point for all functions of the driver
 
-CALLED BY:	GLOBAL (spooler, via the loaded port driver strategy)
-PASS:		di	= routine number (or stream escape code)
-		bx	= open port number (usually)
-RETURN:		depends on function; possible carry set with
-			ax = STREAM_CLOSING or STREAM_CLOSED
-DESTROYED:	(only what each function documents; registers saved here)
+CALLED BY:	GLOBAL (spooler, printer drivers)
+PASS:		di	= StreamFunction or StreamEscapeCode
+		bx	= unit number (usually)
+RETURN:		depends on the function; possible carry set with
+			ax = STREAM_CLOSED
+DESTROYED:	depends on the function
 
 PSEUDO CODE/STRATEGY:
-	Escape codes live far above the function range, so they are
-	handled before the table dispatch.  STREAM_ESC_LOAD_OPTIONS
-	arrives with the caller's ds:si pointing at the category
-	string, so it must run before we switch ds to dgroup.
-
-KNOWN BUGS/SIDE EFFECTS/IDEAS:
+	STREAM_ESC_LOAD_OPTIONS: ds:si is the category of the printer.
+	STREAM_ESC_RESTART_OUTPUT: the user selected to try again.
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -148,116 +139,68 @@ REVISION HISTORY:
 	Thomas Hass 12/2026	Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-
 JetdirectStrategy proc	far
 		uses	es, ds
 		.enter
 
-		cmp	di, STREAM_ESC_LOAD_OPTIONS
-		jne	checkRestart
-		jmp	escLoadOptions
-checkRestart:
-		cmp	di, STREAM_ESC_RESTART_OUTPUT
-		je	escRestartOutput
+		segmov	es, ds			; in case segment passed in DS
+		mov	ds, cs:[jetdirData]
 
-		segmov	es, ds		; In case segment passed in DS
-		mov	ds, cs:jetdirData
+		cmp	di, STREAM_ESC_LOAD_OPTIONS
+		je	loadOptions
+
+		cmp	di, STREAM_ESC_RESTART_OUTPUT
+		je	checkUnit
 
 		cmp	di, DR_STREAM_QUERY
-		jbe	functionRange
-EC <		ERROR_AE	INVALID_FUNCTION				>
-NEC <		mov	ax, STREAM_CLOSED					>
-NEC <		stc							>
-NEC <		jmp	exit						>
-functionRange:
+EC <		ERROR_A	INVALID_FUNCTION				>
+NEC <		ja	notOpen						>
+
 		cmp	di, DR_STREAM_OPEN
-		jbe	notYetOpen
-		cmp	ds:[jdArray][bx].JDD_engine, -1
-		je	portNotOpen
-notYetOpen:
-		call	cs:jetdirFunctions[di]
+		jbe	callFunction
+checkUnit:
+EC <		cmp	bx, NUM_JDD_ENTRIES * (size JetDirData)		>
+EC <		ERROR_AE JETDIR_BAD_UNIT				>
+		cmp	ds:[jdArray][bx].JDD_engine, JETDIR_UNIT_FREE
+		je	notOpen
+		cmp	di, STREAM_ESC_RESTART_OUTPUT
+		je	restart
+callFunction:
+		call	cs:[jetdirFunctions][di]
 exit:
 		.leave
 		ret
 
-portNotOpen:
+notOpen:
 		mov	ax, STREAM_CLOSED
 		stc
 		jmp	exit
 
-	;
-	; STREAM_ESC_LOAD_OPTIONS: caller ds:si = category ASCIIZ.
-	; The spooler sends this before opening the port (see
-	; Library/Spool/Process/processCustom.asm:InitCustomPort).
-	; We record the category for diagnostics; configuration comes
-	; from the customPortData parameters at open time.
-	;
-escLoadOptions:
-		push	si					; string
-		push	ds
-		pop	es					; es = string seg
-		mov	ax, cs:jetdirData
-		mov	ds, ax					; ds = dgroup
-		pop	si					; string offset
-
-		clr	di
-optLoop:
-		mov	al, es:[si]
-		tst	al
-		jz	optStore
-		cmp	di, 63				; room in jdOptsCat
-		jae	optNext
-		mov	ds:[jdOptsCat][di], al
-		inc	di
-optNext:
-		inc	si
-		jmp	optLoop
-optStore:
-		mov	ds:[jdOptsCat][di], 0
-		mov	ds:[jdOptsLen], di
-		inc	ds:[jdOptsCount]
-		clc
+restart:
+		call	JetdirectRestart
 		jmp	exit
 
-	;
-	; STREAM_ESC_RESTART_OUTPUT: bx = unit, ax = non-zero if the
-	; pending byte should be resent.  The spooler sends this when
-	; the user chose to retry after a port error.
-	;
-escRestartOutput:
-		mov	ax, cs:jetdirData
-		mov	ds, ax					; ds = dgroup
-		cmp	ds:[jdArray][bx].JDD_engine, -1
-		je	portNotOpen
-		inc	ds:[jdRestartCount]
-		;	P2.2: clear the unit's transport error state and
-		; 	re-send the pending byte when ax != 0.
-		clc
+loadOptions:
+		call	JetdirectLoadOptions
 		jmp	exit
-
 JetdirectStrategy endp
 
 global	JetdirectStrategy:far
 
-
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		JetdirectNull
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Init/exit/suspend function, does nothing
+SYNOPSIS:	Do nothing
 
 CALLED BY:	DR_INIT, DR_EXIT, DR_SUSPEND, DR_UNSUSPEND
-
-PASS:		ds	= dgroup
-RETURN:		Carry clear if we're happy
+PASS:		nothing
+RETURN:		carry clear
 DESTROYED:	nothing
 
 PSEUDO CODE/STRATEGY:
-	Static per-unit data is initialized in the idata segment and
-	the semaphore comes up ready, so nothing to do.
-
-KNOWN BUGS/SIDE EFFECTS/IDEAS:
+	None.
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -270,279 +213,47 @@ JetdirectNull	proc	near
 		ret
 JetdirectNull	endp
 
-
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		JetdirectParseParams
+		JetdirectGetDeviceMap
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-SYNOPSIS:	Check the customPortData text handed to DR_STREAM_OPEN.
-CALLED BY:	JetdirectOpen
-PASS:		bx	= MemHandle of the parameter block (128 bytes,
-			  contents = customPortData INI value as typed)
-		ds	= dgroup
-RETURN:		carry clear: value accepted
-			    jdHostScratch/jdHostLen, jdPortScratch filled
-			    jdParseErr = JETDIR_PE_OK
-		carry set: value rejected
-			    jdParseErr = JETDIR_PE_* reason, host text
-			    cleared, port = default.  The caller must
-			    fail the open: never guess a destination.
-DESTROYED:	ax, cx, dx, si, di
+
+SYNOPSIS:	There are no numbered devices
+
+CALLED BY:	DR_STREAM_GET_DEVICE_MAP
+PASS:		nothing
+RETURN:		ax	= 0
+		carry clear
+DESTROYED:	nothing
+
 PSEUDO CODE/STRATEGY:
-	The value is typed by a person, so it is treated as untrusted:
-	    <a>.<b>.<c>.<d>[:<port>]  followed by optional blanks and NUL
-	- each octet: 1..3 decimal digits, value 0..255
-	- port: 1..5 decimal digits, value 1..65535; omitted -> default
-	- trailing spaces and tabs are ignored, anything else is an error
-	- the block need not hold a NUL; reading stops at its end
-	Leading blanks were already skipped by the ini file reader.
-	The spooler frees the parameter block as soon as open returns,
-	so everything of interest must be copied out here.
-KNOWN BUGS/SIDE EFFECTS/IDEAS:
+	None.
+
 REVISION HISTORY:
 	Name	Date		Description
 	----	----		-----------
 	Thomas Hass 12/2026	Initial version
+
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+JetdirectGetDeviceMap	proc	near
+		clr	ax			; (clears carry)
+		ret
+JetdirectGetDeviceMap	endp
 
-; FetchParamChar - read the next parameter character.
-; Pass:		es:si	- parameter block, si = index
-;		endLabel- label to jump to at the end of the text
-; Return:	al	- character (0 at the end)
-;		ah	- 0 after a character, non-zero at the end
-;		si	- advanced past the character
-; Destroys:	nothing else.  Does not use the stack.
-FetchParamChar	macro	endLabel
-	mov	ah, 0ffh
-	cmp	si, JETDIR_PARAM_SIZE
-	jae	endLabel
-	mov	al, es:[si]
-	inc	si
-	tst	al
-	jz	endLabel
-	clr	ah
-endm
-
-JetdirectParseParams proc	near
-		paramHandle	local	word	push 0
-		val		local	word	push 0		; octet or port value
-		digits		local	word	push 0		; digits in val
-	.enter
-	;	NOTE: bp is our frame pointer here (locals!) - never
-	;	clobber it, or the locals read garbage (this cost a
-	;	fatal ILLEGAL_HANDLE the first time around).
-	mov	ss:[paramHandle], bx
-	call	MemLock				; ax = block segment
-	mov_tr	es, ax
-	mov	{byte}ds:[jdHostScratch], 0
-	mov	ds:[jdPortScratch], JETDIR_DEFAULT_PORT
-	clr	si				; source index
-	lea	di, ds:[jdHostScratch]		; destination
-	clr	cx				; octet number (0..3)
-	;
-	; Four decimal octets, 0..255, separated by dots.
-	;
-octetStart:
-	clr	ss:[val]
-	clr	ss:[digits]
-octetDigit:
-	FetchParamChar	octetEnd
-	cmp	al, '0'
-	jb	octetEnd
-	cmp	al, '9'
-	ja	octetEnd
-	inc	ss:[digits]
-	cmp	ss:[digits], 3
-	jbe	digitsOK
-	jmp	octetRangeErr
-digitsOK:
-	mov	{byte}ds:[di], al
-	inc	di
-	sub	al, '0'
-	mov	dl, al			; the digit
-	mov	ax, ss:[val]
-	mov	bx, ax
-	shl	ax, 1			; val * 2
-	shl	ax, 1			; val * 4
-	add	ax, bx			; val * 5
-	shl	ax, 1			; ax = val * 10
-	add	al, dl			; + digit
-	adc	ah, 0
-	mov	ss:[val], ax
-	jmp	octetDigit
-octetEnd:
-	tst	ss:[digits]
-	jnz	digitsSeen
-	jmp	badHostErr			; empty octet or no digits
-digitsSeen:
-	cmp	ss:[val], 255
-	jbe	octetValOK
-	jmp	octetRangeErr
-octetValOK:
-	inc	cx
-	cmp	cx, 4
-	je	hostDone
-	cmp	al, '.'				; al = what ended the octet
-	je	dotSeen
-	jmp	badHostErr			; too few octets
-dotSeen:
-	mov	{byte}ds:[di], al
-	inc	di
-	jmp	octetStart
-hostDone:
-	mov	ss:[val], JETDIR_DEFAULT_PORT	; unless a port follows
-	cmp	al, ':'
-	je	portStart
-	jmp	afterValue
-	;
-	; Optional ":<port>", 1..65535.
-	;
-portStart:
-	clr	ss:[val]
-	clr	ss:[digits]
-portDigit:
-	FetchParamChar	portEnd
-	cmp	al, '0'
-	jb	portEnd
-	cmp	al, '9'
-	ja	portEnd
-	inc	ss:[digits]
-	cmp	ss:[digits], 5
-	jbe	portDigitsOK
-	jmp	portRangeErr
-portDigitsOK:
-	sub	al, '0'
-	mov	dl, al			; the digit
-	mov	ax, ss:[val]
-	mov	bx, ax
-	shl	ax, 1			; val * 2
-	shl	ax, 1			; val * 4
-	add	ax, bx			; val * 5
-	shl	ax, 1			; ax = val * 10
-	add	al, dl			; + digit
-	adc	ah, 0
-	mov	ss:[val], ax
-	jmp	portDigit
-portEnd:
-	tst	ss:[digits]
-	jnz	portDigitsSeen
-	jmp	badPortErr			; no digits after ":"
-portDigitsSeen:
-	tst	ss:[val]
-	jnz	portNonZero
-	jmp	badPortErr			; port 0
-portNonZero:
-	cmp	ss:[val], 65535
-	jbe	portValOK
-	jmp	portRangeErr
-portValOK:
-	;
-	; al = first character after the value: blanks, then the end.
-	;
-afterValue:
-	cmp	al, ' '
-	je	skipBlanks
-	cmp	al, 9				; tab
-	je	skipBlanks
-	jmp	checkEnd
-skipBlanks:
-	FetchParamChar	blankDone
-	cmp	al, ' '
-	je	skipBlanks
-	cmp	al, 9
-	je	skipBlanks
-blankDone:
-checkEnd:
-	tst	al
-	jz	endReached
-	jmp	trailingErr
-endReached:
-	; The text must end with a NUL inside the block.  A block that
-	; runs out first leaves a non-zero byte at es:[si-1].
-	cmp	si, JETDIR_PARAM_SIZE
-	jb	haveEnd
-	cmp	{byte}es:[si-1], 0
-	je	haveEnd
-	jmp	noEndErr
-haveEnd:
-	mov	{byte}ds:[di], 0		; terminate the host text
-	mov	ax, di
-	sub	ax, offset jdHostScratch
-	mov	ds:[jdHostLen], ax
-	mov	ax, ss:[val]
-	mov	ds:[jdPortScratch], ax
-	mov	ds:[jdParseErr], JETDIR_PE_OK
-	mov	bx, ss:[paramHandle]
-	call	MemUnlock
-	clc
-	.leave
-	ret
-	;
-	; Rejections.  Leave nothing half-parsed behind.
-	;
-octetRangeErr:
-	mov	ax, JETDIR_PE_OCTET_RANGE
-	jmp	parseError
-badHostErr:
-	mov	ax, JETDIR_PE_BAD_HOST
-	jmp	parseError
-portRangeErr:
-	mov	ax, JETDIR_PE_PORT_RANGE
-	jmp	parseError
-badPortErr:
-	mov	ax, JETDIR_PE_BAD_PORT
-	jmp	parseError
-trailingErr:
-	mov	ax, JETDIR_PE_TRAILING
-	jmp	parseError
-noEndErr:
-	mov	ax, JETDIR_PE_NO_END
-parseError:
-	mov	ds:[jdParseErr], ax
-	mov	{byte}ds:[jdHostScratch], 0
-	mov	ds:[jdHostLen], 0
-	mov	ds:[jdPortScratch], JETDIR_DEFAULT_PORT
-	mov	bx, ss:[paramHandle]
-	call	MemUnlock
-	stc
-	.leave
-	ret
-JetdirectParseParams endp
-
-
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		JetdirectOpen
+		JetdirectOpen, JetdirectClose
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Open one of the jetdir ports
+SYNOPSIS:	Call the routines in the movable resource
 
-CALLED BY:	DR_STREAM_OPEN (JetdirectStrategy)
-PASS:		ax	= StreamOpenFlags (SOF_NOBLOCK from the spooler;
-			  no in-use concept yet, so ignored)
-		bx	= MemHandle of the customPortData parameter block
-		dx	= total size of output buffer
-		ds	= dgroup
-RETURN:		bx	= unit number, to use with subsequent calls
-		carry set on failure with ax = StreamError
-DESTROYED:	(kept local)
+CALLED BY:	DR_STREAM_OPEN, DR_STREAM_CLOSE
+PASS:		see JetdirectOpenPort, JetdirectClosePort
+RETURN:		see JetdirectOpenPort, JetdirectClosePort
+DESTROYED:	see JetdirectOpenPort, JetdirectClosePort
 
 PSEUDO CODE/STRATEGY:
-	Parse and copy the parameters into the unit slot, then mirror
-	FilestrOpen: engine DR_STREAM_CREATE, SNE_DATA notify to our
-	commit routine, threshold = whole buffer, no reader-side error
-	notify.  The transport connect (P2.2) will slot in between
-	parameter copy and engine create.
-
-KNOWN BUGS/SIDE EFFECTS/IDEAS:
-	This routine must not declare stack locals.  It passes the
-	unit number in bp (the engine notify argument), while ESP
-	uses bp as the frame pointer and emits a MOV SP,BP epilogue
-	whenever a frame has locals -- leaving with bp = unit number
-	sets sp to that unit number and returns into the TPD (fatal).
-	FilestrOpen is safe for the same reason: no locals, no epilogue.
-	Values that must survive JetdirectParseParams live in dgroup
-	(jdBufSize), guarded by jdAllocSem.
+	None.
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -551,137 +262,30 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 JetdirectOpen	proc	near
-		uses	si, cx, bp
-		.enter
-
-		; first check to see if we can accommodate a new stream
-
-		PSem	ds, jdAllocSem, TRASH_AX	; avoid collisions
-		mov	ds:[jdBufSize], dx		; parse clobbers dx
-		clr	si				; start at first one
-tryNextSlot:
-		cmp	ds:[jdArray][si].JDD_engine, -1	; check for unalloc'd
-		je	haveOne
-		add	si, size JetDirData
-		cmp	si, NUM_JDD_ENTRIES*(size JetDirData)
-		jb	tryNextSlot
-		jmp	noMoreRoom
-
-		; OK, there is room at the inn.  Parse the transport
-		; parameters and copy them into the unit slot.
-
-haveOne:
-		push	si
-		call	JetdirectParseParams		; fills scratch fields
-		pop	si
-		jnc	paramsOK			; typed value rejected?
-		jmp	badParams
-paramsOK:
-		clr	di				; scratch index
-copyHost:
-		lea	bx, ds:[jdHostScratch]
-		add	bx, di
-		mov	al, ds:[bx]
-		lea	bx, ds:[jdArray]		; unit slot destination
-		add	bx, si
-		add	bx, offset JDD_host
-		add	bx, di
-		mov	ds:[bx], al
-		inc	di
-		cmp	di, JETDIR_HOST_SIZE
-		jb	copyHost
-		mov	ax, ds:[jdPortScratch]
-		mov	ds:[jdArray][si].JDD_port, ax
-
-		; allocate a new stream using the stream driver.
-
-		mov	ax, ds:[jdBufSize]		; ax = buffer size
-		call	GeodeGetProcessHandle		; bx = process handle
-		clr	cx				; no fixed buffer
-		mov	di, DR_STREAM_CREATE
-		push	si
-		call	StreamStrategy			; bx = stream token
-		pop	si
-		jc	streamError			; if error, clear out
-		cmp	bx, -1				; paranoid: a bogus
-		jne	tokenOK			;  token is fatal later
-		mov	ax, STREAM_CANNOT_ALLOC
-		jmp	streamError
-tokenOK:
-
-		; store away the unit number and release the semaphore.
-
-		mov	ds:[jdArray][si].JDD_engine, bx ; store stream handle
-		VSem	ds, jdAllocSem
-
-		; Now set up a notification so that we can write out the
-		; stream buffer when it gets full.  We are the reader.
-
-		push	si				; save our unit num
-		push	dx
-		mov	ax, StreamNotifyType <1,SNE_DATA,SNM_ROUTINE>
-		mov	cx, cs
-		mov	dx, offset JetdirectCommitData
-		mov	bp, si				; pass our unit number
-		mov	di, DR_STREAM_SET_NOTIFY
-		call	StreamStrategy
-
-		; now that we have setup getting notified, tell the stream
-		; how often to notify us.
-
-		mov	ax, STREAM_READ
-		pop	cx				; pass buffer size as
-		mov	di, DR_STREAM_SET_THRESHOLD	;  threshold
-		call	StreamStrategy
-
-		; we have no error handler.
-
-		mov	ax, StreamNotifyType <1,SNE_ERROR,SNM_NONE>
-		mov	bp, si				; pass our unit number
-		mov	di, DR_STREAM_SET_NOTIFY
-		call	StreamStrategy
-
-		inc	ds:[jdOpenCount]
-		pop	bx				; return our unit #
-
-		clc					; no error here
-done:
-		.leave
+		call	JetdirectOpenPort
 		ret
-
-		; no slot available.
-
-noMoreRoom:
-		mov	ax, STREAM_CANNOT_ALLOC
-		jmp	streamError
-		; the customPortData value is not an address (see jdParseErr).
-badParams:
-		mov	ax, STREAM_NO_DEVICE
-streamError:
-		VSem	ds, jdAllocSem			; release the semaphore
-		stc
-		jmp	done
-
 JetdirectOpen	endp
 
-
+JetdirectClose	proc	near
+		call	JetdirectClosePort
+		ret
+JetdirectClose	endp
+
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		JetdirectClose
+		JetdirectRestart
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Close an open jetdir port.
+SYNOPSIS:	The user wants to send the data again after an error
 
-CALLED BY:	DR_STREAM_CLOSE (JetdirectStrategy)
-PASS:		ds	- dgroup
-		bx	- unit number
-RETURN:		nothing
-DESTROYED:	ax, bx (preserved by JetdirectStrategy)
+CALLED BY:	STREAM_ESC_RESTART_OUTPUT
+PASS:		ds	= dgroup
+		bx	= unit number
+RETURN:		carry set if it is not possible (connection is lost)
+DESTROYED:	ax
 
 PSEUDO CODE/STRATEGY:
-	P2.2 will close the socket (SocketCloseSend/SocketClose) here.
-
-KNOWN BUGS/SIDE EFFECTS/IDEAS:
+	Runs on the process thread of the spooler.  Must not block.
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -689,43 +293,43 @@ REVISION HISTORY:
 	Thomas Hass 12/2026	Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-JetdirectClose	proc	near
-		uses	di, si, ax, bx, cx, dx
-		.enter
-
-		mov	si, bx
-		mov	bx, ds:[jdArray][si].JDD_engine
-		mov	di, DR_STREAM_DESTROY
-		call	StreamStrategy
-
-		mov	ds:[jdArray][si].JDD_engine, -1	; mark free
-		inc	ds:[jdCloseCount]
-
-		.leave
+JetdirectRestart proc	near
+		tst	ds:[jdArray][bx].JDD_lost
+		jnz	lost
+		cmp	ds:[jdArray][bx].JDD_state, JDS_WAITING
+		jne	done				; nobody waits
+		mov	ds:[jdArray][bx].JDD_state, JDS_RETRY
+		push	bx
+		mov	bx, ds:[jdArray][bx].JDD_sem
+		call	ThreadVSem
+		pop	bx
+done:
+		clc
 		ret
-JetdirectClose endp
+lost:
+		mov	ax, STREAM_CLOSED
+		stc
+		ret
+JetdirectRestart endp
 
-
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		JetdirectSetNotify
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Set a notifier for the caller. Caller may only set the
-		notifier for the writing side of the stream.
+SYNOPSIS:	Set a notifier for the writing side of the stream
 
 CALLED BY:	DR_STREAM_SET_NOTIFY
-PASS:		ax	= StreamNotifyType
+PASS:		ds	= dgroup
+		ax	= StreamNotifyType
 		bx	= unit number
-		cx:dx	= address of handling routine, if SNM_ROUTINE;
-			  destination of output if SNM_MESSAGE
-		bp	= AX to pass if SNM_ROUTINE
+		cx:dx	= routine (SNM_ROUTINE) or object (SNM_MESSAGE)
+		bp	= data for the routine, or message
 RETURN:		nothing
-DESTROYED:	bx (saved by JetdirectStrategy)
+DESTROYED:	ax
 
 PSEUDO CODE/STRATEGY:
-
-KNOWN BUGS/SIDE EFFECTS/IDEAS:
+	The reading side belongs to this driver.
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -734,49 +338,35 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 JetdirectSetNotify proc	near
+		uses	bx
 		.enter
-
-		; we don't do no stinkin' reads
 
 		and	ax, not mask SNT_READER
 		mov	bx, ds:[jdArray][bx].JDD_engine
-
-		; Cheap safety check: do not hand the kernel a never-created
-		; stream token.  JDD_engine is -1 until the stream exists.
-
-		cmp	bx, -1
-		je	snNotOpen
 		call	StreamStrategy
 
 		.leave
 		ret
-snNotOpen:
-		mov	ax, STREAM_CLOSED
-		stc
-		.leave
-		ret
 JetdirectSetNotify endp
 
-
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		JetdirectCallStreamDriver
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Pass a call on to the stream driver as the writer of the
-		stream.
+SYNOPSIS:	Call the stream driver as the writer of the stream
 
-CALLED BY:	DR_STREAM_GET_DEVICE_MAP, DR_STREAM_GET_ERROR,
-		DR_STREAM_SET_ERROR, DR_STREAM_FLUSH,
-		DR_STREAM_SET_THRESHOLD, DR_STREAM_QUERY
-PASS:		bx	= unit number
-		di	= function code
-RETURN:		?
-DESTROYED:	bx (saved by JetdirectStrategy)
+CALLED BY:	DR_STREAM_GET_ERROR, DR_STREAM_SET_ERROR,
+		DR_STREAM_FLUSH, DR_STREAM_SET_THRESHOLD,
+		DR_STREAM_QUERY
+PASS:		ds	= dgroup
+		bx	= unit number
+		di	= StreamFunction
+RETURN:		depends on the function
+DESTROYED:	depends on the function
 
 PSEUDO CODE/STRATEGY:
-
-KNOWN BUGS/SIDE EFFECTS/IDEAS:
+	None.
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -785,42 +375,32 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 JetdirectCallStreamDriver proc	near
+		uses	bx
 		.enter
 
 		mov	ax, STREAM_WRITE
 		mov	bx, ds:[jdArray][bx].JDD_engine
-		cmp	bx, -1
-		je	csdNotOpen
 		call	StreamStrategy
 
 		.leave
 		ret
-csdNotOpen:
-		mov	ax, STREAM_CLOSED
-		stc
-		.leave
-		ret
 JetdirectCallStreamDriver endp
 
-
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		JetdirectRead
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Read data from a port (ILLEGAL)
+SYNOPSIS:	Read from the port (not permitted)
 
-CALLED BY:	DR_STREAM_READ
-PASS:		bx	= unit number
-		ax	= STREAM_BLOCK/STREAM_NOBLOCK
-		cx	= number of bytes to read
-		ds:si	= buffer to which to read
-RETURN:		cx	= number of bytes read
-DESTROYED:
+CALLED BY:	DR_STREAM_READ, DR_STREAM_READ_BYTE
+PASS:		nothing
+RETURN:		carry set
+		cx	= 0
+DESTROYED:	nothing
 
 PSEUDO CODE/STRATEGY:
-
-KNOWN BUGS/SIDE EFFECTS/IDEAS:
+	None.
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -829,63 +409,31 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 JetdirectRead	proc	near
-EC <		ERROR	CANNOT_READ_FROM_JETDIRECT_STREAM			>
-NEC <		stc							>
+EC <		ERROR	CANNOT_READ_FROM_JETDIRECT_STREAM		>
 NEC <		clr	cx						>
+NEC <		stc							>
 NEC <		ret							>
 JetdirectRead	endp
 
-
-
-COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		JetdirectReadByte
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-
-SYNOPSIS:	Read a single byte from a port (ILLEGAL)
-
-CALLED BY:	DR_STREAM_READ_BYTE
-PASS:		ax	= STREAM_BLOCK/STREAM_NOBLOCK
-		bx	= unit number
-RETURN:		al	= byte read
-DESTROYED:
-
-PSEUDO CODE/STRATEGY:
-
-KNOWN BUGS/SIDE EFFECTS/IDEAS:
-
-REVISION HISTORY:
-	Name	Date		Description
-	----	----		-----------
-	Thomas Hass 12/2026	Initial version
-
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-JetdirectReadByte proc	near
-EC <		ERROR	CANNOT_READ_FROM_JETDIRECT_STREAM			>
-NEC <		stc							>
-NEC <		ret							>
-JetdirectReadByte endp
-
-
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		JetdirectWrite
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Write a buffer to the jetdir port.
+SYNOPSIS:	Write data to the port
 
 CALLED BY:	DR_STREAM_WRITE
 PASS:		ax	= STREAM_BLOCK/STREAM_NOBLOCK
 		bx	= unit number
-		cx	= number of bytes to write
-		ds:si	= buffer from which to write (ds moved to es by
-			  JetdirectStrategy)
+		cx	= number of bytes
+		es:si	= data (ds at the call of the driver)
 		di	= DR_STREAM_WRITE
 RETURN:		cx	= number of bytes written
-DESTROYED:	bx (preserved by JetdirectStrategy)
+		carry set on error: ax = StreamError
+DESTROYED:	ds
 
 PSEUDO CODE/STRATEGY:
-
-KNOWN BUGS/SIDE EFFECTS/IDEAS:
+	None.
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -894,35 +442,34 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 JetdirectWrite	proc	near
+		uses	bx
 		.enter
+
 		mov	bx, ds:[jdArray][bx].JDD_engine
-		segmov	ds, es		; ds <- buff segment for stream driver
+		segmov	ds, es
 		call	StreamStrategy
 
 		.leave
 		ret
 JetdirectWrite endp
 
-
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		JetdirectWriteByte
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Write a byte to the jetdir port.
+SYNOPSIS:	Write one byte to the port
 
 CALLED BY:	DR_STREAM_WRITE_BYTE
 PASS:		ax	= STREAM_BLOCK/STREAM_NOBLOCK
 		bx	= unit number
-		cl	= byte to write
+		cl	= byte
 		di	= DR_STREAM_WRITE_BYTE
-RETURN:		carry set if byte could not be written and STREAM_NOBLOCK
-		was specified
-DESTROYED:	bx (preserved by JetdirectStrategy)
+RETURN:		carry set on error: ax = StreamError
+DESTROYED:	nothing
 
 PSEUDO CODE/STRATEGY:
-
-KNOWN BUGS/SIDE EFFECTS/IDEAS:
+	None.
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -931,37 +478,31 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 JetdirectWriteByte proc	near
+		uses	bx
 		.enter
+
 		mov	bx, ds:[jdArray][bx].JDD_engine
 		call	StreamStrategy
+
 		.leave
 		ret
 JetdirectWriteByte endp
 
-
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		JetdirectCommitData
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	The stream driver is calling to empty the buffer
+SYNOPSIS:	The stream buffer is full, or the stream will be closed
 
-CALLED BY:	EXTERNAL
-		StreamDriver via a write operation
-PASS:		ax	- our unit number
-		dx	- virtual segment of moveable StreamData
-RETURN:		nothing
+CALLED BY:	EXTERNAL (stream driver, SNE_DATA)
+PASS:		dx	= stream token
+RETURN:		carry clear
 DESTROYED:	nothing
 
 PSEUDO CODE/STRATEGY:
-	Phase P2.1: count the drained bytes (this is exactly the byte
-	stream a JetDirect socket would receive) and release the
-	buffer.  Phase P2.2 replaces the counting step with
-	SocketSend + error reporting through DR_STREAM_SET_ERROR.
-
-KNOWN BUGS/SIDE EFFECTS/IDEAS:
-	Threshold equals the whole buffer, so no wrap handling, same
-	assumption as filestr (EC-checked below).
+	The stream driver calls this address directly.  Thus it must be in
+	fixed memory.
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -969,76 +510,789 @@ REVISION HISTORY:
 	Thomas Hass 12/2026	Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-JetdirectCommitData		proc	far
-		uses	ds, es, si, di, ax, bx, cx, dx
+JetdirectCommitData	proc	far
+		call	JetdirectSendBuffer
+		ret
+JetdirectCommitData	endp
+
+Resident	ends
+
+
+
+JetdirectCode	segment	resource
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		JetdirectLoadOptions
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Read the address of the printer from the .INI file
+
+CALLED BY:	STREAM_ESC_LOAD_OPTIONS
+PASS:		es:si	= category of the printer
+		ds	= dgroup
+RETURN:		carry clear
+DESTROYED:	ax
+
+PSEUDO CODE/STRATEGY:
+	The spooler calls this one time for each job, on the thread that then
+	opens the port.  There is no unit number yet: store the address for
+	the thread.  The entry stays after DR_STREAM_OPEN, because the user
+	can try again.  The oldest entry is used if the thread has none.
+
+	An address that is not correct is stored with port 0.  Then
+	DR_STREAM_OPEN returns the error.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	Thomas Hass 12/2026	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+JetdirectLoadOptions proc	far
+		uses	bx, cx, dx, si, di, bp, ds, es
+textBuf		local	JETDIR_PARAM_SIZE dup (char)
 		.enter
 
-		; lock down the stream
+		segxchg	ds, es				; ds:si = category
+		push	es				; save dgroup
+		mov	cx, es
+		mov	dx, offset jdAddressKey		; cx:dx = key
+		segmov	es, ss
+		lea	di, ss:[textBuf]		; es:di = buffer
+		push	bp
+		mov	bp, JETDIR_PARAM_SIZE
+		call	InitFileReadString
+		pop	bp
+		pop	es				; es = dgroup
+		jc	badAddress
 
-		push	dx				; save virtual seg
+		segmov	ds, ss
+		lea	si, ss:[textBuf]
+		call	JetdirectParseAddress		; cxdx = IP, ax = port
+		jnc	haveAddress
+badAddress:
+		clr	ax				; port 0: error
+haveAddress:
+		segmov	ds, es				; ds = dgroup
+		PSem	ds, jdAllocSem
+		call	JetdirectFindTarget		; di = entry
+		jnc	store
+		mov	di, ds:[jdNextTarget]
+		mov	si, di
+		add	si, size JetDirTarget
+		cmp	si, NUM_JDD_ENTRIES * (size JetDirTarget)
+		jb	haveNext
+		clr	si
+haveNext:
+		mov	ds:[jdNextTarget], si
+store:
+		mov	{word} ds:[jdTargets][di].JDT_ipAddr[0], cx
+		mov	{word} ds:[jdTargets][di].JDT_ipAddr[2], dx
+		mov	ds:[jdTargets][di].JDT_port, ax
+		mov	ax, ss:[TPD_threadHandle]
+		mov	ds:[jdTargets][di].JDT_thread, ax
+		VSem	ds, jdAllocSem, TRASH_AX_BX
 
-		push	ax				; save our unit number
-		mov	bx, dx				; bx = virtual seg
+		clc
+		.leave
+		ret
+JetdirectLoadOptions endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		JetdirectFindTarget
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Find the address that was stored for this thread
+
+CALLED BY:	JetdirectLoadOptions, JetdirectOpenPort
+PASS:		ds	= dgroup
+		jdAllocSem is held
+RETURN:		carry clear: di = offset in jdTargets
+		carry set: not found, di destroyed
+DESTROYED:	nothing
+
+PSEUDO CODE/STRATEGY:
+	None.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	Thomas Hass 12/2026	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+JetdirectFindTarget proc	near
+		uses	ax
+		.enter
+
+		mov	ax, ss:[TPD_threadHandle]
+		clr	di
+checkEntry:
+		cmp	ds:[jdTargets][di].JDT_thread, ax
+		je	done				; (carry clear)
+		add	di, size JetDirTarget
+		cmp	di, NUM_JDD_ENTRIES * (size JetDirTarget)
+		jb	checkEntry
+		stc
+done:
+		.leave
+		ret
+JetdirectFindTarget endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		JetdirectParseAddress
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Read the address of the printer
+
+CALLED BY:	JetdirectLoadOptions
+PASS:		ds:si	= text (customPortData), JETDIR_PARAM_SIZE bytes or less
+			  with a 0 at the end
+RETURN:		carry clear:
+			cx, dx	= IP address in network order
+			ax	= TCP port
+		carry set: no correct address
+DESTROYED:	nothing
+
+PSEUDO CODE/STRATEGY:
+	A person types this text.  It must be
+	    <a>.<b>.<c>.<d>[:<port>]
+	and can have spaces and tabs at the end.  Anything else is an error:
+	never guess the destination of a document.
+	Addresses that cannot be a printer (0.x.x.x, 224.0.0.0 and above) are
+	errors too.  The EC version of the TCP/IP driver stops GEOS for them.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	Thomas Hass 12/2026	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+JetdirectParseAddress proc	near
+		uses	bx, si, di
+ipAddr		local	4 dup (byte)
+		.enter
+
+		clr	di				; di = index of octet
+nextOctet:
+		mov	cx, 255				; highest value
+		mov	bl, 3				; highest number of digits
+		call	JetdirectParseNumber		; ax = value, dl = next char
+		jc	error
+		mov	ss:[ipAddr][di], al
+		inc	di
+		cmp	di, 4
+		je	checkAddr
+		cmp	dl, '.'
+		je	nextOctet
+		jmp	error
+
+checkAddr:
+		mov	al, ss:[ipAddr][0]
+		tst	al
+		jz	error
+		cmp	al, 224
+		jae	error
+
+		mov	ax, JETDIR_DEFAULT_PORT
+		cmp	dl, ':'
+		jne	checkEnd
+		mov	cx, 65535
+		mov	bl, 5
+		call	JetdirectParseNumber
+		jc	error
+		tst	ax
+		jz	error
+checkEnd:
+		tst	dl
+		jz	success				; (carry clear)
+		cmp	dl, ' '
+		je	skipBlank
+		cmp	dl, 9				; tab
+		jne	error
+skipBlank:
+		mov	dl, ds:[si]
+		inc	si
+		jmp	checkEnd
+
+success:
+		mov	cx, {word} ss:[ipAddr][0]
+		mov	dx, {word} ss:[ipAddr][2]
+		clc
+		jmp	done
+error:
+		stc
+done:
+		.leave
+		ret
+JetdirectParseAddress endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		JetdirectParseNumber
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Read a decimal number
+
+CALLED BY:	JetdirectParseAddress
+PASS:		ds:si	= text
+		cx	= highest value
+		bl	= highest number of digits
+RETURN:		carry clear:
+			ax	= value
+			dl	= character after the number
+			ds:si	= after that character
+		carry set: no number, or too large
+DESTROYED:	bh
+
+PSEUDO CODE/STRATEGY:
+	None.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	Thomas Hass 12/2026	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+JetdirectParseNumber proc	near
+		clr	ax
+		mov	bh, bl				; bh = digits left
+nextChar:
+		mov	dl, ds:[si]
+		inc	si
+		cmp	dl, '0'
+		jb	endOfNumber
+		cmp	dl, '9'
+		ja	endOfNumber
+
+		tst	bh
+		jz	error
+		dec	bh
+
+		push	dx
+		mov	dx, 10
+		mul	dx				; carry set if > 65535
+		pop	dx
+		jc	error
+		sub	dl, '0'
+		add	al, dl
+		adc	ah, 0
+		jc	error
+		cmp	ax, cx
+		jbe	nextChar
+error:
+		stc
+		ret
+
+endOfNumber:
+		cmp	bh, bl				; no digits?
+		je	error
+		clc
+		ret
+JetdirectParseNumber endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		JetdirectOpenPort
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Connect to the printer and make the stream
+
+CALLED BY:	DR_STREAM_OPEN, through JetdirectOpen
+PASS:		dx	= size of the output buffer
+		ds	= dgroup
+RETURN:		carry clear: bx = unit number
+		carry set: ax = StreamError, bx destroyed
+DESTROYED:	ax
+
+PSEUDO CODE/STRATEGY:
+	Blocks until the printer accepts the connection, or for
+	JETDIR_CONNECT_TIMEOUT.  jdAllocSem is not held during that time, so
+	that jobs for other printers can start.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	Thomas Hass 12/2026	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+JetdirectOpenPort proc	far
+		uses	cx, dx, si, di, bp
+bufSize		local	word	push	dx
+		.enter
+
+	;
+	; Get the address, and reserve an entry.
+	;
+		PSem	ds, jdAllocSem, TRASH_AX_BX
+		clr	ax				; no address: port 0
+		call	JetdirectFindTarget		; di = entry
+		jc	haveAddress
+		mov	cx, {word} ds:[jdTargets][di].JDT_ipAddr[0]
+		mov	dx, {word} ds:[jdTargets][di].JDT_ipAddr[2]
+		mov	ax, ds:[jdTargets][di].JDT_port
+haveAddress:
+		clr	si
+checkEntry:
+		cmp	ds:[jdArray][si].JDD_engine, JETDIR_UNIT_FREE
+		je	haveEntry
+		add	si, size JetDirData
+		cmp	si, NUM_JDD_ENTRIES * (size JetDirData)
+		jb	checkEntry
+		jmp	entryDone
+haveEntry:
+		mov	ds:[jdArray][si].JDD_engine, JETDIR_UNIT_OPENING
+entryDone:
+		push	ax
+		VSem	ds, jdAllocSem, TRASH_AX_BX
+		pop	ax
+		mov	di, STREAM_CANNOT_ALLOC
+		cmp	si, NUM_JDD_ENTRIES * (size JetDirData)
+		LONG je	errorInDI
+		mov	di, STREAM_NO_DEVICE
+		tst	ax
+		LONG jz	freeEntry
+
+	;
+	; Connect to the printer.
+	;
+		mov	ds:[jdArray][si].JDD_state, JDS_RUNNING
+		mov	ds:[jdArray][si].JDD_lost, FALSE
+		call	JetdirectConnect		; bx = socket
+		mov	di, STREAM_NO_DEVICE
+		jc	freeEntry
+		mov	ds:[jdArray][si].JDD_socket, bx
+
+	;
+	; Make the stream.
+	;
+		mov	ax, ss:[bufSize]
+		call	GeodeGetProcessHandle		; bx = owner
+		clr	cx				; movable buffer
+		mov	di, DR_STREAM_CREATE
+		call	StreamStrategy			; bx = stream token
+		mov	di, ax
+		jc	closeSocket
+
+		push	bx
+		mov	ax, ss:[TPD_threadHandle]
+		mov	ds:[jdArray][si].JDD_thread, ax
+		clr	bx
+		call	ThreadAllocSem
+		mov	ds:[jdArray][si].JDD_sem, bx
+		pop	bx
+		mov	ds:[jdArray][si].JDD_engine, bx
+
+	;
+	; We are the reader.  Call us when the buffer is full.
+	;
+		push	bp
+		mov	ax, StreamNotifyType <1, SNE_DATA, SNM_ROUTINE>
+		mov	cx, segment JetdirectCommitData
+		mov	dx, offset JetdirectCommitData
+		mov	bp, si				; data for the routine
+		mov	di, DR_STREAM_SET_NOTIFY
+		call	StreamStrategy
+		pop	bp
+
+		mov	ax, STREAM_READ
+		mov	cx, ss:[bufSize]
+		mov	di, DR_STREAM_SET_THRESHOLD
+		call	StreamStrategy
+
+EC <		inc	ds:[jdOpenCount]				>
+		mov	bx, si				; bx = unit number
+		clc
+done:
+		.leave
+		ret
+
+closeSocket:
+		mov	bx, ds:[jdArray][si].JDD_socket
+		call	SocketClose
+freeEntry:
+		mov	ds:[jdArray][si].JDD_engine, JETDIR_UNIT_FREE
+errorInDI:
+		mov	ax, di
+		stc
+		jmp	done
+JetdirectOpenPort endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		JetdirectConnect
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Connect to the printer
+
+CALLED BY:	JetdirectOpenPort
+PASS:		cx, dx	= IP address in network order
+		ax	= TCP port
+		ds	= dgroup
+RETURN:		carry clear: bx = socket
+		carry set: no connection, bx destroyed
+DESTROYED:	ax
+
+PSEUDO CODE/STRATEGY:
+	The thread of the spooler has only a small stack.  Borrow space before
+	the local variables are made.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	Thomas Hass 12/2026	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+JetdirectConnect proc	near
+		uses	di
+		.enter
+
+		mov	di, JETDIR_STACK_SPACE
+		call	ThreadBorrowStackSpace
+		push	di
+		call	JetdirectConnectLow
+		pop	di
+		call	ThreadReturnStackSpace		; (preserves flags)
+
+		.leave
+		ret
+JetdirectConnect endp
+
+JetdirectConnectLow proc near
+		uses	cx, dx
+address		local	JetDirAddress
+		.enter
+
+		mov	ss:[address].JDA_socket.SA_port.SP_port, ax
+		mov	ss:[address].JDA_socket.SA_port.SP_manuf, \
+				MANUFACTURER_ID_SOCKET_16BIT_PORT
+		mov	ss:[address].JDA_socket.SA_domain.segment, ds
+		mov	ss:[address].JDA_socket.SA_domain.offset, offset jdDomain
+		mov	ss:[address].JDA_socket.SA_domainSize, \
+				(size jdDomain) - 1
+		mov	ss:[address].JDA_socket.SA_addressSize, \
+				size TcpAccPntResolvedAddress
+		mov	ss:[address].JDA_tcp.TAPRA_linkSize, \
+				(size LinkType) + (size LinkID)
+		mov	ss:[address].JDA_tcp.TAPRA_linkType, LT_ID
+		mov	ss:[address].JDA_tcp.TAPRA_accPntID, JETDIR_ACCESS_POINT
+		mov	{word} ss:[address].JDA_tcp.TAPRA_ipAddr[0], cx
+		mov	{word} ss:[address].JDA_tcp.TAPRA_ipAddr[2], dx
+
+		mov	al, SDT_STREAM
+		call	SocketCreate			; bx = socket
+		jc	done
+
+		mov	cx, ss
+		lea	dx, ss:[address]
+		push	bp
+		mov	bp, JETDIR_CONNECT_TIMEOUT
+		call	SocketConnect			; ax = error
+		pop	bp
+		jnc	done
+
+EC <		mov	ds:[jdLastError], ax				>
+		call	SocketClose
+		stc
+done:
+		.leave
+		ret
+JetdirectConnectLow endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		JetdirectClosePort
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Close the port, or cancel the job
+
+CALLED BY:	DR_STREAM_CLOSE, through JetdirectClose
+PASS:		ax	= STREAM_LINGER/STREAM_DISCARD
+		bx	= unit number
+		ds	= dgroup
+RETURN:		carry clear
+DESTROYED:	ax
+
+PSEUDO CODE/STRATEGY:
+	STREAM_DISCARD from another thread than the one that opened the port
+	means that the user canceled the job.  The printing thread can wait in
+	JetdirectSendBuffer, or send data at this moment.  Only tell it to
+	discard the data.  It finds the error of the job later and then closes
+	the port itself.
+	
+	Otherwise destroy the stream.  With STREAM_LINGER the stream driver
+	first calls JetdirectCommitData for the remaining data.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	Thomas Hass 12/2026	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+JetdirectClosePort proc	far
+		uses	bx, cx, dx, si, di
+		.enter
+
+		mov	si, bx
+CheckHack <STREAM_DISCARD eq 0>
+		tst	ax
+		jnz	closePort
+		mov	cx, ss:[TPD_threadHandle]
+		cmp	cx, ds:[jdArray][si].JDD_thread
+		je	closePort
+
+	;
+	; Canceled by the user.
+	;
+		mov	al, JDS_CANCELED
+		xchg	al, ds:[jdArray][si].JDD_state
+		cmp	al, JDS_WAITING
+		jne	done
+		mov	bx, ds:[jdArray][si].JDD_sem
+		call	ThreadVSem
+		jmp	done
+
+closePort:
+		mov	bx, ds:[jdArray][si].JDD_engine
+		mov	di, DR_STREAM_DESTROY
+		call	StreamStrategy
+
+		mov	bx, ds:[jdArray][si].JDD_socket
+		call	SocketClose
+
+		mov	bx, ds:[jdArray][si].JDD_sem
+		call	ThreadFreeSem
+
+EC <		inc	ds:[jdCloseCount]				>
+		mov	ds:[jdArray][si].JDD_engine, JETDIR_UNIT_FREE
+done:
+		clc
+		.leave
+		ret
+JetdirectClosePort endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		JetdirectSendBuffer
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Send the contents of the stream buffer to the printer
+
+CALLED BY:	JetdirectCommitData
+PASS:		dx	= stream token
+RETURN:		carry clear
+DESTROYED:	nothing
+
+PSEUDO CODE/STRATEGY:
+	Get the unit number from the stream, not from ax.  If one byte is
+	left when the stream is closed, the threshold is one, and the stream
+	driver passes that byte in al and the unit number in cx.  In that case
+	carry clear means that the stream driver must not remove the byte.
+
+	Send the data in one piece, or in two if they go over the end of the
+	buffer.  Remove each piece from the buffer only after it was sent.
+	Thus a new attempt continues at the correct position.
+	
+	If the data cannot be sent, report the error to the writer (the
+	spooler) and wait for the answer.  This works also if the stream is
+	closed at this time: the thread that closes it is the one that waits
+	here.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	Thomas Hass 12/2026	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+JetdirectSendBuffer proc	far
+		uses	ax, bx, cx, dx, si, di, ds, es
+		.enter
+
+		push	dx
+		mov	bx, dx
 		call	MemLockFixedOrMovable
-		mov	ds, ax				; ds -> StreamData
-		pop	si				; si = our unit number
-
-		; gain access to our own data area
-
-		mov	es, cs:[jetdirData]		; es -> dgroup
-
-		; size of data in the buffer; our threshold is the whole
-		; buffer so we always get the data in one piece.
-
+		mov	ds, ax				; ds = StreamData
+		mov	ax, segment dgroup
+		mov	es, ax
+		mov	si, ds:[SD_reader].SSD_data.SN_data	; si = unit number
+sendNext:
+	;
+	; cx = number of bytes in one piece.
+	;
 		mov	cx, ds:[SD_reader].SSD_sem.Sem_value
-
-		; The threshold is the whole buffer, so the engine hands
-		; us the data in one piece (same assumption as filestr; it
-		; asserts this only under ERROR_CHECK).
-
-		; count the chunk (transport stand-in)
-
-		inc	es:[jdCommitCount]
-		mov	es:[jdLastChunk], cx
-		tst	cx
-		jnz	chunkSeen
-		inc	es:[jdEmptyCommits]
-chunkSeen:
-		cmp	cx, es:[jdMinChunk]
-		jae	minSeen
-		mov	es:[jdMinChunk], cx
-minSeen:
-		add	es:[jdCommitLo], cx
-		jnc	noCarry
-		inc	es:[jdCommitHi]
-noCarry:
-
-		; release the buffer to the writer side.
-
+		cmp	cx, 0
+		jle	allSent
+		mov	dx, ds:[SD_reader].SSD_ptr	; ds:dx = data
+		mov	ax, ds:[SD_max]
+		sub	ax, dx
+		cmp	cx, ax
+		jbe	haveSize
+		mov	cx, ax
+haveSize:
+		cmp	es:[jdArray][si].JDD_state, JDS_CANCELED
+		je	removeData
+		call	JetdirectSend			; ax = error
+		jc	sendError
+removeData:
 		INT_OFF
-		clr	ds:[SD_reader].SSD_sem.Sem_value	; took everything
-		clr	ds:[SD_reader].SSD_data.SN_ack	; signal read
+		add	dx, cx
+		cmp	dx, ds:[SD_max]
+		jb	havePtr
+		mov	dx, offset SD_data
+havePtr:
+		mov	ds:[SD_reader].SSD_ptr, dx
+		sub	ds:[SD_reader].SSD_sem.Sem_value, cx
 		add	ds:[SD_writer].SSD_sem.Sem_value, cx
-	;
-	; If anyone is lingering to close the thing, wake that person up.
-	; Same note as filestr: we are always called before StreamDestroy
-	; blocks on SD_closing, so the unlock cannot choke on a gone
-	; stream.
-	;
-		test	ds:[SD_state], mask SS_LINGERING
-		jz	allDataGone
+		INT_ON
+		jmp	sendNext
 
+sendError:
+		call	JetdirectWaitForAnswer
+		jmp	sendNext
+
+allSent:
+		clr	ds:[SD_reader].SSD_data.SN_ack	; permit the next call
+	;
+	; Wake up the thread that closes the stream.  It is the current thread,
+	; which blocks on the queue after this call: the queue remembers that
+	; it was woken up.  (The file stream driver does the same.)
+	;
+		INT_OFF
+		test	ds:[SD_state], mask SS_LINGERING
+		jz	done
 		mov	ax, ds
 		mov	bx, offset SD_closing
 		call	ThreadWakeUpQueue
-allDataGone:
+done:
 		INT_ON
 
-		pop	bx				; restore virtual seg
-		call	MemUnlockFixedOrMovable		; release buffer
+		pop	bx
+		call	MemUnlockFixedOrMovable
+		clc
 		.leave
 		ret
-JetdirectCommitData		endp
+JetdirectSendBuffer endp
 
 
-Resident	ends
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		JetdirectSend
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Send data to the printer
+
+CALLED BY:	JetdirectSendBuffer
+PASS:		ds:dx	= data
+		cx	= number of bytes
+		si	= unit number
+		es	= dgroup
+RETURN:		carry set if the data were not sent:
+			ax	= SocketExtendedError
+DESTROYED:	ax
+
+PSEUDO CODE/STRATEGY:
+	The spooler reads the stack of its thread when it handles an error.
+	Return the borrowed stack before the error is reported.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	Thomas Hass 12/2026	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+JetdirectSend	proc	near
+		uses	bx, si, di
+		.enter
+
+		mov	bx, es:[jdArray][si].JDD_socket
+		mov	si, dx
+		mov	di, JETDIR_STACK_SPACE
+		call	ThreadBorrowStackSpace
+		push	di
+		clr	ax				; no SocketSendFlags
+		call	SocketSend			; ax = error
+		pop	di
+		call	ThreadReturnStackSpace		; (preserves flags)
+
+if	ERROR_CHECK
+		jc	failed
+		add	es:[jdByteCount].low, cx
+		adc	es:[jdByteCount].high, 0	; (clears carry)
+		jmp	done
+failed:
+		inc	es:[jdSendErrors]		; (preserves carry)
+		mov	es:[jdLastError], ax
+done:
+endif
+		.leave
+		ret
+JetdirectSend	endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		JetdirectWaitForAnswer
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Report a transmission error and wait for the user
+
+CALLED BY:	JetdirectSendBuffer
+PASS:		ax	= SocketExtendedError
+		si	= unit number
+		ds	= StreamData
+		es	= dgroup
+RETURN:		JDD_state: JDS_CANCELED, or anything else to try again
+DESTROYED:	ax, bx, cx, di
+
+PSEUDO CODE/STRATEGY:
+	With SE_TIMED_OUT and SE_OUT_OF_MEMORY the socket library did not
+	take the data.  The connection is good, for example if the printer has
+	no paper.  After all other errors the connection is lost.  The printer
+	has a part of the document, and a new connection cannot continue it.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	Thomas Hass 12/2026	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+JetdirectWaitForAnswer proc near
+		.enter
+
+		mov	cx, PERROR_NETWORK_ERR		; offers to try again
+		cmp	al, SE_TIMED_OUT
+		je	haveError
+		cmp	al, SE_OUT_OF_MEMORY
+		je	haveError
+		mov	es:[jdArray][si].JDD_lost, TRUE
+		mov	cx, PERROR_FATAL		; job is canceled
+haveError:
+	;
+	; Without a notifier nobody would answer.
+	;
+		mov	al, JDS_CANCELED
+		cmp	ds:[SD_writer].SSD_error.SN_type, SNM_NONE
+		je	setState
+	;
+	; Keep the state if the user canceled the job before this error.
+	;
+		mov	al, JDS_WAITING
+		xchg	al, es:[jdArray][si].JDD_state
+		cmp	al, JDS_CANCELED
+		je	setState
+
+		mov	bx, es:[jdArray][si].JDD_engine
+		mov	ax, STREAM_READ			; tell the other side
+		mov	di, DR_STREAM_SET_ERROR
+		call	StreamStrategy
+
+		mov	bx, es:[jdArray][si].JDD_sem
+		call	ThreadPSem
+		jmp	done
+setState:
+		mov	es:[jdArray][si].JDD_state, al
+done:
+		.leave
+		ret
+JetdirectWaitForAnswer endp
+
+JetdirectCode	ends

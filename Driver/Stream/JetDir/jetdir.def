@@ -26,50 +26,76 @@ include	driver.def
 include	system.def
 include	sysstats.def
 include	timer.def
+include	thread.def
+include	sem.def
+include	file.def
+include	chunkarr.def
+include	graphics.def
+include	initfile.def
 
+include	Internal/heapInt.def
 include	Internal/semInt.def
+include	Internal/threadIn.def
 include	Internal/interrup.def
 include	Internal/dos.def
 DefDriver	Internal/fileStDr.def
 UseDriver	Internal/strDrInt.def
+UseLib	Internal/spoolInt.def		; PrinterError, size of the parameters
+UseLib	socket.def
+UseLib	sockmisc.def
 
 	.ioenable		; We're a driver, so we can use these things
+
+;------------------------------------------------------------------------------
+;			     Constants
+;------------------------------------------------------------------------------
+
+NUM_JDD_ENTRIES		equ	4		; ports open at the same time
+JETDIR_DEFAULT_PORT	equ	9100		; raw TCP printer port
+JETDIR_PARAM_SIZE	equ	SPOOL_MAX_CUSTOM_PARAMS
+JETDIR_ACCESS_POINT	equ	1		; default access point
+JETDIR_CONNECT_TIMEOUT	equ	15*60		; ticks
+JETDIR_STACK_SPACE	equ	1000		; for calls to the socket library;
+						;  the spooler threads have
+						;  about 2000 bytes
 
 ;------------------------------------------------------------------------------
 ;			     Structures
 ;------------------------------------------------------------------------------
 
-JETDIR_HOST_SIZE	equ 16		; dotted-quad host string (max 15
-					;  chars plus null)
+; What the printing thread does, and the answer to a transmission error.
+JetDirState	etype	byte
+JDS_RUNNING	enum	JetDirState	; no error
+JDS_WAITING	enum	JetDirState	; printing thread waits for an answer
+JDS_RETRY	enum	JetDirState	; answer: send the data again
+JDS_CANCELED	enum	JetDirState	; answer: discard all further data
 
-JetDirData	struct	
-    JDD_engine	word	-1		; unit number to use with stream
-					;  driver (-1 when slot free)
-    JDD_host	byte	JETDIR_HOST_SIZE dup(0) ; host from customPortData
-    JDD_port	word	0		; TCP port from customPortData
+JETDIR_UNIT_FREE	equ	-1	; JDD_engine: entry is not in use
+JETDIR_UNIT_OPENING	equ	0	; JDD_engine: entry is reserved
+
+; One open port.  The unit number is the offset into jdArray.
+JetDirData	struct
+    JDD_engine	word	JETDIR_UNIT_FREE ; stream token
+    JDD_socket	word	0		; connection to the printer
+    JDD_thread	hptr	0		; thread that opened the port
+    JDD_sem	hptr	0		; semaphore for JDS_WAITING
+    JDD_state	JetDirState	JDS_RUNNING
+    JDD_lost	byte	FALSE		; TRUE: connection is lost, the data
+					;  cannot be sent again
 JetDirData	ends
 
-NUM_JDD_ENTRIES	equ 4			; 4 should be plenty
+; Address of a printer, from STREAM_ESC_LOAD_OPTIONS until DR_STREAM_OPEN.
+JetDirTarget	struct
+    JDT_thread	hptr	0		; thread that will open the port
+    JDT_ipAddr	byte	4 dup (0)	; network order
+    JDT_port	word	0		; 0 = no correct address
+JetDirTarget	ends
 
-JETDIR_DEFAULT_PORT	equ 9100	; JetDirect/raw TCP port
-
-; customPortData is typed by a person: size of the block the spooler
-; hands to DR_STREAM_OPEN (size CPP_info), and the reasons a value is
-; rejected (jdParseErr).
-include	file.def
-include	chunkarr.def
-include	graphics.def
-UseLib	Internal/spoolInt.def
-
-JETDIR_PARAM_SIZE	equ	SPOOL_MAX_CUSTOM_PARAMS
-
-JETDIR_PE_OK		equ	0	; accepted
-JETDIR_PE_BAD_HOST	equ	1	; not four dotted decimal octets
-JETDIR_PE_OCTET_RANGE	equ	2	; octet above 255 or over 3 digits
-JETDIR_PE_PORT_RANGE	equ	3	; port above 65535 or over 5 digits
-JETDIR_PE_BAD_PORT	equ	4	; port missing its digits or zero
-JETDIR_PE_TRAILING	equ	5	; other text after the value
-JETDIR_PE_NO_END	equ	6	; no NUL inside the parameter block
+; SocketAddress with the address that follows it.
+JetDirAddress	struct
+    JDA_socket	SocketAddress
+    JDA_tcp	TcpAccPntResolvedAddress
+JetDirAddress	ends
 
 ;------------------------------------------------------------------------------
 ;			     FATAL ERRORS
@@ -77,6 +103,11 @@ JETDIR_PE_NO_END	equ	6	; no NUL inside the parameter block
 
 if	ERROR_CHECK
 CANNOT_READ_FROM_JETDIRECT_STREAM				enum FatalErrors
+; The port is only for output.
 
 INVALID_FUNCTION						enum FatalErrors
+; The function code is not a StreamFunction.
+
+JETDIR_BAD_UNIT							enum FatalErrors
+; The unit number did not come from DR_STREAM_OPEN.
 endif
