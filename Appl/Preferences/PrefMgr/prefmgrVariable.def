@@ -81,6 +81,10 @@ if	not _SIMPLE
 
 printerState			PrinterState	; printer state flags
 
+printerKeptPort			hptr	PRINTER_KEPT_PORT_KEYS dup (?)
+					; port keys of a printer whose port
+					; the edit dialog does not know
+
 printerNumInstalled		word		; number of installed printers
 
 

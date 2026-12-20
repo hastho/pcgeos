@@ -127,6 +127,8 @@ PrinterState		record
 					; in progress
 PrinterState		end
 
+PRINTER_KEPT_PORT_KEYS	equ	3		; port, portDriver, customPortData
+
 
 PrefMgrClass	class	GenProcessClass
  	

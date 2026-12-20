@@ -1785,10 +1785,17 @@ lengthOKFree:
 lengthOK:
 	pop	ds
 
-	; Delete the current printer, if we're not installing a new one
+	; Delete the current printer, if we're not installing a new one.
+	; If the dialog does not know the port of the printer ("Unknown",
+	; for example a CUSTOM port of an add-on port driver), keep its
+	; port keys first: the delete removes the category of the printer.
 	;
 	test	ds:[printerState], mask PS_INSTALL
 	jnz	install
+	cmp	ds:[printerPort], offset nothingInfo
+	jne	deletePrinter
+	call	PrinterKeepPortKeys
+deletePrinter:
 	call	PrefMgrPrinterDelete		; delete the current printer
 
 	; Install the new printer
@@ -1834,6 +1841,10 @@ else
 	call	ObjMessage_printer_send
 endif
 
+	; Write back the port keys that the dialog does not know
+	;
+	call	PrinterRestorePortKeys		; category => CX:DX
+
 	; Write all of the port options out, as needed
 	;
 	mov	si, ds:[printerPort]
@@ -1857,6 +1868,7 @@ done:
 	pop	bx
 	call	MemFree				; free block holding name
 exit:
+	call	PrinterFreePortKeys		; if the install failed
 	.leave
 	ret
 
@@ -1866,6 +1878,183 @@ createError:
 	call	DoError	
 	jmp	done
 PrefMgrPrinterInstallEditApply	endm
+
+portKeyTable	nptr.char	portKeyString, portDriverKeyString, \
+				customPortDataKeyString
+portKeyString		char	'port', 0
+portDriverKeyString	char	'portDriver', 0
+customPortDataKeyString	char	'customPortData', 0
+
+CheckHack <length portKeyTable eq PRINTER_KEPT_PORT_KEYS>
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		PrinterKeepPortKeys
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Copy the port keys of the selected printer, before the
+		printer is deleted and installed again
+
+CALLED BY:	PrefMgrPrinterInstallEditApply
+
+PASS:		DS	= DGroup
+
+RETURN:		printerKeptPort = blocks with the strings (0 = no key)
+
+DESTROYED:	Nothing
+
+PSEUDO CODE/STRATEGY:
+		The edit dialog writes only the port that it knows. The
+		port of a printer that uses an add-on port driver has
+		"port = CUSTOM" and the keys "portDriver" and
+		"customPortData", which the dialog does not show.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	TH	12/20/26	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+PrinterKeepPortKeys	proc	near
+	uses	ax, bx, cx, dx, si, di, bp, es
+	.enter
+
+	call	PrinterFreePortKeys
+	sub	sp, GEODE_MAX_DEVICE_NAME_SIZE
+
+	; Get the name of the selected printer: it is the category
+	;
+	mov	si, offset PrinterUI:PrinterInstalledList
+	call	PrinterGetSelection		; selected printer => AX
+	cmp	ax, GIGS_NONE
+	je	done
+	segmov	es, ss
+	mov	di, sp				; buffer => ES:DI
+	call	SpoolGetPrinterString
+	jc	done
+
+	; Read each key into a new block
+	;
+	mov	si, di				; category => DS:SI
+	clr	di				; offset into the tables
+keyLoop:
+	push	ds
+	segmov	ds, ss				; category => DS:SI
+	mov	cx, cs
+	mov	dx, cs:[portKeyTable][di]	; key => CX:DX
+	clr	bp				; allocate a block
+	call	InitFileReadString		; block => BX, length => CX
+	pop	ds
+	jc	next
+	jcxz	freeEmpty
+	mov	ds:[printerKeptPort][di], bx
+	jmp	next
+freeEmpty:
+	call	MemFree
+next:
+	add	di, size nptr
+	cmp	di, PRINTER_KEPT_PORT_KEYS * (size nptr)
+	jb	keyLoop
+done:
+	add	sp, GEODE_MAX_DEVICE_NAME_SIZE
+
+	.leave
+	ret
+PrinterKeepPortKeys	endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		PrinterRestorePortKeys
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Write the kept port keys into the category of the printer
+		that was installed again, and free the blocks
+
+CALLED BY:	PrefMgrPrinterInstallEditApply
+
+PASS:		DS	= DGroup
+		CX:DX	= Category (name of the printer)
+
+RETURN:		Nothing
+
+DESTROYED:	Nothing
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	TH	12/20/26	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+PrinterRestorePortKeys	proc	near
+	uses	ax, bx, cx, dx, si, di, bp, ds, es
+	.enter
+
+	clr	bp				; offset into the tables
+keyLoop:
+	clr	bx
+	xchg	bx, ds:[printerKeptPort][bp]	; block => BX
+	tst	bx
+	jz	next
+	push	ds, cx, dx, bx
+	call	MemLock
+	mov	es, ax
+	clr	di				; string => ES:DI
+	mov	ds, cx
+	mov	si, dx				; category => DS:SI
+	mov	cx, cs
+	mov	dx, cs:[portKeyTable][bp]	; key => CX:DX
+	call	InitFileWriteString
+	pop	ds, cx, dx, bx
+	call	MemFree
+next:
+	add	bp, size nptr
+	cmp	bp, PRINTER_KEPT_PORT_KEYS * (size nptr)
+	jb	keyLoop
+
+	.leave
+	ret
+PrinterRestorePortKeys	endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		PrinterFreePortKeys
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Free the blocks of the kept port keys, if any are left
+
+CALLED BY:	PrefMgrPrinterInstallEditApply, PrinterKeepPortKeys
+
+PASS:		DS	= DGroup
+
+RETURN:		Nothing
+
+DESTROYED:	Nothing
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	TH	12/20/26	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+PrinterFreePortKeys	proc	near
+	uses	bx, si
+	.enter
+
+	clr	si
+freeLoop:
+	clr	bx
+	xchg	bx, ds:[printerKeptPort][si]
+	tst	bx
+	jz	next
+	call	MemFree
+next:
+	add	si, size hptr
+	cmp	si, PRINTER_KEPT_PORT_KEYS * (size hptr)
+	jb	freeLoop
+
+	.leave
+	ret
+PrinterFreePortKeys	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
