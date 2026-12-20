@@ -1,0 +1,678 @@
+/***********************************************************************
+ *
+ * PROJECT:      PC GEOS
+ * MODULE:       NetDrv
+ * FILE:         netdrv.goc
+ *
+ * AUTHOR:       OpenCode/Thomas Hass, Dec 2026
+ *
+ * DESCRIPTION:
+ *      File manager tools to connect and disconnect network drives.
+ *
+ *      GeoManager shows the tools in its Utilities menu, the New Desk
+ *      file manager in the popup menu. Both call NetDrvActivated on
+ *      their process thread (see fmtool.goh).
+ *
+ *      The tools only change GEOS.INI (see Internal/nfsIni.h). The NFS
+ *      driver (Driver/IFS/NFS) creates its drives at startup, thus a
+ *      change has an effect only after a restart of GEOS.
+ *
+ ***********************************************************************/
+@include <stdapp.goh>
+@include <fmtool.goh>
+#include <initfile.h>
+#include <drive.h>
+#include <system.h>
+#include <Ansi/string.h>
+#include <Internal/nfsIni.h>
+
+/* Text entry lengths, without the null */
+#define SERVER_LENGTH       15      /* 255.255.255.255 */
+#define LINE_LENGTH         (NFS_MAX_DRIVE_NAME + 1 + SERVER_LENGTH + 1 + \
+                             NFS_MAX_REL)
+
+/* Characters that GEOS uses in a path, or that are special in GEOS.INI */
+#define BAD_NAME_CHARS      "\\/:*?\"=;{}[]"
+#define BAD_FOLDER_CHARS    "\\{}"
+
+/* The list of file system drivers that GEOS loads at startup */
+#define SYSTEM_CATEGORY     "system"
+#define FS_DRIVERS_KEY      "fs"
+#ifdef DO_ERROR_CHECKING
+#define NFS_DRIVER          "nfsec.geo"
+#else
+#define NFS_DRIVER          "nfs.geo"
+#endif
+
+/* NamesGroup: no flags for this drive, GEOS selects them */
+#define NAMES_DEFAULT       0x8000
+
+/* An object in the same copy of the dialog resource as dlg */
+#define IN_DIALOG(dlg, obj) ConstructOptr(OptrToHandle(dlg), OptrToChunk(obj))
+
+@class NetDrvConnectDialogClass, GenInteractionClass;
+    @message (GEN_ITEM_GROUP_STATUS_MSG) MSG_NETDRV_CONNECT_NAMES_CHANGED;
+@endc
+
+@class NetDrvDisconnectDialogClass, GenInteractionClass;
+    @message (GEN_DYNAMIC_LIST_QUERY_MSG) MSG_NETDRV_DISCONNECT_QUERY_DRIVE;
+@endc
+
+@classdecl NetDrvConnectDialogClass;
+@classdecl NetDrvDisconnectDialogClass;
+
+/***********************************************************************
+ *      Resources
+ ***********************************************************************/
+@start NetDrvStrings, data;
+
+    @visMoniker ConnectToolMoniker = 'k', "Connect Network Drive";
+    @visMoniker DisconnectToolMoniker = 'w', "Disconnect Network Drive";
+
+    @chunk char BadNameText[] = "Type a drive name of up to 31 characters. \
+These characters are not permitted: \\ / : * ? \" = ; { } [ ]";
+    @chunk char NameUsedText[] = "There is already a drive with this name. \
+Type a different drive name.";
+    @chunk char BadServerText[] = "Type the IP address of the server, for \
+example 192.168.1.10.";
+    @chunk char BadFolderText[] = "Type the folder as the server exports it. \
+It starts with / and must not contain \\ { or }.";
+    @chunk char TooManyText[] = "GEOS can use up to eight network drives. \
+Disconnect a drive first.";
+    @chunk char NoDrivesText[] = "There are no network drives to disconnect.";
+    @chunk char RestartText[] = "The change has an effect after a restart \
+of GEOS. Restart GEOS now?";
+
+@end NetDrvStrings;
+
+/* The dialogs use classes of this library, so not detachable */
+@start NetDrvDialogs, notDetachable;
+
+/*----------------------------- Connect ------------------------------*/
+
+    @object NetDrvConnectDialogClass ConnectDialog = {
+        GI_visMoniker = "Connect Network Drive";
+        GI_comp = @ConnectLocation, @NamesGroup, @OptionsGroup,
+                  @ConnectReplyBar;
+        GI_states = @default & ~GS_USABLE;
+        GII_visibility = GIV_DIALOG;
+        GII_attrs = @default | GIA_INITIATED_VIA_USER_DO_DIALOG | GIA_MODAL;
+        HINT_ORIENT_CHILDREN_VERTICALLY;
+    }
+
+    @object GenInteractionClass ConnectLocation = {
+        GI_comp = @NameText, @ServerText, @FolderText;
+        HINT_ORIENT_CHILDREN_VERTICALLY;
+        HINT_CENTER_CHILDREN_ON_MONIKERS;
+        HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    }
+
+    @object GenTextClass NameText = {
+        GI_visMoniker = 'n', "Drive name:";
+        GTXI_maxLength = NFS_MAX_DRIVE_NAME;
+        GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+        HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+        HINT_DEFAULT_FOCUS;
+    }
+
+    @object GenTextClass ServerText = {
+        GI_visMoniker = 's', "Server (IP address):";
+        GTXI_maxLength = SERVER_LENGTH;
+        GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+        HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    }
+
+    @object GenTextClass FolderText = {
+        GI_visMoniker = 'F', "Folder on the server:";
+        GTXI_text = "/";
+        GTXI_maxLength = NFS_MAX_REL;
+        GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+        HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    }
+
+    /* The identifiers are NfsNameFlags, or NAMES_DEFAULT */
+    @object GenItemGroupClass NamesGroup = {
+        GI_visMoniker = "Names of new files on the server";
+        GI_comp = @DefaultNames, @LongNames, @UpperNames, @LowerNames;
+        GIGI_selection = NAMES_DEFAULT;
+        GIGI_numSelections = 1;
+        GIGI_destination = @ConnectDialog;
+        ATTR_GEN_ITEM_GROUP_STATUS_MSG = MSG_NETDRV_CONNECT_NAMES_CHANGED;
+        HINT_PLACE_MONIKER_ABOVE;
+        HINT_ORIENT_CHILDREN_VERTICALLY;
+        HINT_DRAW_IN_BOX;
+        HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    }
+
+    @object GenItemClass DefaultNames = {
+        GI_visMoniker = 'G', "As set for GEOS";
+        GII_identifier = NAMES_DEFAULT;
+    }
+
+    @object GenItemClass LongNames = {
+        GI_visMoniker = 'L', "Long names";
+        GII_identifier = 0;
+    }
+
+    @object GenItemClass UpperNames = {
+        GI_visMoniker = 'u', "DOS names in upper case";
+        GII_identifier = NFS_NAMES_DOS;
+    }
+
+    @object GenItemClass LowerNames = {
+        GI_visMoniker = 'w', "DOS names in lower case";
+        GII_identifier = NFS_NAMES_DOS | NFS_NAMES_LOWER;
+    }
+
+    /* The identifiers are NfsNameFlags */
+    @object GenBooleanGroupClass OptionsGroup = {
+        GI_comp = @AnyCaseOption, @CodePageOption;
+        GBGI_selectedBooleans = NFS_NAMES_ANY_CASE;
+        HINT_ORIENT_CHILDREN_VERTICALLY;
+    }
+
+    @object GenBooleanClass AnyCaseOption = {
+        GI_visMoniker = 'a', "Show files with names in any case";
+        GI_states = @default & ~GS_ENABLED;
+        GBI_identifier = NFS_NAMES_ANY_CASE;
+    }
+
+    @object GenBooleanClass CodePageOption = {
+        GI_visMoniker = 'd', "Write names in the DOS code page (mars_nwe)";
+        GI_states = @default & ~GS_ENABLED;
+        GBI_identifier = NFS_NAMES_CODE_PAGE;
+    }
+
+    @object GenInteractionClass ConnectReplyBar = {
+        GI_comp = @ConnectTrigger, @ConnectCancelTrigger;
+        HINT_MAKE_REPLY_BAR;
+    }
+
+    @object GenTriggerClass ConnectTrigger = {
+        GI_visMoniker = 'C', "Connect";
+        GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+        ATTR_GEN_TRIGGER_INTERACTION_COMMAND = { IC_OK };
+        HINT_SEEK_REPLY_BAR;
+        HINT_DEFAULT_DEFAULT_ACTION;
+    }
+
+    @object GenTriggerClass ConnectCancelTrigger = {
+        ATTR_GEN_TRIGGER_INTERACTION_COMMAND = { IC_DISMISS };
+        HINT_SEEK_REPLY_BAR;
+    }
+
+/*---------------------------- Disconnect ----------------------------*/
+
+    @object NetDrvDisconnectDialogClass DisconnectDialog = {
+        GI_visMoniker = "Disconnect Network Drive";
+        GI_comp = @DriveList, @DisconnectReplyBar;
+        GI_states = @default & ~GS_USABLE;
+        GII_visibility = GIV_DIALOG;
+        GII_attrs = @default | GIA_INITIATED_VIA_USER_DO_DIALOG | GIA_MODAL;
+        HINT_ORIENT_CHILDREN_VERTICALLY;
+    }
+
+    /* An item is a line of the INI entry, also one the driver ignores:
+     * the user can remove it here, too */
+    @object GenDynamicListClass DriveList = {
+        GI_visMoniker = 'N', "Network drives";
+        GIGI_destination = @DisconnectDialog;
+        GDLI_queryMsg = MSG_NETDRV_DISCONNECT_QUERY_DRIVE;
+        HINT_PLACE_MONIKER_ABOVE;
+        HINT_ITEM_GROUP_SCROLLABLE;
+        HINT_DEFAULT_FOCUS;
+        HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 55,
+                            SST_LINES_OF_TEXT | NFS_MAX_VOLUMES,
+                            NFS_MAX_VOLUMES };
+    }
+
+    @object GenInteractionClass DisconnectReplyBar = {
+        GI_comp = @DisconnectTrigger, @DisconnectCancelTrigger;
+        HINT_MAKE_REPLY_BAR;
+    }
+
+    @object GenTriggerClass DisconnectTrigger = {
+        GI_visMoniker = 'D', "Disconnect";
+        GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+        ATTR_GEN_TRIGGER_INTERACTION_COMMAND = { IC_OK };
+        HINT_SEEK_REPLY_BAR;
+        HINT_DEFAULT_DEFAULT_ACTION;
+    }
+
+    @object GenTriggerClass DisconnectCancelTrigger = {
+        ATTR_GEN_TRIGGER_INTERACTION_COMMAND = { IC_DISMISS };
+        HINT_SEEK_REPLY_BAR;
+    }
+
+@end NetDrvDialogs;
+
+/***********************************************************************
+ *      Data
+ ***********************************************************************/
+typedef enum {
+    NDT_CONNECT,
+    NDT_DISCONNECT,
+    NDT_NUM_TOOLS
+} NetDrvTool;
+
+/* Both tools use NetDrvActivated, entry point 1 */
+FMToolStruct netDrvTools[NDT_NUM_TOOLS] = {
+    { @ConnectToolMoniker, FMTT_DIALOG, 1 },
+    { @DisconnectToolMoniker, FMTT_DIALOG, 1 }
+};
+
+/* Names of the drives disconnected since startup. GEOS still has these
+ * drives, but a new one can take the name. */
+static char removedNames[NFS_MAX_VOLUMES][NFS_MAX_DRIVE_NAME + 1];
+static word removedCount;       /* of all; the oldest name is overwritten */
+
+/***********************************************************************
+ *      Strings
+ ***********************************************************************/
+/* Remove the spaces at both ends of s */
+static void
+Trim(char *s)
+{
+    char *p = s;
+    word len;
+
+    while (*p == ' ') p++;
+    len = strlen(p);
+    while (len && p[len - 1] == ' ') {
+        len--;
+    }
+    memmove(s, p, len);
+    s[len] = 0;
+}
+
+static Boolean
+IsSameName(const char *a, const char *b)
+{
+    return LocalCmpStringsNoCase(a, b, 0) == 0;
+}
+
+/* TRUE if s is a dotted IPv4 address, as NfsParseIp (nfs4.goc) reads it */
+static Boolean
+IsIpAddress(const char *s)
+{
+    word i, v;
+
+    for (i = 0; i < 4; i++) {
+        if (i && *s++ != '.') return FALSE;
+        if (*s < '0' || *s > '9') return FALSE;
+        for (v = 0; *s >= '0' && *s <= '9'; s++) {
+            v = v * 10 + (*s - '0');
+            if (v > 255) return FALSE;
+        }
+    }
+    return *s == 0;
+}
+
+/* Copy the drive name of an INI line "NAME=SERVER:/FOLDER" to name
+ * (NFS_MAX_DRIVE_NAME + 1 chars), in the way the driver reads it
+ * (NfsInitDriveCallback). FALSE if the driver ignores the line. */
+static Boolean
+GetLineName(const char *line, char *name)
+{
+    const char *eq = strchr(line, '=');
+    word len;
+
+    while (*line == ' ') line++;
+    if (eq == NULL || eq == line) {
+        return FALSE;
+    }
+    len = eq - line;
+    if (len > NFS_MAX_DRIVE_NAME) {
+        len = NFS_MAX_DRIVE_NAME;
+    }
+    memcpy(name, line, len);
+    name[len] = 0;
+    Trim(name);
+    return TRUE;
+}
+
+/***********************************************************************
+ *      GEOS.INI
+ ***********************************************************************/
+typedef struct {
+    const char  *LS_name;       /* drive name or line to find, or NULL */
+    word        LS_lines;       /* all lines */
+    word        LS_drives;      /* lines the driver uses */
+    Boolean     LS_found;
+} ListSearch;
+
+static Boolean _pascal _export
+SearchDrivesCallback(const char *line, word sectionNum, void *enumData)
+{
+    ListSearch *ls = enumData;
+    char name[NFS_MAX_DRIVE_NAME + 1];
+
+    (void)sectionNum;
+    ls->LS_lines++;
+    if (GetLineName(line, name)) {
+        ls->LS_drives++;
+        if (ls->LS_name && IsSameName(name, ls->LS_name)) {
+            ls->LS_found = TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static Boolean _pascal _export
+SearchLineCallback(const char *line, word sectionNum, void *enumData)
+{
+    ListSearch *ls = enumData;
+
+    (void)sectionNum;
+    ls->LS_found = IsSameName(line, ls->LS_name);
+    return ls->LS_found;
+}
+
+/* Count the configured drives and look for the one with this name */
+static void
+SearchDrives(ListSearch *ls, const char *name)
+{
+    memset(ls, 0, sizeof(*ls));
+    ls->LS_name = name;
+    InitFileEnumStringSection(NFS_CATEGORY, NFS_DRIVES_KEY,
+                              IFCC_INTACT << IFRF_CHAR_CONVERT_OFFSET,
+                              SearchDrivesCallback, ls);
+}
+
+/* Get a block with line number section of the drives, or NullHandle. A
+ * line that the user typed into the file can have any length. */
+static MemHandle
+ReadDriveLine(word section)
+{
+    MemHandle block;
+    word size;
+
+    if (InitFileReadStringSectionBlock(NFS_CATEGORY, NFS_DRIVES_KEY, section,
+                &block, IFCC_INTACT << IFRF_CHAR_CONVERT_OFFSET, &size)) {
+        return NullHandle;
+    }
+    return block;
+}
+
+/* Make the INI key with the name flags of a drive */
+static void
+MakeFlagsKey(char *key, const char *name)
+{
+    strcpy(key, NFS_FLAGS_KEY " ");
+    strcat(key, name);
+}
+
+#define FLAGS_KEY_SIZE  (sizeof(NFS_FLAGS_KEY " ") + NFS_MAX_DRIVE_NAME)
+
+/* Make sure that GEOS loads the NFS driver at startup */
+static void
+EnableDriver(void)
+{
+    ListSearch ls;
+
+    ls.LS_name = NFS_DRIVER;
+    ls.LS_found = FALSE;
+    InitFileEnumStringSection(SYSTEM_CATEGORY, FS_DRIVERS_KEY,
+                              IFCC_INTACT << IFRF_CHAR_CONVERT_OFFSET,
+                              SearchLineCallback, &ls);
+    if (!ls.LS_found) {
+        InitFileWriteStringSection(SYSTEM_CATEGORY, FS_DRIVERS_KEY,
+                                   NFS_DRIVER);
+    }
+}
+
+/***********************************************************************
+ *      Dialogs
+ ***********************************************************************/
+static void
+ShowMessage(optr text, CustomDialogType type)
+{
+    UserStandardDialogOptr(NULL, NULL, NullOptr, NullOptr, text,
+        (type << CDBF_DIALOG_TYPE_OFFSET) |
+        (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
+}
+
+/* The change is in memory: write it to disk and offer a restart */
+static void
+FinishChange(void)
+{
+    InitFileCommit();
+    if (UserStandardDialogOptr(NULL, NULL, NullOptr, NullOptr, @RestartText,
+            (CDT_QUESTION << CDBF_DIALOG_TYPE_OFFSET) |
+            (GIT_AFFIRMATION << CDBF_INTERACTION_TYPE_OFFSET)) == IC_YES) {
+        SysShutdown(SST_RESTART);
+    }
+}
+
+static optr
+MakeDialog(GeodeHandle filemgr, optr template)
+{
+    optr dlg;
+
+    dlg = @call ConstructOptr(filemgr, 0)::MSG_FM_DUP_AND_ADD(template,
+                                                        FMP_APPLICATION);
+    @call dlg::MSG_GEN_SET_USABLE(VUM_NOW);
+    return dlg;
+}
+
+static void
+GetText(optr text, char *buf)
+{
+    @call text::MSG_VIS_TEXT_GET_ALL_PTR(buf);
+    Trim(buf);
+}
+
+/* TRUE if GEOS has a drive with this name, or will have after a restart */
+static Boolean
+IsNameUsed(const char *name)
+{
+    ListSearch ls;
+    char buf[NFS_MAX_DRIVE_NAME + 1];
+    word i;
+
+    SearchDrives(&ls, name);
+    if (ls.LS_found) {
+        return TRUE;
+    }
+    for (i = 0; i < NFS_MAX_VOLUMES; i++) {
+        if (IsSameName(removedNames[i], name)) {
+            return FALSE;
+        }
+    }
+    for (i = 0; i < DRIVE_MAX_DRIVES; i++) {
+        if (DriveGetStatus(i) && DriveGetName(i, buf, sizeof(buf)) &&
+            IsSameName(buf, name)) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* Check the entries of the Connect dialog. Returns the error message,
+ * or NullOptr. */
+static optr
+CheckConnection(const char *name, const char *server, const char *folder)
+{
+    if (*name == 0 || strpbrk(name, BAD_NAME_CHARS)) {
+        return @BadNameText;
+    }
+    if (IsNameUsed(name)) {
+        return @NameUsedText;
+    }
+    if (!IsIpAddress(server)) {
+        return @BadServerText;
+    }
+    if (*folder != '/' || strpbrk(folder, BAD_FOLDER_CHARS)) {
+        return @BadFolderText;
+    }
+    return NullOptr;
+}
+
+/* Write the name flags that the Connect dialog shows */
+static void
+WriteNameFlags(optr dlg, const char *name)
+{
+    char key[FLAGS_KEY_SIZE];
+    word names, options;
+
+    MakeFlagsKey(key, name);
+    names = @call IN_DIALOG(dlg, @NamesGroup)::
+                                        MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    if (names == NAMES_DEFAULT) {
+        InitFileDeleteEntry(NFS_CATEGORY, key);     /* from an old drive */
+        return;
+    }
+    options = @call IN_DIALOG(dlg, @OptionsGroup)::
+                            MSG_GEN_BOOLEAN_GROUP_GET_SELECTED_BOOLEANS();
+    if (!(names & NFS_NAMES_DOS)) {
+        options &= ~NFS_NAMES_ANY_CASE;
+    }
+    InitFileWriteInteger(NFS_CATEGORY, key, names | options);
+}
+
+static void
+ConnectDrive(GeodeHandle filemgr)
+{
+    ListSearch ls;
+    char name[NFS_MAX_DRIVE_NAME + 1];
+    char server[SERVER_LENGTH + 1];
+    char folder[NFS_MAX_REL + 1];
+    char line[LINE_LENGTH + 1];
+    Boolean done = FALSE;
+    optr dlg, error;
+
+    SearchDrives(&ls, NULL);
+    if (ls.LS_drives >= NFS_MAX_VOLUMES) {
+        ShowMessage(@TooManyText, CDT_ERROR);
+        return;
+    }
+
+    dlg = MakeDialog(filemgr, @ConnectDialog);
+    while (!done && UserDoDialog(dlg) == IC_OK) {
+        GetText(IN_DIALOG(dlg, @NameText), name);
+        GetText(IN_DIALOG(dlg, @ServerText), server);
+        GetText(IN_DIALOG(dlg, @FolderText), folder);
+        error = CheckConnection(name, server, folder);
+        if (error != NullOptr) {
+            ShowMessage(error, CDT_ERROR);
+            continue;
+        }
+        strcpy(line, name);
+        strcat(line, "=");
+        strcat(line, server);
+        strcat(line, ":");
+        strcat(line, folder);
+        WriteNameFlags(dlg, name);
+        InitFileWriteStringSection(NFS_CATEGORY, NFS_DRIVES_KEY, line);
+        EnableDriver();
+        done = TRUE;
+    }
+    UserDestroyDialog(dlg);
+    if (done) {
+        FinishChange();
+    }
+}
+
+static void
+RemoveDrive(word section)
+{
+    MemHandle block = ReadDriveLine(section);
+    char name[NFS_MAX_DRIVE_NAME + 1];
+    char key[FLAGS_KEY_SIZE];
+
+    if (block == NullHandle) {
+        return;
+    }
+    if (GetLineName(MemLock(block), name)) {
+        MakeFlagsKey(key, name);
+        InitFileDeleteEntry(NFS_CATEGORY, key);
+        strcpy(removedNames[removedCount++ % NFS_MAX_VOLUMES], name);
+    }
+    MemFree(block);
+    InitFileDeleteStringSection(NFS_CATEGORY, NFS_DRIVES_KEY, section);
+}
+
+static void
+DisconnectDrive(GeodeHandle filemgr)
+{
+    ListSearch ls;
+    Boolean done = FALSE;
+    optr dlg, list;
+    word section;
+
+    SearchDrives(&ls, NULL);
+    if (ls.LS_lines == 0) {
+        ShowMessage(@NoDrivesText, CDT_NOTIFICATION);
+        return;
+    }
+
+    dlg = MakeDialog(filemgr, @DisconnectDialog);
+    list = IN_DIALOG(dlg, @DriveList);
+    @call list::MSG_GEN_DYNAMIC_LIST_INITIALIZE(ls.LS_lines);
+    @call list::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(0, FALSE);
+    if (UserDoDialog(dlg) == IC_OK) {
+        section = @call list::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+        if (section != GIGS_NONE) {
+            RemoveDrive(section);
+            done = TRUE;
+        }
+    }
+    UserDestroyDialog(dlg);
+    if (done) {
+        FinishChange();
+    }
+}
+
+/* Long names have no case, and GEOS selects the flags for the default:
+ * enable only the options that have an effect */
+@method NetDrvConnectDialogClass, MSG_NETDRV_CONNECT_NAMES_CHANGED
+{
+    optr anyCase = IN_DIALOG(oself, @AnyCaseOption);
+    optr codePage = IN_DIALOG(oself, @CodePageOption);
+
+    if (selection != NAMES_DEFAULT && (selection & NFS_NAMES_DOS)) {
+        @call anyCase::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+        @call anyCase::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+    if (selection != NAMES_DEFAULT) {
+        @call codePage::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+        @call codePage::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+}
+
+@method NetDrvDisconnectDialogClass, MSG_NETDRV_DISCONNECT_QUERY_DRIVE
+{
+    MemHandle block = ReadDriveLine(item);
+    char *line;
+
+    if (block != NullHandle) {
+        line = MemLock(block);
+        @call list::MSG_GEN_DYNAMIC_LIST_REPLACE_ITEM_TEXT(item, line);
+        MemFree(block);
+    }
+}
+
+/***********************************************************************
+ *      Entry points, see fmtool.goh
+ ***********************************************************************/
+/* FMFetchToolsProc */
+word _pascal _export
+GetThoseTools(FMToolStruct **tablePtr)
+{
+    *tablePtr = netDrvTools;
+    return NDT_NUM_TOOLS;
+}
+
+/* FMToolProc */
+void _pascal _export
+NetDrvActivated(GeodeHandle filemgr, word toolNum, word entryNum)
+{
+    (void)entryNum;
+    if (toolNum == NDT_CONNECT) {
+        ConnectDrive(filemgr);
+    } else {
+        DisconnectDrive(filemgr);
+    }
+}

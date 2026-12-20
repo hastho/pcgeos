@@ -128,7 +128,7 @@ minimalAppl	: minimalGame minimalUtils minimalTools minimalSavers \
 		  minimalEdu calendar geodex geocalc geodraw geowrite \
 		  scrapbk clock bigcalc geopoint \
 		  email manager isdesk \
-		  linktool openwith foldered cvttool \
+		  linktool openwith foldered cvttool netdrv \
 		  setup \
 		  launcher webmagick idialup \
 		  charm wordmat banner \
@@ -173,7 +173,7 @@ otherEnsemble	: conview reader term tedit geofile dirls  \
 #		  nimbus vidmem logibus logiser msbus msser \
 #		  disk xms emm nonts epson9 epson24 sound_std
 
-minimalDriver	: nimbus ms4 ntfat os2 cdrom megafile hostfs \
+minimalDriver	: nimbus ms4 ntfat os2 cdrom megafile hostfs nfs nfs4 \
 		  stream dri gdi keyboard modem gdipointer \
 		  standard winnt parallel serial disk vidmem svga \
 		  vga vga8 vga15 vga16 vga24 ega cga mcga hgc att6300 dscga \
@@ -635,6 +635,12 @@ Installed/Driver/IFS/GEOS/MegaFile:	kernel MAKEDRV
 hostfs	: Installed/Driver/IFS/HostFS
 Installed/Driver/IFS/HostFS:		kernel hostif MAKEDRV
 
+nfs	: Installed/Driver/IFS/NFS
+Installed/Driver/IFS/NFS:		kernel MAKEDRV
+
+nfs4	: Installed/Library/NFS4
+Installed/Library/NFS4:			ansic socket MAKELIB
+
 gdi	: Installed/Driver/Keyboard/GDI
 Installed/Driver/Keyboard/GDI:		kernel genpc MAKEDRV
 
@@ -1014,6 +1020,9 @@ Installed/Library/FMTools/FolderEd:	ui ansic MAKEAPPL
 
 cvttool: Installed/Library/FMTools/CvtTool
 Installed/Library/FMTools/CvtTool:	ui convert MAKELIB
+
+netdrv: Installed/Library/FMTools/NetDrv
+Installed/Library/FMTools/NetDrv:	ui ansic MAKEAPPL
 
 grafcalc: Installed/Appl/GrafCalc
 Installed/Appl/GrafCalc:	ui ansic cell parse color math MAKEAPPL

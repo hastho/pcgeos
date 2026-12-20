@@ -26,12 +26,13 @@ nfs4.eobj: geos.h heap.h geode.h resource.h ec.h object.h lmem.h \
                 Objects/gInterC.h Objects/Text/tCommon.h stylesh.h \
                 driver.h thread.h print.h Internal/spoolInt.h serialDr.h \
                 parallDr.h hugearr.h fileEnum.h medium.h sockmisc.h \
-                initfile.h Ansi/string.h nfs4.h stdint.h ps2iop-compat.h \
-                unfs4.h
+                initfile.h Ansi/string.h nfs4.h stdint.h \
+                Internal/nfsIni.h ps2iop-compat.h unfs4.h
 nfsdir.obj \
 nfsdir.eobj: geos.h heap.h timer.h localize.h Ansi/ctype.h timedate.h \
                 file.h sllang.h lmem.h Ansi/string.h nfs4.h stdint.h \
-                ps2iop-compat.h unfs4.h Internal/geosUnicode.h
+                Internal/nfsIni.h ps2iop-compat.h unfs4.h \
+                Internal/geosUnicode.h
 unfs4.obj \
 unfs4.eobj: stdint.h Ansi/stdio.h geos.h ps2iop-compat.h Ansi/string.h \
                 unfs4.h

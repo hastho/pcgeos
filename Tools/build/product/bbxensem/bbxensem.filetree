@@ -222,6 +222,7 @@ DIR (ENVAR(layoutCoreRoot)) {
 		Driver/Stream/Filestr/filestr{ec}.geo GFS LOCALPC
 
 		Library/Socket/{dbcs}/socket{ec}.geo GFS LOCALPC
+		Library/NFS4/nfs4{ec}.geo GFS LOCALPC
 		Library/Resolver/{dbcs}/resolver{ec}.geo GFS LOCALPC
 		Library/Net/net{ec}.geo GFS LOCALPC
 		Driver/Modem/{dbcs}/modem{ec}.geo GFS LOCALPC
@@ -326,6 +327,7 @@ DIR (ENVAR(layoutCoreRoot)) {
 			Driver/IFS/DOS/OS2/os2{ec}.geo GFS LOCALPC
 			Driver/IFS/GEOS/MegaFile/megafile{ec}.geo GFS LOCALPC
 			Driver/IFS/HostFS/hostfs{ec}.geo GFS LOCALPC
+			Driver/IFS/NFS/nfs{ec}.geo GFS LOCALPC
 		}
 
 		DIR (impex) {
@@ -646,6 +648,7 @@ DIR (ENVAR(layoutCoreRoot)) {
 			Library/FMTools/OpenWith/openwith{ec}.geo GFS LOCALPC
 			Library/FMTools/FolderEd/foldered{ec}.geo GFS LOCALPC
 			Library/FMTools/CvtTool/cvttool{ec}.geo GFS LOCALPC
+			Library/FMTools/NetDrv/netdrv{ec}.geo GFS LOCALPC
 		}
 
 		DIR (task) {

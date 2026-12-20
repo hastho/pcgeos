@@ -128,10 +128,6 @@ static NfsState *nfsS;              /* locked during a request */
 static Boolean nfsHdrValid;
 static char tcpDomain[] = "TCPIP";
 
-#define NFS_CATEGORY        "nfs"
-#define NFS_FLAGS_KEY       "nameFlags"
-#define NFS_MAX_DRIVE_NAME  31      /* more is cut, see nfsInit.asm */
-
 /***********************************************************************
  *      Socket and memory layer for unfs4 (see ps2iop-compat.h)
  ***********************************************************************/
@@ -1978,7 +1974,7 @@ Nfs4Call(NfsFrame *f)
     }
     nfsS = MemLock(nfsStateBlock);
     if (!nfsReady) {
-        InitFileEnumStringSection(NFS_CATEGORY, "drives",
+        InitFileEnumStringSection(NFS_CATEGORY, NFS_DRIVES_KEY,
                                   IFCC_INTACT << IFRF_CHAR_CONVERT_OFFSET,
                                   NfsReadVolume, NULL);
         NfsReadNameFlags();

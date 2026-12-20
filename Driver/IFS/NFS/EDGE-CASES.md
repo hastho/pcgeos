@@ -70,6 +70,31 @@ page. Thus files from Samba, Linux and mars_nwe can be in the same folder.
 | C9 | The server refuses the connection, then allows it, and the user tries again at once | The drive opens | The drive opens in 0.8 s: nfs4 remembers only a server that does not answer | PASS | 2026-12-19 |
 | C10 | Open a folder after 22 s without traffic | The folder opens | The folder opens in 0.5 s | PASS | 2026-12-19 |
 
+## Connect and disconnect a drive
+
+The file manager tool `netdrv` (`Library/FMTools/NetDrv`) changes the `[nfs]`
+settings. GeoManager shows it in the Utilities menu, ISDesk in the menu of the
+right mouse button on a file, folder or drive. GEOS must restart before a change
+has an effect. The menu and the dialogs were tested in Basebox, T1, T2, T5 and T11
+also in 86Box.
+
+| ID | Case | Expected | Result | Status | Date |
+|---|---|---|---|---|---|
+| T1 | First drive, `GEOS.INI` has no NFS settings | Drive after the restart | `fs = nfs.geo` (EC: `nfsec.geo`), `drives` and `nameFlags` are written. `drives` with one drive is on one line without `{ }`, and the driver reads it. GEOS restarts from the dialog. The drive shows all 17 folders, EC and NC | PASS | 2026-12-19 |
+| T2 | DOS names in lower case, then a new folder `Connect Test` | `nameFlags` 7 is in use | `connect_.000` with `@dirname.000` on the server | PASS | 2026-12-19 |
+| T3 | All name options on | `nameFlags <drive> = 15` | As expected. An option that has no effect is disabled | PASS | 2026-12-19 |
+| T4 | Empty name, `:` in the name, server `300.1.1.1` or `192.168.178`, folder without `/` | Error message, nothing written | Error message. The dialog opens again with the same entries | PASS | 2026-12-19 |
+| T5 | Disconnect a drive, also the last one | Line and flags removed | `drives` and `nameFlags <drive>` are removed. The drive is there until the restart | PASS | 2026-12-19 |
+| T6 | Name of a configured drive in other case (`geos`), name of a local drive (`c`) | Refused | Refused | PASS | 2026-12-19 |
+| T7 | Disconnect a drive and connect one with the same name, without a restart | Permitted, old flags gone | As expected | PASS | 2026-12-19 |
+| T8 | Nine drives in `GEOS.INI`, connect one more | Refused | Message: up to eight drives | PASS | 2026-12-19 |
+| T9 | A line without `=` in `drives`, then disconnect it | Only this line removed | As expected. The line does not count as a drive | PASS | 2026-12-19 |
+| T10 | A name of 31 and a folder of 200 characters, a hand-written line of 305 characters | Shown and removed | Shown (cut at the width of the list) and removed. The flags of the long line are removed too | PASS | 2026-12-19 |
+| T11 | Disconnect a drive while its window is open, then restart | No crash | GEOS opens the window again and shows its message "The drive in which it was located no longer exists" (UI-19) | PASS | 2026-12-19 |
+| T12 | Upstream installation (CI-latest NC, German, 6.0-beta1 NC) in Basebox, only `nfs.geo`, `nfs4.geo` and `netdrv.geo` added | The tools are in the menu, the drive opens | Correct, through the Host TCP/IP driver. First connect and restart tested with CI-latest NC only. 32 files copied to the server, 11 compared: same data, only unused bytes after the long name in the GEOS header are zero | PASS | 2026-12-20 |
+| T13 | `[system] fs` in `GEOS.INI` repeats the drivers of the lower INI files | Each driver is used one time | Correct | PASS | 2026-12-20 |
+| T14 | The three files are removed, the INI settings stay | GEOS starts | Correct, without the drive | PASS | 2026-12-20 |
+
 ## File data
 
 | ID | Case | Expected | Result | Status | Date |

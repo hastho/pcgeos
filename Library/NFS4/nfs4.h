@@ -37,11 +37,9 @@
 #include <geos.h>
 #include <file.h>
 #include <stdint.h>
+#include <Internal/nfsIni.h>
 #include "ps2iop-compat.h"
 #include "unfs4.h"
-
-/* Must match NFS_MAX_DRIVES (nfsConstant.def) */
-#define NFS_MAX_VOLUMES     8
 
 /* Root directory ID of volume v: NFS_ROOT_ID_HIGH:v (nfsConstant.def) */
 #define NFS_ROOT_ID_HIGH    0x4e46
@@ -50,7 +48,6 @@
 #define NFS_HEADER_SIZE     256     /* GeosFileHeader */
 #define NFS_LONGNAME        32      /* FILE_LONGNAME_LENGTH */
 #define NFS_DOSNAME         11      /* 8.3 name, space-padded, no dot */
-#define NFS_MAX_REL         200     /* path from the export root */
 #define NFS_MAX_PATH        256     /* GEOS path of a request */
 #define NFS_MAX_HOST        (3 * NFS_LONGNAME + 1)  /* new server name */
 
@@ -184,21 +181,6 @@ typedef struct {
 /*
  * A volume: one export of a server.
  */
-/*
- * Name flags: GEOS.INI [nfs] "nameFlags <drive>" = sum of the values,
- * for one drive, or nameFlags for all drives. Without a key: 0, or
- * NFS_NAMES_DOS + NFS_NAMES_ANY_CASE if [os2] lfn = false.
- */
-typedef WordFlags NfsNameFlags;
-#define NFS_NAMES_DOS       1       /* new items get 8.3 names, as from the
-                                     * DOS drivers: the GEOS name is in the
-                                     * header or in @DIRNAME.000 */
-#define NFS_NAMES_LOWER     2       /* with _DOS: lower case, not upper */
-#define NFS_NAMES_ANY_CASE  4       /* with _DOS: show all items, not only
-                                     * those in the case of new names */
-#define NFS_NAMES_CODE_PAGE 8       /* new names in the DOS code page (for
-                                     * mars_nwe), not in UTF-8 */
-
 typedef struct {
     byte                    NV_valid;   /* the INI line was usable */
     NfsNameFlags            NV_flags;
