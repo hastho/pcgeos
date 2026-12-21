@@ -462,6 +462,7 @@ DIR (ENVAR(layoutCoreRoot)) {
 			Library/Pref/Prefsnd/prefsnd{ec}.geo GFS LOCALPC
 			Library/Pref/Preftd/preftd{ec}.geo GFS LOCALPC
 			Library/Pref/Prefvid/prefvid{ec}.geo GFS LOCALPC
+			Library/Pref/Prefjet/prefjet{ec}.geo GFS LOCALPC
 			Library/Pref/PrefPntC/prefpntc{ec}.geo GFS LOCALPC
 			# cant see how we need this one - jfh
 			# Library/Pref/Preflvl/preflvl{ec}.geo GFS
@@ -483,6 +484,7 @@ DIR (ENVAR(layoutCoreRoot)) {
 			Library/Pref/Prefsnd/prefsnd{ec}.geo GFS LOCALPC
 			Library/Pref/Preftd/preftd{ec}.geo GFS LOCALPC
 			Library/Pref/Prefvid/prefvid{ec}.geo GFS LOCALPC
+			Library/Pref/Prefjet/prefjet{ec}.geo GFS LOCALPC
 			Library/Pref/PrefPntC/prefpntc{ec}.geo GFS LOCALPC
 			# cant see how we need this one - jfh
 			# Library/Pref/Preflvl/preflvl{ec}.geo GFS

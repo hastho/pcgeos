@@ -1,0 +1,791 @@
+/***********************************************************************
+ *
+ * PROJECT:	Preferences
+ * MODULE:	Prefjet (network printer module)
+ * FILE:	prefjet.goc
+ *
+ * DESCRIPTION:
+ *	Connects an installed printer to a JetDirect network printer
+ *	(raw TCP, default port 9100). The printer keeps its printer
+ *	driver; the module writes the port keys that the spooler uses
+ *	for a custom port:
+ *
+ *	    port           = CUSTOM
+ *	    portDriver     = [EC ]JetDirect Port Driver
+ *	    customPortData = <IPv4 address>[:<port>]
+ *
+ *	The Printer module of Preferences does not know the CUSTOM
+ *	port. Up to PC/GEOS 6.0 an edit of the printer there deletes
+ *	these keys. Thus the module also keeps a copy in the category
+ *	"JetDirect", key "printers", one string section for each
+ *	printer:
+ *
+ *	    <address>[:<port>] <previous port> <printer name>
+ *
+ *	A printer that has a copy but no JetDirect port is shown as
+ *	"settings lost", and "Use Network" repairs it.
+ *
+ ***********************************************************************/
+
+@include <stdapp.goh>
+@include <config.goh>
+@include <spool.goh>
+@include <socket.goh>
+#include <sockmisc.h>
+#include <initfile.h>
+#include <print.h>
+#include <Ansi/string.h>
+
+/***********************************************************************
+ *	Constants
+ ***********************************************************************/
+
+#define PJ_DEFAULT_PORT		9100
+#define PJ_CONNECT_TIMEOUT	(5 * 60)	/* ticks */
+
+#define PJ_ADDRESS_SIZE		24	/* "255.255.255.255:65535" + 0 */
+#define PJ_PORT_NAME_SIZE	16	/* LPT1, COM1, FILE, ...      */
+#define PJ_ENTRY_SIZE		(PJ_ADDRESS_SIZE + PJ_PORT_NAME_SIZE + \
+				 GEODE_MAX_DEVICE_NAME_SIZE + 2)
+#define PJ_STATUS_SIZE		(GEODE_MAX_DEVICE_NAME_SIZE + 80)
+
+typedef ByteEnum PJPrinterState;
+#define PJS_LOCAL	0	/* the printer uses a local port */
+#define PJS_NETWORK	1	/* the printer uses the JetDirect port */
+#define PJS_LOST	2	/* a copy exists, but the port keys are gone */
+
+/***********************************************************************
+ *	Class
+ ***********************************************************************/
+
+@class PrefJetDialogClass, PrefDialogClass;
+    @message (GEN_DYNAMIC_LIST_QUERY_MSG) MSG_PREF_JET_QUERY_PRINTER;
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_PREF_JET_PRINTER_SELECTED;
+    @message (GEN_TRIGGER_ACTION) MSG_PREF_JET_USE_NETWORK;
+    @message (GEN_TRIGGER_ACTION) MSG_PREF_JET_REMOVE;
+    @message (GEN_TRIGGER_ACTION) MSG_PREF_JET_TEST;
+    @message void MSG_PREF_JET_UPDATE();
+@endc
+
+@classdecl PrefJetDialogClass;
+
+optr _pascal PrefGetOptrBox(void);
+void _pascal PrefGetModuleInfo(PrefModuleInfo *info);
+
+/***********************************************************************
+ *	Strings
+ ***********************************************************************/
+
+static const char pjCategory[] = "JetDirect";
+static const char pjListKey[] = "printers";
+static const char pjPortKey[] = "port";
+static const char pjPortDriverKey[] = "portDriver";
+static const char pjCustomDataKey[] = "customPortData";
+static const char pjCustomPort[] = "CUSTOM";
+static const char pjDefaultLocalPort[] = "LPT1";
+#if ERROR_CHECK
+static const char pjPortDriverName[] = "EC JetDirect Port Driver";
+#else
+static const char pjPortDriverName[] = "JetDirect Port Driver";
+#endif
+
+static const char pjNetworkSuffix[] = "  (network)";
+static const char pjLostSuffix[] = "  (settings lost)";
+
+static const char pjStatusLocal[] = "Local port: ";
+static const char pjStatusNetwork[] = "Network printer: ";
+static const char pjStatusLost[] =
+    "Network settings lost. Choose \"Use Network\" to repair.";
+static const char pjStatusNone[] = "No printer is installed.";
+static const char pjStatusTesting[] = "Testing the connection...";
+static const char pjStatusTestOK[] = "The printer accepts connections.";
+static const char pjStatusTestFailed[] =
+    "No connection. Check the address, the port and the network.";
+static const char pjStatusSaved[] = "The printer now prints to the network.";
+static const char pjStatusRemoved[] = "The printer uses its local port again.";
+
+static const char pjBadAddress[] =
+    "Type an IPv4 address such as 192.168.1.50, and add a port such "
+    "as :9101 only if the printer does not use port 9100. The first "
+    "number must be from 1 to 223, the port from 1 to 65535.";
+
+/***********************************************************************
+ *	Monikers
+ ***********************************************************************/
+
+@start MONIKERRESOURCE, data;
+
+@include "Art/mkrPrinter.goh"
+
+@visMoniker PrefJetTextMoniker = "Net Printer";
+
+@visMoniker PrefJetMonikerList = list {
+    @PrefJetIconMoniker,
+    @PrefJetTextMoniker
+};
+
+@end MONIKERRESOURCE;
+
+/***********************************************************************
+ *	User interface
+ ***********************************************************************/
+
+@start BASEINTERFACE, notDetachable;
+
+@object PrefJetDialogClass PrefJetBox = {
+    GI_visMoniker = "Network Printer";
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @PrefJetTitleGroup, @PrefJetPrinterList, @PrefJetStatusText,
+	      @PrefJetAddressText, @PrefJetUseTrigger, @PrefJetTestTrigger,
+	      @PrefJetRemoveTrigger, @PrefJetDoneTrigger;
+    GII_type = GIT_COMMAND;
+    GII_visibility = GIV_DIALOG;
+    GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
+
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_CENTER_CHILDREN_HORIZONTALLY;
+}
+
+@object GenInteractionClass PrefJetTitleGroup = {
+    GI_comp = @PrefJetTitleGlyph, @PrefJetHelpText;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+
+@object TitledGlyphClass PrefJetTitleGlyph = {
+    GI_visMoniker = list { @PrefJetTextMoniker, @PrefJetIconMoniker };
+}
+
+@chunk char PrefJetHelpString[] =
+    "Send the jobs of a printer to a network printer that accepts "
+    "raw print data (JetDirect, port 9100).";
+
+@object GenTextClass PrefJetHelpText = {
+    GI_attrs = @default | GA_READ_ONLY;
+    GTXI_text = @PrefJetHelpString;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 40, 0, 0 };
+}
+
+@object GenDynamicListClass PrefJetPrinterList = {
+    GI_visMoniker = 'P', "Printers Installed:";
+    GIGI_behaviorType = GIGBT_EXCLUSIVE;
+    GIGI_destination = @PrefJetBox;
+    GIGI_applyMsg = MSG_PREF_JET_PRINTER_SELECTED;
+    GDLI_queryMsg = MSG_PREF_JET_QUERY_PRINTER;
+    HINT_ITEM_GROUP_SCROLLABLE;
+    HINT_PLACE_MONIKER_ABOVE;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 44, SST_LINES_OF_TEXT | 4, 4 };
+}
+
+@object GenTextClass PrefJetStatusText = {
+    GI_attrs = @default | GA_READ_ONLY;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 44, SST_LINES_OF_TEXT | 2, 0 };
+}
+
+@object GenTextClass PrefJetAddressText = {
+    GI_visMoniker = 'A', "Address (and :port if not 9100):";
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    GTXI_maxLength = PJ_ADDRESS_SIZE - 1;
+    HINT_PLACE_MONIKER_ABOVE;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 22, 0, 0 };
+}
+
+@object GenTriggerClass PrefJetUseTrigger = {
+    GI_visMoniker = 'U', "Use Network";
+    GTI_destination = @PrefJetBox;
+    GTI_actionMsg = MSG_PREF_JET_USE_NETWORK;
+    HINT_SEEK_REPLY_BAR;
+}
+
+@object GenTriggerClass PrefJetTestTrigger = {
+    GI_visMoniker = 'T', "Test";
+    GTI_destination = @PrefJetBox;
+    GTI_actionMsg = MSG_PREF_JET_TEST;
+    HINT_SEEK_REPLY_BAR;
+}
+
+@object GenTriggerClass PrefJetRemoveTrigger = {
+    GI_visMoniker = 'R', "Remove";
+    GTI_destination = @PrefJetBox;
+    GTI_actionMsg = MSG_PREF_JET_REMOVE;
+    HINT_SEEK_REPLY_BAR;
+}
+
+@object GenTriggerClass PrefJetDoneTrigger = {
+    GI_visMoniker = 'C', "Close";
+    ATTR_GEN_TRIGGER_INTERACTION_COMMAND = IC_DISMISS;
+    HINT_SEEK_REPLY_BAR;
+}
+
+@end BASEINTERFACE;
+
+/***********************************************************************
+ *	Entry points for Preferences
+ ***********************************************************************/
+
+optr _export _pascal
+PrefGetOptrBox(void)
+{
+    return (@PrefJetBox);
+}
+
+void _export _pascal
+PrefGetModuleInfo(PrefModuleInfo *modInfo)
+{
+    modInfo->PMI_requiredFeatures = PMF_USER;
+    modInfo->PMI_prohibitedFeatures = 0;
+    modInfo->PMI_minLevel = UIIL_INTRODUCTORY;
+    modInfo->PMI_maxLevel = UIIL_MAX_LEVEL;
+    modInfo->PMI_monikerList = @PrefJetMonikerList;
+    modInfo->PMI_monikerToken.GT_chars[0] = 'P';
+    modInfo->PMI_monikerToken.GT_chars[1] = 'F';
+    modInfo->PMI_monikerToken.GT_chars[2] = 'J';
+    modInfo->PMI_monikerToken.GT_chars[3] = 'D';
+    modInfo->PMI_monikerToken.GT_manufID = MANUFACTURER_ID_GEOWORKS;
+}
+
+/***********************************************************************
+ *	Address handling
+ ***********************************************************************/
+
+/*
+ * Read a decimal number of at most 5 digits. Return the number of
+ * characters used, 0 if there is no digit.
+ */
+static word
+PJParseNumber(const char *text, dword *value)
+{
+    word used = 0;
+
+    *value = 0;
+    while (text[used] >= '0' && text[used] <= '9' && used < 5) {
+	*value = (*value * 10) + (text[used] - '0');
+	used++;
+    }
+    if (text[used] >= '0' && text[used] <= '9') {
+	return 0;			/* too many digits */
+    }
+    return used;
+}
+
+/*
+ * Parse "<a.b.c.d>[:<port>]". Blanks at the end are allowed. The rules
+ * are the same as in the port driver: four numbers from 0 to 255, the
+ * first from 1 to 223 (the TCP/IP driver stops GEOS for other first
+ * numbers), the port from 1 to 65535. Return TRUE if the text is good.
+ */
+static Boolean
+PJParseAddress(const char *text, byte *ip, word *port)
+{
+    word i, used;
+    dword value;
+
+    for (i = 0; i < 4; i++) {
+	if (i > 0) {
+	    if (*text != '.') {
+		return FALSE;
+	    }
+	    text++;
+	}
+	used = PJParseNumber(text, &value);
+	if (used == 0 || value > 255) {
+	    return FALSE;
+	}
+	ip[i] = (byte)value;
+	text += used;
+    }
+    if (ip[0] == 0 || ip[0] >= 224) {
+	return FALSE;
+    }
+    *port = PJ_DEFAULT_PORT;
+    if (*text == ':') {
+	text++;
+	used = PJParseNumber(text, &value);
+	if (used == 0 || value == 0 || value > 65535L) {
+	    return FALSE;
+	}
+	*port = (word)value;
+	text += used;
+    }
+    while (*text == ' ' || *text == '\t') {
+	text++;
+    }
+    return (*text == 0);
+}
+
+/*
+ * Append the decimal form of a number.
+ */
+static char *
+PJAppendNumber(char *dest, word value)
+{
+    char digits[6];
+    word n = 0;
+
+    do {
+	digits[n++] = (char)('0' + (value % 10));
+	value /= 10;
+    } while (value != 0);
+    while (n > 0) {
+	*dest++ = digits[--n];
+    }
+    *dest = 0;
+    return dest;
+}
+
+/*
+ * Make "<a.b.c.d>" or "<a.b.c.d>:<port>" (the port only if it is not
+ * the default).
+ */
+static void
+PJFormatAddress(char *dest, const byte *ip, word port)
+{
+    word i;
+
+    for (i = 0; i < 4; i++) {
+	if (i > 0) {
+	    *dest++ = '.';
+	}
+	dest = PJAppendNumber(dest, ip[i]);
+    }
+    if (port != PJ_DEFAULT_PORT) {
+	*dest++ = ':';
+	PJAppendNumber(dest, port);
+    }
+}
+
+/***********************************************************************
+ *	The copy in the category "JetDirect"
+ ***********************************************************************/
+
+/*
+ * Split an entry "<address> <previous port> <name>". The parts are
+ * written into the passed buffers. Return FALSE if the entry is bad.
+ */
+static Boolean
+PJSplitEntry(const char *entry, char *address, char *oldPort,
+	     const char **name)
+{
+    const char *p = entry;
+    word n;
+
+    for (n = 0; *p != 0 && *p != ' '; p++) {
+	if (n < PJ_ADDRESS_SIZE - 1) {
+	    address[n++] = *p;
+	}
+    }
+    address[n] = 0;
+    if (*p++ != ' ') {
+	return FALSE;
+    }
+    for (n = 0; *p != 0 && *p != ' '; p++) {
+	if (n < PJ_PORT_NAME_SIZE - 1) {
+	    oldPort[n++] = *p;
+	}
+    }
+    oldPort[n] = 0;
+    if (*p++ != ' ' || *p == 0) {
+	return FALSE;
+    }
+    *name = p;
+    return TRUE;
+}
+
+/*
+ * Find the copy for a printer. Return its section number, or -1.
+ * If found, the address and the previous port are returned.
+ */
+static sword
+PJFindCopy(const char *printer, char *address, char *oldPort)
+{
+    char entry[PJ_ENTRY_SIZE];
+    const char *name;
+    word section, size;
+
+    for (section = 0; ; section++) {
+	if (InitFileReadStringSectionBuffer(pjCategory, pjListKey, section,
+					    entry, sizeof(entry), &size)) {
+	    return -1;
+	}
+	if (PJSplitEntry(entry, address, oldPort, &name) &&
+	    strcmp(name, printer) == 0) {
+	    return (sword)section;
+	}
+    }
+}
+
+static void
+PJDeleteCopy(const char *printer)
+{
+    char address[PJ_ADDRESS_SIZE];
+    char oldPort[PJ_PORT_NAME_SIZE];
+    sword section;
+
+    while ((section = PJFindCopy(printer, address, oldPort)) >= 0) {
+	InitFileDeleteStringSection(pjCategory, pjListKey, (word)section);
+    }
+}
+
+static void
+PJWriteCopy(const char *printer, const char *address, const char *oldPort)
+{
+    char entry[PJ_ENTRY_SIZE];
+
+    PJDeleteCopy(printer);
+    strcpy(entry, address);
+    strcat(entry, " ");
+    strcat(entry, oldPort);
+    strcat(entry, " ");
+    strcat(entry, printer);
+    InitFileWriteStringSection(pjCategory, pjListKey, entry);
+}
+
+/***********************************************************************
+ *	Printer state
+ ***********************************************************************/
+
+static Boolean
+PJGetPrinterName(word printer, char *name)
+{
+    PrinterStringInfo info;
+
+    if (SpoolGetPrinterString(&info, printer)) {
+	return FALSE;
+    }
+    strcpy(name, info.PSI_stringBuf);
+    return TRUE;
+}
+
+static void
+PJReadKey(const char *category, const char *key, char *buffer, word size)
+{
+    word length;
+
+    if (InitFileReadStringBuffer(category, key, buffer, size, &length)) {
+	buffer[0] = 0;
+    }
+}
+
+/*
+ * Find out how the printer prints. "address" receives the network
+ * address (PJS_NETWORK, PJS_LOST), "port" the local port (PJS_LOCAL)
+ * or the previous local port (PJS_LOST).
+ */
+static PJPrinterState
+PJGetPrinterState(const char *name, char *address, char *port)
+{
+    char driver[GEODE_MAX_DEVICE_NAME_SIZE];
+    char oldPort[PJ_PORT_NAME_SIZE];
+
+    PJReadKey(name, pjPortKey, port, PJ_PORT_NAME_SIZE);
+    PJReadKey(name, pjPortDriverKey, driver, sizeof(driver));
+    if (strcmp(port, pjCustomPort) == 0 &&
+	strcmp(driver, pjPortDriverName) == 0) {
+	PJReadKey(name, pjCustomDataKey, address, PJ_ADDRESS_SIZE);
+	return PJS_NETWORK;
+    }
+    if (PJFindCopy(name, address, oldPort) >= 0) {
+	strcpy(port, oldPort);
+	return PJS_LOST;
+    }
+    address[0] = 0;
+    return PJS_LOCAL;
+}
+
+/***********************************************************************
+ *	Dialog helpers
+ ***********************************************************************/
+
+/*
+ * Preferences shows a copy of the BASEINTERFACE resource. Each method
+ * stores the handle of that copy, and PJObj() gives the object in it.
+ */
+static MemHandle pjUIBlock;
+
+#define PJObj(obj)	ConstructOptr(pjUIBlock, OptrToChunk(obj))
+
+static void
+PJSetStatus(const char *text)
+{
+    @call PJObj(@PrefJetStatusText)::MSG_VIS_TEXT_REPLACE_ALL_PTR(text, 0);
+}
+
+static void
+PJShowError(const char *text)
+{
+    UserStandardDialog((char *)0, (char *)0, (char *)0, (char *)0,
+		       (char *)text,
+		       (CDT_ERROR << CDBF_DIALOG_TYPE_OFFSET) |
+		       (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
+}
+
+static void
+PJEnable(optr obj, Boolean enable)
+{
+    if (enable) {
+	@call obj::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+	@call obj::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+}
+
+/*
+ * Return the name of the selected printer, FALSE if none.
+ */
+static Boolean
+PJGetSelected(char *name)
+{
+    word item;
+
+    item = @call PJObj(@PrefJetPrinterList)::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    if (item == GIGS_NONE) {
+	return FALSE;
+    }
+    return PJGetPrinterName(item, name);
+}
+
+/*
+ * Read and check the address field. Show an error if it is bad.
+ */
+static Boolean
+PJGetAddressField(byte *ip, word *port)
+{
+    char text[PJ_ADDRESS_SIZE];
+
+    text[0] = 0;
+    @call PJObj(@PrefJetAddressText)::MSG_VIS_TEXT_GET_ALL_PTR(text);
+    if (!PJParseAddress(text, ip, port)) {
+	PJShowError(pjBadAddress);
+	return FALSE;
+    }
+    return TRUE;
+}
+
+/***********************************************************************
+ *	Methods
+ ***********************************************************************/
+
+@method PrefJetDialogClass, MSG_GEN_INTERACTION_INITIATE
+{
+    word count;
+
+    pjUIBlock = OptrToHandle(oself);
+
+    @callsuper();
+    count = SpoolGetNumPrinters(PDT_ALL, FALSE);
+    @call PJObj(@PrefJetPrinterList)::MSG_GEN_DYNAMIC_LIST_INITIALIZE(count);
+    if (count > 0) {
+	@call PJObj(@PrefJetPrinterList)::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(0,
+									FALSE);
+    }
+    @call oself::MSG_PREF_JET_UPDATE();
+}
+
+@method PrefJetDialogClass, MSG_PREF_JET_QUERY_PRINTER
+{
+    char text[GEODE_MAX_DEVICE_NAME_SIZE + sizeof(pjLostSuffix)];
+    char address[PJ_ADDRESS_SIZE];
+    char port[PJ_PORT_NAME_SIZE];
+
+    pjUIBlock = OptrToHandle(oself);
+
+    if (!PJGetPrinterName(item, text)) {
+	text[0] = 0;
+    } else {
+	switch (PJGetPrinterState(text, address, port)) {
+	case PJS_NETWORK:
+	    strcat(text, pjNetworkSuffix);
+	    break;
+	case PJS_LOST:
+	    strcat(text, pjLostSuffix);
+	    break;
+	}
+    }
+    @call list::MSG_GEN_DYNAMIC_LIST_REPLACE_ITEM_TEXT(item, text);
+}
+
+@method PrefJetDialogClass, MSG_PREF_JET_PRINTER_SELECTED
+{
+    @call oself::MSG_PREF_JET_UPDATE();
+
+    pjUIBlock = OptrToHandle(oself);
+}
+
+/*
+ * Show the state of the selected printer and fill the address fields.
+ */
+@method PrefJetDialogClass, MSG_PREF_JET_UPDATE
+{
+    char name[GEODE_MAX_DEVICE_NAME_SIZE];
+    char address[PJ_ADDRESS_SIZE];
+    char port[PJ_PORT_NAME_SIZE];
+    char status[PJ_STATUS_SIZE];
+    PJPrinterState state;
+
+    pjUIBlock = OptrToHandle(oself);
+
+    if (!PJGetSelected(name)) {
+	PJSetStatus(pjStatusNone);
+	PJEnable(PJObj(@PrefJetUseTrigger), FALSE);
+	PJEnable(PJObj(@PrefJetTestTrigger), FALSE);
+	PJEnable(PJObj(@PrefJetRemoveTrigger), FALSE);
+	return;
+    }
+    state = PJGetPrinterState(name, address, port);
+    switch (state) {
+    case PJS_NETWORK:
+	strcpy(status, pjStatusNetwork);
+	strcat(status, address);
+	break;
+    case PJS_LOST:
+	strcpy(status, pjStatusLost);
+	break;
+    default:
+	strcpy(status, pjStatusLocal);
+	strcat(status, port);
+	break;
+    }
+    PJSetStatus(status);
+
+    if (state != PJS_LOCAL) {
+	@call PJObj(@PrefJetAddressText)::MSG_VIS_TEXT_REPLACE_ALL_PTR(address, 0);
+    }
+    PJEnable(PJObj(@PrefJetUseTrigger), TRUE);
+    PJEnable(PJObj(@PrefJetTestTrigger), TRUE);
+    PJEnable(PJObj(@PrefJetRemoveTrigger), state != PJS_LOCAL);
+}
+
+/*
+ * Connect the selected printer to the network address in the fields.
+ * Repairs a printer whose settings were lost, too.
+ */
+@method PrefJetDialogClass, MSG_PREF_JET_USE_NETWORK
+{
+    char name[GEODE_MAX_DEVICE_NAME_SIZE];
+    char address[PJ_ADDRESS_SIZE];
+    char port[PJ_PORT_NAME_SIZE];
+    char oldAddress[PJ_ADDRESS_SIZE];
+    byte ip[4];
+    word portNum, item;
+    PJPrinterState state;
+
+    pjUIBlock = OptrToHandle(oself);
+
+    if (!PJGetSelected(name) || !PJGetAddressField(ip, &portNum)) {
+	return;
+    }
+    /*
+     * Remember the local port, so that "Remove" can give it back. An
+     * UNKNOWN port is what an edit in the Printer module leaves.
+     */
+    state = PJGetPrinterState(name, oldAddress, port);
+    if (state == PJS_NETWORK) {
+	if (PJFindCopy(name, oldAddress, port) < 0) {
+	    strcpy(port, pjDefaultLocalPort);
+	}
+    } else if (state == PJS_LOCAL &&
+	       (port[0] == 0 || strcmp(port, pjCustomPort) == 0 ||
+		strcmp(port, "UNKNOWN") == 0)) {
+	strcpy(port, pjDefaultLocalPort);
+    }
+
+    PJFormatAddress(address, ip, portNum);
+    InitFileWriteString(name, pjPortKey, pjCustomPort);
+    InitFileWriteString(name, pjPortDriverKey, pjPortDriverName);
+    InitFileWriteString(name, pjCustomDataKey, address);
+    PJWriteCopy(name, address, port);
+    InitFileCommit();
+
+    item = @call PJObj(@PrefJetPrinterList)::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    @call oself::MSG_PREF_JET_QUERY_PRINTER(PJObj(@PrefJetPrinterList), item);
+    @call oself::MSG_PREF_JET_UPDATE();
+    PJSetStatus(pjStatusSaved);
+}
+
+/*
+ * Give the selected printer its local port again.
+ */
+@method PrefJetDialogClass, MSG_PREF_JET_REMOVE
+{
+    char name[GEODE_MAX_DEVICE_NAME_SIZE];
+    char address[PJ_ADDRESS_SIZE];
+    char port[PJ_PORT_NAME_SIZE];
+    word item;
+
+    pjUIBlock = OptrToHandle(oself);
+
+    if (!PJGetSelected(name)) {
+	return;
+    }
+    if (PJFindCopy(name, address, port) < 0 || port[0] == 0) {
+	strcpy(port, pjDefaultLocalPort);
+    }
+    InitFileWriteString(name, pjPortKey, port);
+    InitFileDeleteEntry(name, pjPortDriverKey);
+    InitFileDeleteEntry(name, pjCustomDataKey);
+    PJDeleteCopy(name);
+    InitFileCommit();
+
+    item = @call PJObj(@PrefJetPrinterList)::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    @call oself::MSG_PREF_JET_QUERY_PRINTER(PJObj(@PrefJetPrinterList), item);
+    @call oself::MSG_PREF_JET_UPDATE();
+    PJSetStatus(pjStatusRemoved);
+}
+
+/***********************************************************************
+ *	Connection test
+ ***********************************************************************/
+
+/*
+ * Resolved TCP address: the socket address followed by the link part
+ * and the IPv4 address (the same layout as in the port driver).
+ */
+typedef struct {
+    SocketAddress		PJA_sock;
+    TcpAccPntResolvedAddress	PJA_tcp;
+} PJResolvedAddress;
+
+static char pjTcpDomain[] = "TCPIP";
+
+/*
+ * Open a TCP connection to the address and close it again. No data
+ * is sent, so the printer does not print a page.
+ */
+@method PrefJetDialogClass, MSG_PREF_JET_TEST
+{
+    PJResolvedAddress addr;
+    byte ip[4];
+    word portNum;
+    Socket sock;
+    SocketError err = SE_CONNECTION_FAILED;
+
+    pjUIBlock = OptrToHandle(oself);
+
+    if (!PJGetAddressField(ip, &portNum)) {
+	return;
+    }
+    PJSetStatus(pjStatusTesting);
+    @call GeodeGetAppObject(0)::MSG_GEN_APPLICATION_MARK_BUSY();
+
+    addr.PJA_sock.SA_port.SP_port = portNum;
+    addr.PJA_sock.SA_port.SP_manuf = MANUFACTURER_ID_SOCKET_16BIT_PORT;
+    addr.PJA_sock.SA_domainSize = sizeof(pjTcpDomain) - 1;
+    addr.PJA_sock.SA_domain = pjTcpDomain;
+    addr.PJA_sock.SA_addressSize = sizeof(TcpAccPntResolvedAddress);
+    addr.PJA_tcp.TAPRA_linkSize = sizeof(addr.PJA_tcp.TAPRA_linkType) +
+				  sizeof(addr.PJA_tcp.TAPRA_accPntID);
+    addr.PJA_tcp.TAPRA_linkType = LT_ID;
+    addr.PJA_tcp.TAPRA_accPntID = 1;	/* the default LAN access point */
+    memcpy(addr.PJA_tcp.TAPRA_ipAddr, ip, sizeof(addr.PJA_tcp.TAPRA_ipAddr));
+
+    sock = SocketCreate(SDT_STREAM);
+    if (sock != 0) {
+	err = SocketConnect(sock, (SocketAddress *)&addr, PJ_CONNECT_TIMEOUT);
+	SocketClose(sock);
+    }
+
+    @call GeodeGetAppObject(0)::MSG_GEN_APPLICATION_MARK_NOT_BUSY();
+    PJSetStatus(err == SE_NORMAL ? pjStatusTestOK : pjStatusTestFailed);
+}
