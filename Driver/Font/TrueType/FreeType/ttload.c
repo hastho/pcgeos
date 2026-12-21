@@ -329,11 +329,16 @@
 #ifdef TT_CONFIG_OPTION_SUPPORT_OPTIONAL_FIELDS
     header->Table_Version = GET_ULong();
     header->Font_Revision = GET_ULong();
+#else
+    SKIP( 8 );
+#endif
 
     header->CheckSum_Adjust = GET_Long();
+
+#ifdef TT_CONFIG_OPTION_SUPPORT_OPTIONAL_FIELDS
     header->Magic_Number    = GET_Long();
 #else
-    SKIP( 16 );
+    SKIP( 4 );
 #endif
 
     header->Flags        = GET_UShort();

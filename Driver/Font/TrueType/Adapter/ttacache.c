@@ -6,7 +6,7 @@
 #include <Ansi/string.h>
 
 #define TTF_CACHE_MAJOR_VERSION 3
-#define TTF_CACHE_MINOR_VERSION 0
+#define TTF_CACHE_MINOR_VERSION 1       /* 1: TTCE_magicWord is the font checksum */
 
 VMFileHandle _pascal TrueType_Cache_Init() {
 

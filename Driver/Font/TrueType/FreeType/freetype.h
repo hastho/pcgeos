@@ -278,8 +278,11 @@
 #ifdef TT_CONFIG_OPTION_SUPPORT_OPTIONAL_FIELDS
     TT_Fixed   Table_Version;
     TT_Fixed   Font_Revision;
+#endif
 
     TT_Long    CheckSum_Adjust;
+
+#ifdef TT_CONFIG_OPTION_SUPPORT_OPTIONAL_FIELDS
     TT_Long    Magic_Number;
 #endif
 

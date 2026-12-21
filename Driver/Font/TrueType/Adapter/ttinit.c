@@ -271,24 +271,17 @@ static word DetectFontFiles( MemHandle* fileEnumBlock )
 }
 
 
-static word CalcMagicNumber(FileHandle fontFile, dword fontFileSize) 
+/* The checksum of the font file from its 'head' table, folded to a word.  */
+/* The TrueType cache uses it to find a changed font with the same size.   */
+/* ATTENTION: a font tool that does not update this checksum stays         */
+/* undetected. Upgrade path: calculate a checksum over the whole file.     */
+static word CalcMagicNumber( TRUETYPE_VARS )
 {
-	/* zero magic for now
-	word magicNumber = 0;
-	MemHandle mem;
-	mem = MemAlloc();
-	buf = MemDeref(mem);
+        dword checkSum = FACE_PROPERTIES.header->CheckSum_Adjust;
 
-	FilePos();
-	FileRead();
-
-	
-
-	MemFree(mem);
-	return magicNumber;
-	*/
-	return 0;
+        return (word)checkSum ^ (word)( checkSum >> 16 );
 }
+
 
 /********************************************************************
  *                      ProcessFont
@@ -429,8 +422,7 @@ EC(     ECCheckFileHandle( truetypeFile ) );
                 /* fill TrueTypeOutlineEntry */
                 strcopy( trueTypeOutlineEntry->TTOE_fontFileName, fileName );
             	trueTypeOutlineEntry->TTOE_fontFileSize = FileSize(truetypeFile);
-		trueTypeOutlineEntry->TTOE_magicWord = CalcMagicNumber(truetypeFile, 
-							trueTypeOutlineEntry->TTOE_fontFileSize);
+		trueTypeOutlineEntry->TTOE_magicWord = CalcMagicNumber( trueTypeVars );
     
                 /* fill OutlineDataEntry */
                 outlineDataEntry = (OutlineDataEntry*) (fontInfo + 1);
@@ -498,8 +490,7 @@ EC(     ECCheckFileHandle( truetypeFile ) );
                 trueTypeOutlineEntry = LMemDerefHandles( fontInfoBlock, trueTypeOutlineChunk );
                 strcopy( trueTypeOutlineEntry->TTOE_fontFileName, fileName );
 		trueTypeOutlineEntry->TTOE_fontFileSize = FileSize(truetypeFile);
-		trueTypeOutlineEntry->TTOE_magicWord = CalcMagicNumber(truetypeFile, 
-							trueTypeOutlineEntry->TTOE_fontFileSize);
+		trueTypeOutlineEntry->TTOE_magicWord = CalcMagicNumber( trueTypeVars );
                 
                 /* fill OutlineDataEntry */
                 fontInfo = LMemDeref( ConstructOptr(fontInfoBlock, fontInfoChunk) );
