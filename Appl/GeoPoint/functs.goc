@@ -863,7 +863,7 @@ void DeleteCutCommon(Boolean saveToClip)
 
 
 	/* check if any scraps */
-	if (!GetNumScraps) return;
+	if (!GetNumScraps()) return;
 
 	/* copy current scrap to system clipboard item, if needed  */
 	if (saveToClip) @send process::MSG_META_CLIPBOARD_COPY();
