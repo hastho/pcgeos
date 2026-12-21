@@ -7,8 +7,12 @@ keywords: ["jetprobe", "probe", "ini", "jetdirectprobe", "9100", "error codes"]
 
 # JetDirectProbe - Milestone 0 TCP probe app
 
+> This program is a tool for developers. To set up and test a network
+> printer, use the module "Net Printer" in Preferences
+> (`Library/Pref/Prefjet`). See `Driver/Stream/JetDir/README.md`.
+
 Minimal PC/GEOS application that proves the GEOS -> Basebox-host TCP
-path used by the planned JETDIRECT printer port: it opens one TCP
+path that the JetDirect port driver uses: it opens one TCP
 connect, sends the 28-byte payload
 
     PCGEOS-JETDIRECT-PROBE-001\r\n
