@@ -66,3 +66,25 @@ Set the address of a PC and store one job there:
 
 Print the same document with a printer on the port FILE. The two files must be
 identical.
+
+## For developers
+
+The product build puts both files into the system. They are in the product
+file list `Tools/build/product/bbxensem/bbxensem.filetree`.
+
+To build only the two files, run `pmake` in these folders. Each call makes the
+EC version and the NC version:
+
+    Installed/Driver/Stream/JetDir
+    Installed/Library/Pref/Prefjet
+
+Swat finds the symbol files in `Installed` without help. The spooler loads the
+driver when a job starts and frees it after the job, so the driver is not in
+memory between jobs. The important routines are in `jetdirMain.asm`:
+
+| Routine | Task |
+|---|---|
+| `JetdirectLoadOptions` | read the address from `customPortData` |
+| `JetdirectOpenPort` | connect to the printer |
+| `JetdirectSendBuffer` | send the data of the stream and report send errors to the spooler |
+| `JetdirectClosePort` | close the connection, or discard the data when the user cancels the job |
