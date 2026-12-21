@@ -37,9 +37,13 @@ long</CODE>
 double</CODE>
 . A floating point number in GEOS is of type <CODE>
 FloatNum</CODE>
-, which uses the IEEE 80 bit standard (equivalent to a long double) to represent floating point values. <CODE>
+, which uses the IEEE 80 bit standard to represent floating point values. No C type of Watcom C has this format: <CODE>
+long double</CODE>
+ has only 64 bits, the same as <CODE>
+double</CODE>
+. <CODE>
 FloatNum</CODE>
- has overloaded the float, double, long double, and all basic math functions.</P>
+ is therefore a structure.</P>
 <P>
 A <A NAME="IX_FloatNum">
  </A>
@@ -62,9 +66,13 @@ Code Display D-1 Extracting an Exponent</P>
 <P>
 If you use any floats, doubles, or long doubles in your application, GEOS will convert these types into <CODE>
 FloatNum</CODE>
- values automatically and call the appropriate GEOS functions to manipulate the numbers. As this is the case, it is usually easier to declare any floating point variables in your application as <CODE>
+ values automatically and call the appropriate GEOS functions to manipulate the numbers. The result is converted back after each operation. For most code, declare the variables as <CODE>
+double</CODE>
+ and use the C operators. C operators and constants do not work with <CODE>
 FloatNum</CODE>
- types (or long doubles). This cuts down on conversion time.</P>
+ variables. Use <CODE>
+FloatNum</CODE>
+ when you call the math routines directly; this cuts down on conversion time and keeps the full precision.</P>
 <P>
 The Math Library provides all the familiar mathematical functions to manipulate these GEOS FP numbers (addition, multiplication, computation of logarithms, etc.). In C, most of these functions will automatically be called when their corresponding C operation involving FP numbers take place. (For example, when using the `+' binary operator to add two FP numbers, the Math Library will use the corresponding <A NAME="IX_FloatAdd()">
  </A>
