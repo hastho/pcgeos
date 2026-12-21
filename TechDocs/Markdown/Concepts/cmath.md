@@ -33,9 +33,9 @@ programmer.
 
 C includes the following floating point types: **float**, **double**, and **long 
 double**. A floating point number in GEOS is of type FloatNum, which uses 
-the IEEE 80 bit standard (equivalent to a long double) to represent floating 
-point values. **FloatNum** has overloaded the float, double, long double, and 
-all basic match functions.
+the IEEE 80 bit standard to represent floating point values. No C type of 
+Watcom C has this format: **long double** has only 64 bits, the same as 
+**double**. **FloatNum** is therefore a structure.
 
 A **FloatNum** consists of a one bit sign, a 15 bit exponent, and a 64 bit 
 mantissa. The maximum exponent allowed is 7FFEh. An exponent of 7FFFh 
@@ -56,10 +56,11 @@ if (FLOAT_EXPONENT((&myNum)) == FP_NAN)
 
 If you use any floats, doubles, or long doubles in your application, GEOS will 
 convert these types into **FloatNum** values automatically and call the 
-appropriate GEOS functions to manipulate the numbers. As this is the case, 
-it is usually easier to declare any floating point variables in your 
-application as **FloatNum** types (or long doubles). This cuts down on 
-conversion time.
+appropriate GEOS functions to manipulate the numbers. The result is converted 
+back after each operation. For most code, declare the variables as **double** 
+and use the C operators. C operators and constants do not work with 
+**FloatNum** variables. Use **FloatNum** when you call the math routines 
+directly; this cuts down on conversion time and keeps the full precision.
 
 The Math Library provides all the familiar mathematical functions to 
 manipulate these GEOS FP numbers (addition, multiplication, computation 
@@ -139,7 +140,7 @@ Code Display D-2 Adding Two FP Numbers
  */
 
 @method MyProcessClass, MSG_SUM_FLOATS {
-    long double         number1, number2, number3;
+    double              number1, number2, number3;
 
     number1 = 1.0;
     number2 = 2.0;
@@ -825,7 +826,7 @@ _Binary Point Representation for the number five, translated_
 
 Floating Point Numbers in GEOS follow the IEEE 754 standard used by 
 Intel. In this format a floating point number is represented in an 80 bit (5 
-word) format. (In C, this type is known as a **long double**.) This format 
+word) format. (In C, this type is known as a **FloatNum**.) This format 
 specifies that the 80 bits contain:
 
 + a 1 bit sign (the most significant bit).
@@ -1279,9 +1280,9 @@ bit floating point number (in C, a type of double).
 bit floating point number (in C, a type of float).
 
 **FloatIEEE64ToGeos80()** converts a 64 bit FP number into a GEOS 80 bit 
-FP number (in C, a type of long double).
+FP number (in C, a type of FloatNum).
 
 **FloatIEEE32ToGeos80()** converts a 32 bit FP number into a GEOS 80 bit 
-FP number (in C, a type of long double).
+FP number (in C, a type of FloatNum).
 
 [Libraries](clibr.md) <-- &nbsp;&nbsp; [table of contents](../concepts.md)
