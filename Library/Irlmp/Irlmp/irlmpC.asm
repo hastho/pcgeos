@@ -369,6 +369,7 @@ REVISION HISTORY:
 IRLMPDISCONNECTREQUEST	proc	far	client:word,
 					dataArgs:fptr,
 					reason:word
+		uses	si
 		.enter
 
 		mov	si, client

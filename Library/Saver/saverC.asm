@@ -213,6 +213,7 @@ REVISION HISTORY:
 
 ------------------------------------------------------------------------------@
 SAVERCRYPTINIT	proc	far	key:fptr
+	uses	ds, si
 	.enter
 
 	lds	si, ss:key		; ds:si <- null-terminated key

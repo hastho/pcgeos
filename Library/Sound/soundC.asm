@@ -464,7 +464,7 @@ SOUNDALLOCMUSICNOTE	proc	far	instrument:word,
 					duration:word,
 					control:fptr.word
 
-	uses	bx, cx, dx, si, di
+	uses	bx, cx, dx, si, di, ds
 	.enter
 	mov	bx, instTable		; bx:si <- instrument setting
 	mov	si, instrument

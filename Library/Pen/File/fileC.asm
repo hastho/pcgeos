@@ -336,7 +336,7 @@ REVISION HISTORY:
 
 ------------------------------------------------------------------------------@
 INKGETTITLE		proc	far	tag:dword, fh:lptr, dest:fptr
-							uses ds, si
+							uses ds, si, di
 	.enter
 	mov	ax, tag.high
 	mov	di, tag.low
@@ -423,7 +423,7 @@ REVISION HISTORY:
 
 ------------------------------------------------------------------------------@
 INKFOLDERSETTITLE		proc	far	note:dword, fh:word, nme:fptr
-							uses di, si
+							uses di, si, ds
 	.enter
 	movdw	axdi, note
 	mov	bx, fh
@@ -480,7 +480,7 @@ REVISION HISTORY:
 
 ------------------------------------------------------------------------------@
 INKNOTESETTITLE		proc	far	fldr:dword, fh:word, nme:fptr
-							uses di, si
+							uses di, si, ds
 	.enter
 	mov	ax, fldr.high
 	mov 	di, fldr.low

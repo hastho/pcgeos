@@ -58,7 +58,7 @@ REVISION HISTORY:
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 HASHTABLERESIZE	proc	far	ht: optr, numBuckets: word
 public HASHTABLERESIZE
-	;uses	cs,ds,es,si,di
+	uses	ds,si
 	.enter
 		mov	bx, ss:[ht].high
 		call	MemDerefDS

@@ -2382,6 +2382,7 @@ REVISION HISTORY:
 	SetGeosConvention
 PPPLINKCLOSED		proc	far
 		C_GetOneWordArg	dx, ax, bx	; dx = error
+		push	di			; saved for the C caller
 	;
 	; Stop timer and grab taskSem.  Store error unless previous
 	; error is SDE_INTERRUPTED.  If generic error has not been set
@@ -2487,6 +2488,7 @@ endif ; _SEND_NOTIFICATIONS
 		mov	bx, ds:[taskSem]
 		call	ThreadVSem
 exit::
+		pop	di
 		ret	
 PPPLINKCLOSED		endp
 	SetDefaultConvention

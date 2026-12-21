@@ -914,6 +914,7 @@ REVISION HISTORY:
 SSMETAFORMATCELLTEXT	proc	far	ssmetaStruc:fptr,
 					mHandle:word,
 					dataLength:fptr
+	uses	ds, si, di
 	.enter
 
 	mov	dx, ssmetaStruc.high

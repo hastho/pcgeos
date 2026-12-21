@@ -1365,24 +1365,29 @@ REVISION HISTORY:
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 global USERCREATEICONTEXTMONIKER:far
 USERCREATEICONTEXTMONIKER	proc	far	params:CreateIconTextMonikerParams
-	ForceRef params
+	uses	ds
+	.enter
 
 	; lock icon moniker lmem block, as UserCreateIconTextMoniker expects one
-	mov 	cx, bp
-	mov 	bp, sp
-	mov 	bx, ss: [bp+4].CITMP_iconMoniker.handle
-	mov 	bp, cx
+	mov	bx, ss:[params].CITMP_iconMoniker.handle
 	call	ObjLockObjBlock 	; *ds:si icon moniker
 	mov	ds, ax
 
-	popdw	bxcx			; copy return address from stack to bx:cx, save it there for later
-	call	UserCreateIconTextMoniker
-	pushdw	bxcx			; restore return address
+	; pass a copy of the parameters on the stack
+	pushdw	ss:[params].CITMP_textMoniker
+	pushdw	ss:[params].CITMP_iconMoniker
+	push	ss:[params].CITMP_destination
+	push	ss:[params].CITMP_spacing
+	push	ss:[params].CITMP_flags
+	call	UserCreateIconTextMoniker	; ^ldx:ax <- moniker
+	add	sp, size CreateIconTextMonikerParams
 
 	; unlock icon moniker lmem block
 	mov	bx, ds: [LMBH_handle]
 	call	MemUnlock
-	ret	@ArgSize
+
+	.leave
+	ret
 
 USERCREATEICONTEXTMONIKER	endp
 

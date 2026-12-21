@@ -2314,7 +2314,7 @@ REVISION HISTORY:
 GCNLISTFINDLISTINBLOCK	proc	far	manufID:word, changeType:word,
 					mh:word, listOfLists:word,
 					createIfNotFound:word
-	uses	ds, di, bp
+	uses	ds, si, di, bp
 
 	.enter
 

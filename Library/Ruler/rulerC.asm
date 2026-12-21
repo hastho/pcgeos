@@ -93,7 +93,7 @@ REVISION HISTORY:
 	SetGeosConvention
 RULERSCALEWINTODOCCOORDS	proc	far	pself:fptr,
 						point:fptr.DWFixed
-	;uses	cs,ds,es,si,di
+	uses	ds, si
 	.enter
 
 		lds	si, point	;ds:[si] = *point
