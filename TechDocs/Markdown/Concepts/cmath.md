@@ -151,8 +151,11 @@ Code Display D-2 Adding Two FP Numbers
 @method MyProcessClass, MSG_SUM_FLOATS_MANUALLY {
     FloatNum            number1, number2, number3;
 
-    number1 = 1.0;
-    number2 = 2.0;
+    /* FloatNum is a structure: a C constant cannot be assigned to it. */
+    Float1();                       /* Push 1.0 onto the FP stack. */
+    FloatPopNumber(&number1);       /* Pop it into the number1 variable. */
+    Float2();                       /* Push 2.0 onto the FP stack. */
+    FloatPopNumber(&number2);       /* Pop it into the number2 variable. */
 
     FloatPushNumber(&number1);      /* Push number1 onto the FP stack. */
     FloatPushNumber(&number2);      /* Push number2 onto the FP stack. */
@@ -243,8 +246,7 @@ Code Display D-3 Creating a Random Number
     FloatNum            randomX;
     /* Prime the random number generator. */
     FloatRandomize(RGIF_USE_SEED, passedSeed);
-    randomX = 100;
-    FloatPushNumber(&randomX);
+    FloatWordToFloat(100);          /* Push 100 onto the FP stack. */
     FloatRandomN();
     FloatPopNumber(&randomX);
     return(randomX);
