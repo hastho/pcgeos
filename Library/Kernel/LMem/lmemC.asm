@@ -1303,6 +1303,9 @@ REVISION HISTORY:
 ELEMENTARRAYADDELEMENT	proc	far	mhan:hptr, carray:word, element:fptr,
 					callbackData:dword, callback:fptr
 	ForceRef	callbackData
+userDS		local	word	\
+			push	ds		;ds to pass to callback
+	ForceRef	userDS
 				uses si, di, ds
 	.enter
 if	FULL_EXECUTE_IN_PLACE
@@ -1340,7 +1343,7 @@ FUNCTION:	_EAAE_callback
 
 DESCRIPTION:	Callback for ELEMENTARRAYADDELEMENT
 
-CALLED BY:	ELEMENTARRAYADDELEMENT
+CALLED BY:	ELEMENTARRAYADDELEMENT, ELEMENTARRAYELEMENTCHANGED
 
 PASS:
 	es:di - element to add
@@ -1348,7 +1351,7 @@ PASS:
 	ax - value for callback (bp for inherited variables)
 
 RETURN:
-	zero flag - set if elements equal
+	carry - set if elements equal
 
 DESTROYED:
 	ax, bx, cx, dx
@@ -1373,16 +1376,24 @@ REVISION HISTORY:
 
 _EAAE_callback	proc	far		mhan:hptr, carray:word, element:fptr,
 					callbackData:dword, callback:fptr
+userDS		local	word
+	uses	ds, es, bp
 	.enter inherit far
-	mov_trash	bp, ax
+	mov_tr	bp, ax
 
 	pushdw	esdi		;elementToAdd
 	pushdw	dssi		;elementFromArray
 	pushdw	callbackData
+	mov	ds, userDS
 	pushdw	callback
 	call	PROCCALLFIXEDORMOVABLE_PASCAL
 
-	tst	ax
+	; ax non-zero -> carry set
+
+	tst	ax			;clears carry
+	jz	done
+	stc
+done:
 
 	.leave
 	ret
@@ -1460,6 +1471,9 @@ REVISION HISTORY:
 ELEMENTARRAYELEMENTCHANGED	proc	far mhan:hptr, carray:word, token:word,
 					callbackData:dword, callback:fptr
 	ForceRef	callbackData
+userDS		local	word	\
+			push	ds		;ds to pass to callback
+	ForceRef	userDS
 				uses si, di, ds
 	.enter
 if	FULL_EXECUTE_IN_PLACE
@@ -1518,6 +1532,9 @@ ELEMENTARRAYREMOVEREFERENCE	proc	far	mhan:hptr, carray:word,
 						token:word, callbackData:dword,
 						callback:fptr
 	ForceRef	callbackData
+userDS		local	word	\
+			push	ds		;ds to pass to callback
+	ForceRef	userDS
 				uses si, di, ds
 	.enter
 if	FULL_EXECUTE_IN_PLACE
@@ -1539,6 +1556,7 @@ endif
 	call	MemDerefDS
 	mov	si, carray
 	mov	ax, token
+	mov	cx, bp				;value for callback
 	clr	bx				;assume no callback
 	clr	di
 	tst	callback.segment
@@ -1596,11 +1614,14 @@ REVISION HISTORY:
 _EARR_callback	proc	far		mhan:hptr, carray:word,
 					token:word, callbackData:dword,
 					callback:fptr
+userDS		local	word
+	uses	ds, es, bp
 	.enter inherit far
-	mov_trash	bp, ax
+	mov_tr	bp, ax
 
 	pushdw	dsdi		;element
 	pushdw	callbackData
+	mov	ds, userDS
 	pushdw	callback
 	call	PROCCALLFIXEDORMOVABLE_PASCAL
 
@@ -1704,7 +1725,8 @@ endif
 	mov	ax, index
 	mov	cx, bp
 	clr	bx
-	jcxz	10$
+	tst	callback.high
+	jz	10$
 	mov	bx, SEGMENT_CS
 	mov	di, offset _INDEXTOKEN_callback
 10$:
@@ -1828,7 +1850,8 @@ endif
 	mov	ax, token
 	mov	cx, bp
 	clr	bx
-	jcxz	10$
+	tst	callback.high
+	jz	10$
 	mov	bx, SEGMENT_CS
 	mov	di, offset _INDEXTOKEN_callback
 10$:
