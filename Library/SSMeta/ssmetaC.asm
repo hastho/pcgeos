@@ -238,7 +238,7 @@ SSMETADONEWITHPASTE	proc	far	ssmetaStruc:fptr
 
 	mov	dx, ssmetaStruc.high
 	mov	bp, ssmetaStruc.low
-	call	SSMetaInitForCutCopy
+	call	SSMetaDoneWithPaste
 
 	.leave
 	ret
@@ -855,9 +855,9 @@ SSMETAFIELDNAMEUNLOCK	proc	far	ssmetaStruc:fptr,
 					mHandle:word
 	.enter
 
+	mov	bx, mHandle		; read it before bp changes
 	mov	dx, ssmetaStruc.high
 	mov	bp, ssmetaStruc.low
-	mov	bx, mHandle
 	call	SSMetaFieldNameUnlock
 
 	.leave
@@ -884,10 +884,10 @@ SSMETADATARECORDFIELDUNLOCK	proc	far	ssmetaStruc:fptr,
 						mHandle:word
 	.enter
 
+	mov	bx, mHandle		; read it before bp changes
 	mov	dx, ssmetaStruc.high
 	mov	bp, ssmetaStruc.low
-	mov	bx, mHandle
-	call	SSMetaDataArrayUnlock
+	call	SSMetaDataRecordFieldUnlock
 
 	.leave
 	ret
