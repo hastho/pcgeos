@@ -96,7 +96,8 @@ static const char pjStatusLocal[] = "Local port: ";
 static const char pjStatusNetwork[] = "Network printer: ";
 static const char pjStatusLost[] =
     "Network settings lost. Choose \"Use Network\" to repair.";
-static const char pjStatusNone[] = "No printer is installed.";
+static const char pjStatusNone[] =
+    "No printer is installed. Add it in the Printer module first.";
 static const char pjStatusTesting[] = "Testing the connection...";
 static const char pjStatusTestOK[] = "The printer accepts connections.";
 static const char pjStatusTestFailed[] =
