@@ -58,11 +58,10 @@ Code Display D-3 Creating a Random Number</P>
  * between 0 and 100.
  */</PRE>
 <PRE>@method MyProcessClass, MSG_GET_RANDOM_FLOAT {
-    long double			randomX;
+    FloatNum			randomX;
 	/* Prime the random number generator. */
     FloatRandomize(RGIF_USE_SEED, passedSeed);
-    randomX = 100;
-    FloatPushNumber(&amp;randomX);
+    FloatWordToFloat(100);				/* Push 100 onto the FP stack. */
     FloatRandomN();
     FloatPopNumber(&amp;randomX);
     return(randomX);

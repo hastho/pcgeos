@@ -50,16 +50,19 @@ Adding Two FP Numbers</P>
  * that uses FloatAdd() also, but that this is transparent to the code.
  */</PRE>
 <PRE>@method MyProcessClass, MSG_SUM_FLOATS {
-    long double			number1, number2, number3;</PRE>
+    double			number1, number2, number3;</PRE>
 <PRE>    number1 = 1.0;
     number2 = 2.0;</PRE>
 <PRE>    number3 = number1 + number2;
     return(number3);
 }</PRE>
 <PRE>@method MyProcessClass, MSG_SUM_FLOATS_MANUALLY {
-    long double			number1, number2, number3;</PRE>
-<PRE>    number1 = 1.0;
-    number2 = 2.0;</PRE>
+    FloatNum			number1, number2, number3;</PRE>
+<PRE>    /* FloatNum is a structure: a C constant cannot be assigned to it. */
+    Float1();				/* Push 1.0 onto the FP stack. */
+    FloatPopNumber(&amp;number1);				/* Pop it into the number1 variable. */
+    Float2();				/* Push 2.0 onto the FP stack. */
+    FloatPopNumber(&amp;number2);				/* Pop it into the number2 variable. */</PRE>
 <PRE>    FloatPushNumber(&amp;number1);				/* Push number1 onto the FP stack. */
     FloatPushNumber(&amp;number2);				/* Push number2 onto the FP stack. */
     FloatAdd();				/* Add the top two numbers on the FP stack. The
