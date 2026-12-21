@@ -744,14 +744,10 @@ done:
 		jmp	ExitGraphics		; all done		
 
 		; there is rotation in the transformation matrix.
+		; GrDrawRect can do this case with document coordinates.
 handleRotation:
-		clc				; fill it
-		mov	di, offset cs:CalcRectToCorners
-		mov	si, offset GS_areaAttr
-		call	GetDevPenPos		; ax,bx = pen position
-		jc	done
-		call	DrawFillRotRect
-		jmp	done
+		call	GetDocPenPos		; ax,bx = pen position
+		jmp	DrawRectToDevice
 
 		; drawing to a graphics string
 rtoGString:
@@ -798,6 +794,7 @@ GrDrawRect	proc	far
 		; writing to a device
 	
 		call	TrivialReject		; do basic check
+DrawRectToDevice	label	near		; GrDrawRectTo continues here
 		call	CheckThinLine		; see if we have single pixel.
 		jc	fatLine
 

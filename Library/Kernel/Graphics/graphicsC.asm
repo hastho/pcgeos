@@ -83,7 +83,7 @@ GRDRAWRECTTO	proc	far	gstate:hptr.GState,
 		mov	di, gstate
 		mov	cx, x
 		mov	dx, y
-		call	GrFillRectTo
+		call	GrDrawRectTo
 		mov_tr	di, ax		;restore di
 	.leave
 	ret
