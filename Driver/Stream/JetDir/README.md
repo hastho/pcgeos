@@ -24,15 +24,16 @@ A real PC needs a packet driver and the TCP/IP settings of GEOS.
 2. Open Preferences, Printer. Install a printer with the printer driver that
    matches your device. Select any free port, for example LPT1.
 3. Open Preferences, Net Printer. Select the printer, type the address and
-   choose "Use Network". Add the port only if it is not 9100, for example
+   choose "Connect". Add the port only if it is not 9100, for example
    `192.168.1.50:9101`.
 4. Choose "Test". It opens and closes a connection and prints nothing.
 
-"Remove" gives the printer its previous port again.
+After "Connect", the list shows the address after the name of the printer, for
+example `HP LaserJet III on LPT1  (192.168.1.50)`. "Remove" gives the printer its previous port again.
 
 The Printer module of GEOS 6.0 deletes the network settings when you edit the
 printer there. "Net Printer" then shows "(settings lost)". Choose
-"Use Network" again.
+"Connect" again.
 
 ## Settings in GEOS.INI
 

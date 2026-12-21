@@ -23,7 +23,7 @@
  *	    <address>[:<port>] <previous port> <printer name>
  *
  *	A printer that has a copy but no JetDirect port is shown as
- *	"settings lost", and "Use Network" repairs it.
+ *	"settings lost", and "Connect" repairs it.
  *
  ***********************************************************************/
 
@@ -48,6 +48,7 @@
 #define PJ_ENTRY_SIZE		(PJ_ADDRESS_SIZE + PJ_PORT_NAME_SIZE + \
 				 GEODE_MAX_DEVICE_NAME_SIZE + 2)
 #define PJ_STATUS_SIZE		(GEODE_MAX_DEVICE_NAME_SIZE + 80)
+#define PJ_LIST_TEXT_SIZE	(GEODE_MAX_DEVICE_NAME_SIZE + PJ_ADDRESS_SIZE + 4)
 
 typedef ByteEnum PJPrinterState;
 #define PJS_LOCAL	0	/* the printer uses a local port */
@@ -61,7 +62,7 @@ typedef ByteEnum PJPrinterState;
 @class PrefJetDialogClass, PrefDialogClass;
     @message (GEN_DYNAMIC_LIST_QUERY_MSG) MSG_PREF_JET_QUERY_PRINTER;
     @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_PREF_JET_PRINTER_SELECTED;
-    @message (GEN_TRIGGER_ACTION) MSG_PREF_JET_USE_NETWORK;
+    @message (GEN_TRIGGER_ACTION) MSG_PREF_JET_CONNECT;
     @message (GEN_TRIGGER_ACTION) MSG_PREF_JET_REMOVE;
     @message (GEN_TRIGGER_ACTION) MSG_PREF_JET_TEST;
     @message void MSG_PREF_JET_UPDATE();
@@ -89,13 +90,12 @@ static const char pjPortDriverName[] = "EC JetDirect Port Driver";
 static const char pjPortDriverName[] = "JetDirect Port Driver";
 #endif
 
-static const char pjNetworkSuffix[] = "  (network)";
 static const char pjLostSuffix[] = "  (settings lost)";
 
 static const char pjStatusLocal[] = "Local port: ";
 static const char pjStatusNetwork[] = "Network printer: ";
 static const char pjStatusLost[] =
-    "Network settings lost. Choose \"Use Network\" to repair.";
+    "Network settings lost. Choose \"Connect\" to repair.";
 static const char pjStatusNone[] =
     "No printer is installed. Add it in the Printer module first.";
 static const char pjStatusTesting[] = "Testing the connection...";
@@ -137,7 +137,7 @@ static const char pjBadAddress[] =
     GI_visMoniker = "Network Printer";
     GI_states = @default & ~GS_USABLE;
     GI_comp = @PrefJetTitleGroup, @PrefJetPrinterList, @PrefJetStatusText,
-	      @PrefJetAddressText, @PrefJetUseTrigger, @PrefJetTestTrigger,
+	      @PrefJetAddressText, @PrefJetConnectTrigger, @PrefJetTestTrigger,
 	      @PrefJetRemoveTrigger, @PrefJetDoneTrigger;
     GII_type = GIT_COMMAND;
     GII_visibility = GIV_DIALOG;
@@ -193,10 +193,10 @@ static const char pjBadAddress[] =
     HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 22, 0, 0 };
 }
 
-@object GenTriggerClass PrefJetUseTrigger = {
-    GI_visMoniker = 'U', "Use Network";
+@object GenTriggerClass PrefJetConnectTrigger = {
+    GI_visMoniker = 'o', "Connect";
     GTI_destination = @PrefJetBox;
-    GTI_actionMsg = MSG_PREF_JET_USE_NETWORK;
+    GTI_actionMsg = MSG_PREF_JET_CONNECT;
     HINT_SEEK_REPLY_BAR;
 }
 
@@ -586,7 +586,7 @@ PJGetAddressField(byte *ip, word *port)
 
 @method PrefJetDialogClass, MSG_PREF_JET_QUERY_PRINTER
 {
-    char text[GEODE_MAX_DEVICE_NAME_SIZE + sizeof(pjLostSuffix)];
+    char text[PJ_LIST_TEXT_SIZE];
     char address[PJ_ADDRESS_SIZE];
     char port[PJ_PORT_NAME_SIZE];
 
@@ -597,7 +597,9 @@ PJGetAddressField(byte *ip, word *port)
     } else {
 	switch (PJGetPrinterState(text, address, port)) {
 	case PJS_NETWORK:
-	    strcat(text, pjNetworkSuffix);
+	    strcat(text, "  (");
+	    strcat(text, address);
+	    strcat(text, ")");
 	    break;
 	case PJS_LOST:
 	    strcat(text, pjLostSuffix);
@@ -629,7 +631,7 @@ PJGetAddressField(byte *ip, word *port)
 
     if (!PJGetSelected(name)) {
 	PJSetStatus(pjStatusNone);
-	PJEnable(PJObj(@PrefJetUseTrigger), FALSE);
+	PJEnable(PJObj(@PrefJetConnectTrigger), FALSE);
 	PJEnable(PJObj(@PrefJetTestTrigger), FALSE);
 	PJEnable(PJObj(@PrefJetRemoveTrigger), FALSE);
 	return;
@@ -653,7 +655,7 @@ PJGetAddressField(byte *ip, word *port)
     if (state != PJS_LOCAL) {
 	@call PJObj(@PrefJetAddressText)::MSG_VIS_TEXT_REPLACE_ALL_PTR(address, 0);
     }
-    PJEnable(PJObj(@PrefJetUseTrigger), TRUE);
+    PJEnable(PJObj(@PrefJetConnectTrigger), TRUE);
     PJEnable(PJObj(@PrefJetTestTrigger), TRUE);
     PJEnable(PJObj(@PrefJetRemoveTrigger), state != PJS_LOCAL);
 }
@@ -662,7 +664,7 @@ PJGetAddressField(byte *ip, word *port)
  * Connect the selected printer to the network address in the fields.
  * Repairs a printer whose settings were lost, too.
  */
-@method PrefJetDialogClass, MSG_PREF_JET_USE_NETWORK
+@method PrefJetDialogClass, MSG_PREF_JET_CONNECT
 {
     char name[GEODE_MAX_DEVICE_NAME_SIZE];
     char address[PJ_ADDRESS_SIZE];
