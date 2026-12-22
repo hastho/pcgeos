@@ -176,13 +176,13 @@ static const char pjBadAddress[] =
     GDLI_queryMsg = MSG_PREF_JET_QUERY_PRINTER;
     HINT_ITEM_GROUP_SCROLLABLE;
     HINT_PLACE_MONIKER_ABOVE;
-    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 44, SST_LINES_OF_TEXT | 4, 4 };
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 56, SST_LINES_OF_TEXT | 4, 4 };
 }
 
 @object GenTextClass PrefJetStatusText = {
     GI_attrs = @default | GA_READ_ONLY;
     HINT_EXPAND_WIDTH_TO_FIT_PARENT;
-    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 44, SST_LINES_OF_TEXT | 2, 0 };
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 56, SST_LINES_OF_TEXT | 2, 0 };
 }
 
 @object GenTextClass PrefJetAddressText = {
