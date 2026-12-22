@@ -157,14 +157,26 @@ ifndef PRODUCT_WIN_DEMO
 		nptr	offset VidTestTVGA8		; VD_VESA_640x400_8_TV
 endif
 
-	; this table holds the offsets to the test routines for the devices
+	; this table holds the offsets to the set routine for the devices.
+	;
+	; The S3 driver sets the same VESA modes through VidSetS3, which calls
+	; VidSetVESA and then works out which S3 hardware the new mode can use
+	; (s3Admin.asm).  Only the S3 driver defines S3_HW_POINTER, so every
+	; other driver built from these sources gets VidSetVESA, as before.
+
+ifdef		S3_HW_POINTER
+S3SetRoutine	equ	VidSetS3
+else
+S3SetRoutine	equ	VidSetVESA
+endif
+
 vidSetRoutines	label	nptr
-		nptr	offset VidSetVESA		; VD_VESA_640x480_8
-		nptr	offset VidSetVESA		; VD_VESA_800x600_8
+		nptr	offset S3SetRoutine	; VD_VESA_640x480_8
+		nptr	offset S3SetRoutine	; VD_VESA_800x600_8
 ifndef PRODUCT_WIN_DEMO
-		nptr	offset VidSetVESA		; VD_VESA_1Kx768_8
-		nptr	offset VidSetVESA		; VD_VESA_1280x1K_8
-		nptr	offset VidSetVESA		; VD_VESA_640x400_8_TV
+		nptr	offset S3SetRoutine	; VD_VESA_1Kx768_8
+		nptr	offset S3SetRoutine	; VD_VESA_1280x1K_8
+		nptr	offset S3SetRoutine	; VD_VESA_640x400_8_TV
 endif
 
 VidEnds		Misc

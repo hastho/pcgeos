@@ -1,0 +1,647 @@
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+	Copyright (c) 2026 GeoWorks Community -- All Rights Reserved
+
+PROJECT:	PC GEOS
+MODULE:		S3 Video Driver
+FILE:		s3Constant.def
+
+AUTHOR:		GeoWorks Community
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	11/2026		Initial version
+
+
+DESCRIPTION:
+	Constants for the S3 driver.
+
+	The driver starts from the 8-bit VESA driver (VGA8) and adds the S3
+	hardware that the S3 Trio64 (86C764) provides: a hardware cursor now,
+	and the 2D engine later.
+
+	Every hardware value in this file carries a note saying where it comes
+	from:
+
+		[DS]  the S3 chip documentation.
+		[BB]  checked against Basebox (DOSBox S3 Trio64 emulation),
+		      which is the only environment this driver has been
+		      tested in so far.
+		[?]   not verified.  The driver does not use a feature that
+		      rests on a [?] value until a run time test proves it.
+
+	$Id$
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+
+; The whole driver is the VGA8 8-bit VESA driver plus S3 hardware, so start
+; from the VGA8 constants (driver type flags, VESA structures, VESA BIOS
+; function numbers, cursor size).
+
+include vga8Constant.def
+
+;----------------------------------------------------------------------------
+;	Feature switch
+;
+;	This is the only switch the shared VGA8 sources look for.  Wherever
+;	the S3 driver has to behave differently from VGA8, the VGA8 source
+;	holds an "ifdef S3_HW_POINTER" block.  VGA8 does not define the symbol,
+;	so the VGA8 build, and every other driver that uses these sources,
+;	assembles exactly as before.
+;----------------------------------------------------------------------------
+
+S3_HW_POINTER		=	TRUE	; the driver owns the cursor hardware
+S3_ENGINE		=	TRUE	; the 2D engine draws fills and BitBLTs
+
+;----------------------------------------------------------------------------
+;	VGA CRTC register access
+;
+;	Extended CRTC registers are reached through the colour mode index and
+;	data ports, 0x3D4 and 0x3D5.  0x3D6 and 0x3D7 are *not* the extended
+;	register path and are never used.
+;----------------------------------------------------------------------------
+
+CRT_INDEX		=	0x3D4	; CRTC index (colour mode)
+CRT_DATA		=	0x3D5	; CRTC data  (colour mode)
+
+;----------------------------------------------------------------------------
+;	S3 extended CRTC registers
+;----------------------------------------------------------------------------
+
+S3CR_CHIP_ID_EXT	=	0x2D	; extended chip ID
+S3CR_CHIP_ID		=	0x2E	; chip ID  (10h Trio32, 11h Trio64) [DS]
+S3CR_CHIP_REV		=	0x2F	; chip revision
+S3CR_ID_REV		=	0x30	; chip ID and revision status
+S3CR_LOCK1		=	0x38	; Register Lock 1
+S3CR_LOCK2		=	0x39	; Register Lock 2
+S3CR_SYS_CFG		=	0x40	; System Configuration (SYS_CNFG)
+
+; CR40 bit 0 (EN ENH).  "Enhanced register (x2E8H) access enabled" [DS].  "Bit 0
+; must be set to 1 early in the setup process to enable Enhanced mode register
+; access" [DS], and it goes back to 0 only by read-modify-write, because "a
+; read-modify-write cycle must be used instead of the code used above to prevent
+; overwriting of any changes made to bits 7-1 in CR40 since reset" [DS].
+;
+; What those other bits hold is a matter of two pages disagreeing, which is
+; reason enough to touch none of them.  The register description prints bit 4 as
+; RDY CTL, "Ready Control (VL-8us only)", with "Bit 5 Reserved = 1 (Default)"
+; and bits 7-6 reserved [DS].  The setup table for the recommended 1024x768x8
+; mode instead makes bit 5 the wait-state selector and says of it "the S3 BIOS
+; protects this bit from being overwritten during the normal setup process" [DS].
+; Both pages want the same thing of a driver: set bit 0, leave the rest alone.
+; (Uncertainty U22.)
+SCF_ENHANCED		=	0x01
+S3CR_CURSOR_CFG		=	0x45	; hardware cursor configuration
+S3CR_CURSOR_X		=	0x46	; cursor X origin, high byte
+S3CR_CURSOR_X_LO	=	0x47	; cursor X origin, low byte
+S3CR_CURSOR_Y		=	0x48	; cursor Y origin, high byte
+S3CR_CURSOR_Y_LO	=	0x49	; cursor Y origin, low byte
+S3CR_CURSOR_FG		=	0x4A	; cursor foreground colour stack
+S3CR_CURSOR_BG		=	0x4B	; cursor background colour stack
+S3CR_CURSOR_ADDR	=	0x4C	; cursor map start address, bits 11-8 of
+					; the 1 KiB unit number in bits 3-0; bits
+					; 7-4 are the reserved top of the pair and
+					; are written 0 [DS]
+S3CR_CURSOR_ADDR_LO	=	0x4D	; cursor map start address, low byte
+S3CR_CURSOR_PAT_X	=	0x4E	; cursor pattern X start offset
+S3CR_CURSOR_PAT_Y	=	0x4F	; cursor pattern Y start offset
+S3CR_VID_DAC_CTRL	=	0x55	; extended video DAC control
+
+; The pattern start offsets are 6 bits wide [DS, BB].
+S3_CURSOR_PAT_MASK	=	0x3F
+
+;----------------------------------------------------------------------------
+;	Chip identification
+;
+;	Accepted chip: S3 Trio64
+;		CR2E = 0x11.  "10h for Trio32 or 11h for Trio64", and the data
+;		book's own detection code branches on exactly that
+;		[DS].
+;
+;	Detected and rejected: S3 Trio32
+;		CR2E = 0x10 [DS].  It reports the same 0xE_ family field in
+;		CR30 [DS], which is why CR30 cannot tell the two apart.  This
+;		driver has no verified Trio32 code path, so a Trio32 keeps the
+;		software cursor and the software drawing paths.
+;
+;	Rejected on purpose: anything else, including the 86C911 and the
+;		Trio64V+ and ViRGE families.  Those are not Trio64 parts and
+;		must not be driven as one.  An unrecognised chip ID sets no
+;		capability bit at all, which leaves the driver on the software
+;		paths.
+;
+;	Labels: DB014-B prints no part number at all.  It says only "Trio32"
+;	and "Trio64", so "86C764" and "86C732" are industry names used here for
+;	readability, not facts to test against.
+;----------------------------------------------------------------------------
+
+S3_CHIP_ID_TRIO64	=	0x11	; CR2E for the Trio64 [DS]
+S3_ID_REV_FAMILY_MASK	=	0xF0	; the chip ID field of CR30; bits 3-0
+					; are "REVISION STATUS" [DS]
+S3_ID_REV_FAMILY_TRIO	=	0xE0	; CR30 chip ID field, Trio32/Trio64.
+					; The data book tests (CR30 and 0F0h)
+					; against 0E0h [DS]
+
+;----------------------------------------------------------------------------
+;	Register locks
+;
+;	CR38 is Register Lock 1 and CR39 is Register Lock 2.  Writing the key
+;	01xx10xx to CR38 "unlocks the S3 VGA register set for read/writes"
+;	(CR30-CR3F), and writing the key 101xxxxx to CR39 "unlocks the system
+;	control and system extension registers for reading/writing"
+;	(CR40-CR4F, CR50-CR6D) [DS].  The x positions are don't care, so the
+;	keys are patterns, not values: 0x48 is the printed example for CR38, and
+;	0xA0 and 0xA5 are both printed for CR39, the difference being that 0xA5
+;	"also unlocks access to configuration registers CR36, CR37 and CR68" [DS]
+;	and the driver writes none of those three, so it uses 0xA0.
+;
+;	Both are read/write protected at power-up, and reads are protected as
+;	well as writes: "In order to read/write these registers, the Register
+;	Lock 2 register (CR39) must be loaded with a key pattern" [DS].
+;
+;	Two keys are printed for CR39: the register description gives 101xxxxx
+;	"(e.g., A0H)" and the setup section's unlock listing uses 0A5H, noting
+;	that "the code a5H also unlocks access to configuration registers CR36,
+;	CR37 and CR68" [DS].  The driver never reads or writes those three, so it
+;	asks for A0H, the smaller grant, which is also what the cursor sequences
+;	in the data book use [DS].
+;
+;	Neither register holds mode bits - they are lock-key registers with
+;	reserved bits - and the state the driver found cannot be recovered by
+;	reading: "The S3 registers (CR30 and higher plus the Enhanced Commands
+;	registers) must be unlocked before they can be accessed by the CPU" [DS],
+;	and CR38 and CR39 are CR30 and higher.  So a read before unlocking is
+;	not a read of the lock state, and relocking does not write a saved value
+;	back.  It reaches the state the data book describes instead: "Relocking
+;	the S3 registers is done by repeating the code used to unlock the
+;	registers except: 1. The values written to the CR38 and CR39 registers
+;	must change at least one of the significant bits in the valid code
+;	pattern.  For example, 00h will always accomplish this" [DS].  Locked is
+;	also where both registers start - "Power-On Default: 00H" for each [DS] -
+;	and every example sequence in the data book ends by locking again
+;	[DS].  The lock values that were found are still kept, in
+;	s3SavedLock1 and s3SavedLock2, as a SWAT observation only.
+;
+;	The same passage gives the other half of relocking, and it belongs to
+;	Enhanced mode rather than to these two registers: "After first verifying
+;	that the Graphics Engine is not busy (bit 9 of 9AE8H is 0), bit 0 of
+;	CR40 must be cleared to 0.  A read-modify-write cycle must be used
+;	instead of the code used above to prevent overwriting of any changes
+;	made to bits 7-1 in CR40 since reset" [DS].  S3ReleaseEnhanced does that
+;	one; S3RelockRegs does not, because the driver holds Enhanced mode on
+;	while it uses the cursor.
+;
+;	Basebox keeps exactly what was written to CR38 and CR39 and returns it
+;	on a read, and it enforces no lock on any register but CR35; a lock-key
+;	read-back therefore always passes there and proves nothing [BB].
+;----------------------------------------------------------------------------
+
+S3_LOCK1_UNLOCK		=	0x48	; write this to CR38 to release lock 1
+S3_LOCK2_UNLOCK		=	0xA0	; write this to CR39 to release lock 2
+S3_LOCK_KEY_OFF		=	0x00	; write this to both to relock: the one
+					; value the data book says always
+					; changes a significant bit [DS]
+
+; The keys as patterns, for a read-back check that does not assume the x
+; positions read back as written.  CR38: 01xx10xx, so the significant bits are
+; 7,6,3,2.  CR39: 101xxxxx, so the significant bits are 7,6,5.
+S3_LOCK1_KEY_MASK	=	0xCC
+S3_LOCK1_KEY		=	0x48
+S3_LOCK2_KEY_MASK	=	0xE0
+S3_LOCK2_KEY		=	0xA0
+
+;----------------------------------------------------------------------------
+;	Hardware cursor
+;
+;	Shape:  the cursor is a 64 x 64 pixel map with two bit planes, A and
+;		B, so the map covers 1024 bytes.  PC/GEOS pointers are 16x16,
+;		or 32x32 when screen0::bigMousePointer asks for the big
+;		pointer, so the shape only fills the top left of the map.  The
+;		rest of the map is transparent.
+;
+;	Map layout:  the map is read as groups of sixteen pixels.  One group is
+;	four bytes: the A bits of its sixteen pixels, in memory order, then the
+;	matching B bits.  A row of 64 pixels is four groups, so 16 bytes:
+;
+;			byte 0      A bits, pixels  0-7
+;			byte 1      A bits, pixels  8-15
+;			byte 2      B bits, pixels  0-7
+;			byte 3      B bits, pixels  8-15
+;			byte 4..7   the same, pixels 16-31
+;			byte 8..11  the same, pixels 32-47
+;			byte 12..15 the same, pixels 48-63
+;
+;		Inside a byte the most significant bit is the leftmost pixel,
+;		and of each pair of A bytes, or of B bytes, the lower address
+;		holds the eight pixels on the left: the order the chip reads is
+;		the packed pixel order it uses elsewhere, and Basebox reads it
+;		that way [BB].  It is worth saying because the natural way to
+;		build such a pair in a register, and then store it as a word,
+;		puts those two bytes the other way round and swaps the halves
+;		of every sixteen pixels.  Row y of the map starts at byte y*16
+;		[DS, BB].
+;
+;	Map address:  CR4C and CR4D hold the map start address as a 1024-byte
+;		segment number, and "the starting location must be on a
+;		1024-byte boundary" [DS].  That is the only addressing form
+;		DB014-B documents, so the map has to be 1 KiB aligned and has
+;		to sit below 4 MiB, because the field is 12 bits [DS, BB].
+;
+;		CR45 bit 4 (HWGC 1280) is a different storage form, and it
+;		changes what the CR4C/CR4D value means: with it set, in 8 bits
+;		per pixel "the last 512 bytes in each 2-KByte line of the
+;		hardware cursor start address become the hardware graphics
+;		cursor storage area" and "bits 1-0 of CR4D must be 11b" [DS].
+;		S3ProgramCursor therefore clears the bit rather than preserving
+;		it, so that the address the driver computes is the address the
+;		chip uses.  What a BIOS normally leaves there is unknown
+;		(citations.md U21), which is exactly why the bit is not left
+;		alone.
+;
+;	Origin and clipping:  CR46/CR47 are the X origin (high byte first)
+;		and CR48/CR49 the Y origin, in screen pixels.  CR4E and CR4F
+;		are the pattern X and Y start offsets, 6 bits each.  They let
+;		the driver clip the shape where it leaves the top or the left
+;		edge of the screen: the pattern pixel (patX, patY) is drawn at
+;		screen pixel (originX, originY) [DS, BB].
+;
+;	Origin order is not free:  "The cursor X, Y position is registered upon
+;	writing HWGC ORG Y (H)" [DS], so the CR48 write commits X as well as Y,
+;	and the data book's own sequence writes CR46, CR47, CR49, CR4E, CR4F and
+;	then CR48 last [DS].  Two rules follow, and S3PtrUpdateVisible is the
+;	only routine that writes these six registers:
+;
+;	    CR48 is written last, and
+;	    the six are written as one group whenever any one of them changed.
+;
+;	Skipping CR48 because only X changed would leave the new X uncommitted,
+;	which is a wrong cursor position rather than a slow one.
+;
+;	"The cursor position is updated by the hardware once each frame.
+;	Therefore, the programmer should ensure that the position is
+;	re-programmed no more than once for each vertical sync period" [DS].
+;	See S3PtrUpdateVisible for how far this driver goes towards that.
+;
+;	CR48, CR49, CR4A and CR4B all print "Power-On Default: Undefined" [DS],
+;	so the driver keeps its own shadow of every value (s3Last*) and never
+;	tries to read a register to find out what it was last told.
+;
+;	Colours:  CR4A and CR4B are three deep stacks sharing one pointer.  "The
+;		stack pointers are reset to 0 by reading the Hardware Graphics
+;		Cursor Mode register (CR45).  The color value is then programmed
+;		by consecutive writes (low byte, second byte, third byte)" [DS],
+;		and "each write to this register (CR4A) increments the stack
+;		pointer by 1, so three writes provide 24 bits of true color
+;		information" [DS].  So a write pushes, a read of CR45 resets,
+;		and nothing pops: the driver pushes three copies of the colour it
+;		wants and never reads CR45 except where it means to reset.  A
+;		reading of CR4A or CR4B is not documented at all, so the driver
+;		never reads them (citations.md U18).
+;
+;		The registers are documented as 24-bit true colour.  What the
+;		low byte means in an indexed 8-bit mode is not stated [?]
+;		(citations.md U13); the driver writes the DAC index it wants and
+;		a wrong colour on real hardware is a colour bug, not a crash.
+;
+;	Pixel operations:  the A and B bits of a pixel select what happens to
+;		the screen pixel.  The driver uses the MS-Windows form, which
+;		is CR55 bit 4 clear [DS].  See CURSOR_CODE_ below.
+;
+;	ATTENTION: two details are still Basebox-only, because DB014-B does not
+;	state them either way: the order of the two bytes within each A pair and
+;	B pair, and which bit of a byte is the leftmost pixel.  The layout those
+;	two add up to (four bytes per group of sixteen pixels, sixteen bytes per
+;	row, one KiB per map) is documented: "the AND and the XOR cursor image
+;	bitmaps are 512 bytes each.  These bitmaps are word interleaved in a
+;	contiguous area of display memory, i.e., AND word 0, XOR word 0, AND
+;	word 1, XOR word 1 ... AND word 255, XOR word 255" [DS].
+;
+;	The A/B operation codes themselves are documented and the four
+;	CURSOR_CODE_ values below follow the data book's truth table [DS].
+;
+;	If real hardware shows an inverted, mirrored or swapped pointer, the
+;	two undocumented details above are the only candidates, and they are
+;	contained: the four CURSOR_CODE_ values, the byte order documented just
+;	here, S3_CURSOR_FG_COLOR and S3_CURSOR_BG_COLOR.  No other code depends
+;	on them.
+;----------------------------------------------------------------------------
+
+S3_CURSOR_SIZE		=	64	; the map is 64 x 64 pixels
+S3_CURSOR_GROUP		=	16	; pixels per A word and B word, so a
+					; pointer shape is only built when its
+					; size is a whole number of these and
+					; not more than S3_CURSOR_SIZE
+S3_CURSOR_MAP_SIZE	=	1024	; 64 * 64 * 2 bits
+S3_CURSOR_ROW_BYTES	=	16	; bytes of map per pixel row
+S3_CURSOR_PUSH_COUNT	=	3	; CR4A and CR4B are three deep stacks
+S3_MAP_TRANSPARENT_A	=	0xFF	; A bits for a transparent pixel
+S3_MAP_TRANSPARENT_B	=	0x00	; B bits for a transparent pixel
+
+; CR45, Hardware Graphics Cursor Mode (HGC_MODE), power-on default 00h.  The
+; register is fully described in DB014-B, so nothing in it is left alone by
+; accident [DS]:
+;
+;	    bit 0     HWGC ENB.  0 = "Hardware graphics cursor disabled in any
+;	              mode", 1 = "Hardware graphics cursor enabled in Enhanced
+;	              mode".  Enhanced mode is a register bit, not a mode
+;              number: see S3CheckEnhanced and ADVFUNC_CNTL below.
+;	    bits 3-1  Reserved
+;	    bit 4     HWGC 1280, "Hardware Cursor Right Storage".  With it set,
+;	              in 8 bits per pixel, the storage area is the last 512 bytes
+;	              of each 2-KByte line of the cursor start address, and bits
+;	              1-0 of CR4D must be 11b.  That changes the meaning of the
+;	              CR4C/CR4D value the driver computes, so the driver clears
+;	              the bit instead of preserving it.
+;	    bits 7-5  Reserved
+;
+; There is no cursor size field: the map is 64 x 64 by design and the chip has no
+; scaling [DS].
+;
+; Every write of CR45 in this driver therefore sends the enable bit and nothing
+; else.  Reserved bits are not preserved from a read: "In the following register
+; descriptions, 'R' stands for reserved (write = 0, read = undefined)" [DS], so a
+; value read from a reserved bit means nothing and 0 is what belongs there.  Basebox
+; is a reason not to write back what a read says: it answers a read of CR45 with
+; the mode bit ORed with 0A0h, so a read-modify-write there would put ones into
+; two reserved bits every single time [BB].
+HCF_ENABLE		=	0x01	; hardware cursor enable
+HCF_1280		=	0x10	; hardware cursor right storage (CR4D bits
+					; 1-0 must then be 11b) - cleared by
+					; S3ProgramCursor
+
+;----------------------------------------------------------------------------
+;	Enhanced mode
+;
+;	Two things the cursor needs that are not cursor registers:
+;
+;	CR40 bit 0 (EN ENH) enables access to the whole x2E8H register group
+;	[DS].  The data book's unlock sequence ends with it, and its locking
+;	section says to clear it again only "after first verifying that the
+;	Graphics Engine is not busy (bit 9 of 9AE8H is 0)", by read-modify-
+;	write [DS].
+;
+;	ADVFUNC_CNTL (4AE8H) bit 0 (ENS EHFC) selects the mode class:
+;	"0 = Enable VGA and VESA planar (4 bits/pixel) modes / 1 = Enable all
+;	other modes (Enhanced and VESA non-planar)" [DS].  "The hardware cursor
+;	is disabled when a VGA-compatible mode is in use.  It can be enabled or
+;	disabled when in Enhanced mode (bit 0 of 4AE8H = 1)" [DS].  The register
+;	is read/write with a power-on default of 0000h, i.e. bit 0 clear, so the
+;	driver may not assume a BIOS set it [DS].
+;
+;	Note the order: CR40 bit 0 has to be set before 4AE8H can be read at
+;	all, because 4AE8H is itself in that group.
+;
+;	U1: p.95 says "bit 1 of 4AE8H" where p.128 and the register description
+;	on p.216 say bit 0 and print bit 1 as reserved.  The register
+;	description is followed.  If real hardware shows no cursor while CR45,
+;	CR4C and the map are otherwise right, set bit 1 as well and re-test -
+;	that is the one experiment this file cannot settle from the text.
+;----------------------------------------------------------------------------
+
+S3_ADDR_ADVFUNC_CNTL	=	0x4AE8	; Advanced Function Control (word)
+AFC_ENHANCED		=	0x0001	; bit 0 ENS EHFC, Enhanced functions
+S3_ADDR_GE_CMD		=	0x9AE8	; Graphics Engine command (word): bit 9
+					; is the busy bit used as an idle test
+GE_BUSY			=	0x0200
+
+; CR55 bit 4 selects the code form: 0 = MS-Windows, 1 = X11 [DS].  The other
+; defined bits of the register are bit 2 (ENB GIR, "General Input Port read
+; enabled", which changes what a read of 3CAH does) and bit 7 (TOFF VCLK) [DS];
+; bits 6-5, 3 and 1-0 are reserved, and reserved bits are written 0 [DS], so a
+; read-modify-write of CR55 keeps exactly the two bits in S3CR55_KEEP.
+S3_CURSOR_X11_BIT	=	0x10
+S3CR55_KEEP		=	0x84	; CR55 bits 7 and 2, the only two a
+					; read-modify-write of CR55 preserves
+S3_CURSOR_USE_X11	=	FALSE	; use the MS-Windows form
+
+; The code for each PC/GEOS (mask, image) pair.  The VGA8 pointer buffers hold one
+; byte per pixel and the draw is `screen = (screen AND mask) XOR picture`
+; (../VGA8/vga8Pointer.asm), so the mask byte is 0 where the pointer draws and 0FFh
+; where the screen shows through.  PC/GEOS says:
+;
+;	mask image  ->  screen
+;	 00  00      black			(the drawn shape, dark)
+;	 00  0F      white			(the drawn shape, light)
+;	 FF  00      unchanged			transparent
+;	 FF  0F      invert
+;
+;	The map's A bit means "see through" and its B bit means "white", which is
+;	what DB014-B's truth table wants: AND 1 XOR 0 is the current screen pixel
+;	and AND 0 XOR 1 is the cursor foreground colour.  So the map's A bit
+;	follows the mask byte and the B bit follows the picture byte, and that
+;	gives the four S3 cursor operations below.  The driver builds the map that
+;	way from the pointer buffers that the VGA8 pointer code already prepares.
+
+CURSOR_CODE_TRANSPARENT	=	0x01	; A=1 B=0
+CURSOR_CODE_INVERT	=	0x03	; A=1 B=1
+CURSOR_CODE_BACKGROUND	=	0x00	; A=0 B=0
+CURSOR_CODE_FOREGROUND	=	0x02	; A=0 B=1
+
+; PC/GEOS draws its pointers in black and white, so the stacks hold the black
+; and the white entry of the driver palette (index 0 and index 15, which is
+; also what the software pointer writes).
+S3_CURSOR_FG_COLOR	=	C_WHITE		; the shape,  white
+S3_CURSOR_BG_COLOR	=	C_BLACK		; the holes,  black
+
+;----------------------------------------------------------------------------
+;	Video memory layout
+;
+;	The driver takes two blocks out of the video RAM that the active VESA
+;	mode does not display:
+;
+;		 0 ............ visibleEnd .......... vramEnd
+;		 | visible screen | cursor map | scratch |
+;
+;	visibleEnd  = bytesPerScanLine * yRes, rounded up to 1 KiB
+;	cursor map  = S3_CURSOR_MAP_SIZE bytes at visibleEnd
+;	scratch     = S3_SCRATCH_SIZE bytes after the cursor map
+;
+;	Both blocks start past the last displayed byte, so neither can ever
+;	touch a visible pixel, and both are checked against the video RAM size
+;	that the VESA BIOS reports.  If they do not fit, or if the map cannot
+;	be reached through one memory window, the driver keeps the software
+;	cursor.
+;
+;	The driver has SAVE_UNDER_COUNT = 0 (from vga8Constant.def), so no
+;	other part of the driver uses video RAM outside the screen and nothing
+;	else competes for these two blocks.
+;
+;	Note that VidSetVESA sets the VESA mode with the "clear video memory"
+;	form, so the mode change wipes the map.  S3Setup rebuilds and reloads
+;	it after every mode change.
+;----------------------------------------------------------------------------
+
+S3_RESERVED_ALIGN	=	1024	; the map address unit
+S3_SCRATCH_SIZE		=	2048	; reserved for the 2D engine, unused now
+
+; The video RAM size comes from the VESA controller information block, which
+; VidSetVESA has already read into cs:[vesaInfo] [DS].  The vga8Constant.def
+; record for that block deliberately stops at the fields VGA8 uses, and the
+; field below is past its named part but inside the 256-byte buffer the record
+; is padded out to, so it is reached by offset.  Offset 0x12 and the 64 KiB
+; unit are the same in VESA 1.0, 1.1 and 2.0 [DS], and Basebox reports video RAM
+; size divided by 64 KiB there [BB].
+;
+; A value of 0 means the BIOS does not report a size, which is the case for
+; some pre-VESA 2.0 BIOSes with more than 8 MiB addressed.  S3CheckMemory then
+; refuses the reservation and the software cursor stays.
+
+VESA_TOTAL_MEM		=	0x12	; TotalMemory field, in 64 KiB blocks
+
+;----------------------------------------------------------------------------
+;	Ini file options
+;
+;	Both keys are in the "screen0" category, like screen0::bigMousePointer:
+;
+;		screen0::s3HardwareCursor = true | false   (default true)
+;		screen0::s3Acceleration = false | diagnostic | true
+;					   (default false)
+;
+;	s3HardwareCursor is read as a boolean.  s3Acceleration is read as a
+;	boolean first, so true, on and 1 all ask for the hardware and false, off
+;	and 0 ask for software; a value the boolean reader refuses is then read
+;	as a string, where "diagnostic" (or "emulated") selects the diagnostic
+;	mode.  Anything unrecognised is taken as the default, which is the safe
+;	end.
+;
+;	A missing key means the default, so an unedited geos.ini keeps the
+;	behaviour described in Driver/Video/VGAlike/S3/s3.dox.  The key strings
+;	themselves are in s3Admin.asm, next to the code that reads them, the
+;	way vga8Admin.asm holds screen0::bigMousePointer.
+;----------------------------------------------------------------------------
+
+S3_INI_VALUE_SIZE	=	16	; room for one ini string value
+
+;----------------------------------------------------------------------------
+;	Acceleration policy
+;
+;	s3AccelMode is what the ini file asked for.  It is not a capability and
+;	it is never a claim about the hardware: s3Caps is that, and its bits are
+;	set only by a check that ran on the chip.  The two are kept apart so
+;	that a wish in geos.ini cannot become a hardware assumption, which
+;	matters most in an emulator: Basebox accepts every write to the S3
+;	extended registers, answers CR2E with 0x11 and CR30 with 0xE1, and
+;	answers a byte or word read of the whole x2E8H group with all ones,
+;	because its XGA emulation registers only 32-bit handlers there [BB].  A
+;	detection sequence cannot fail there, so a passing detection is not
+;	evidence and the policy has to be explicit.
+;
+;	S3ACCEL_SOFTWARE    every fill and BitBLT goes to VidCom.  This is the
+;	                        default, and it is what Basebox runs with.
+;	S3ACCEL_DIAGNOSTIC  reserved for the engine work: the accelerated path
+;	                        is taken where it is implemented, and reported,
+;	                        so that the two paths can be compared on the
+;	                        same screen.  Nothing is implemented, so today
+;	                        it behaves like S3ACCEL_SOFTWARE.
+;	S3ACCEL_HARDWARE    the engine may be used, but only once S3CAP_ENGINE
+;	                        is set, and no code sets it: DB014-B's command
+;	                        protocol has not been implemented and checked
+;	                        here, and neither the emulator available for
+;	                        development nor a card has been used to do so.
+;
+;	The hardware cursor is not acceleration: it is display hardware, it is
+;	checked for by S3CheckChip and S3CheckEnhanced, and screen0::
+;	s3HardwareCursor switches it.
+;----------------------------------------------------------------------------
+
+S3ACCEL_SOFTWARE	=	0	; VidCom draws everything (the default)
+S3ACCEL_DIAGNOSTIC	=	1	; report the paths that would accelerate
+S3ACCEL_HARDWARE	=	2	; allow the engine, if it passes its tests
+
+; Which operations the engine may do in S3ACCEL_HARDWARE.  "true" allows
+; both; "fill" and "blt" allow one, to find which one is wrong on a card.
+S3EngineOps		record
+    :6,
+    S3EO_BLT:1,			; screen-to-screen BitBLT (BltSimpleLine)
+    S3EO_FILL:1,		; solid rectangle fill (DrawOptRect)
+S3EngineOps		end
+
+;----------------------------------------------------------------------------
+;	Driver capabilities and status
+;
+;	s3Caps holds one bit per hardware feature that this driver has checked
+;	itself.  A clear bit means the software path, which is always safe.
+;	s3Status records how far initialisation got, for SWAT and for the
+;	escape code.
+;----------------------------------------------------------------------------
+
+S3Capability		record
+    S3CAP_TRIO64:1,		; CR2E and CR30 said Trio64
+    S3CAP_REGS:1,		; the register locks answered as S3 locks do
+    S3CAP_ENHANCED:1,		; Enhanced mode is on, so CR45 can do anything
+    S3CAP_MEMORY:1,		; the reserved video RAM blocks fit
+    S3CAP_CURSOR:1,		; the hardware cursor is programmed and usable
+    S3CAP_ENGINE:1,		; the 2D engine passed its tests.  Nothing
+				; sets it: there is no engine code and no test
+				; for one, and s3AccelMode alone cannot set it
+				; (see the acceleration policy above)
+    :10
+S3Capability		end
+
+; s3Status is an S3Capability too, and uses these same field names: a bit is
+; set in s3Status when that step has been completed during the last mode set,
+; and it is never cleared again except at the start of the next one.  s3Caps
+; says what the driver uses now, s3Status says how far initialisation got, and
+; they can differ only if a later step withdrew a capability.
+
+;----------------------------------------------------------------------------
+;	2D engine (s3Engine.asm)
+;
+;	The 8514/A register set that every S3 chip from the 86C911 to the
+;	Trio64 has, at (index shl 12) or 2E8h, written as 16-bit words.  Names
+;	and values as in XFree86 3.3.6, xc/programs/Xserver/hw/xfree86/accel/
+;	s3/regs3.h; the Trio64 values agree with DB014-B chapter 13.
+;----------------------------------------------------------------------------
+
+S3CR_MEM_CFG		=	0x31	; memory configuration; bit 1 = 2048 width
+S3CR_EXT_SYS_1		=	0x50	; engine width (bits 7-6, 0), pixel length
+
+S3_ADDR_SUBSYS_CNTL	=	0x42E8	; subsystem control
+S3_ADDR_CUR_Y		=	0x82E8	; current Y, source Y of a BitBLT
+S3_ADDR_CUR_X		=	0x86E8	; current X, source X of a BitBLT
+S3_ADDR_DESTY		=	0x8AE8	; destination Y of a BitBLT
+S3_ADDR_DESTX		=	0x8EE8	; destination X of a BitBLT
+S3_ADDR_MAJ_AXIS_PCNT	=	0x96E8	; width - 1
+S3_ADDR_FRGD_COLOR	=	0xA6E8	; foreground colour
+S3_ADDR_WRT_MASK	=	0xAAE8	; plane write mask
+S3_ADDR_RD_MASK		=	0xAEE8	; plane read mask
+S3_ADDR_FRGD_MIX	=	0xBAE8	; foreground mix
+S3_ADDR_MULTIFUNC	=	0xBEE8	; indexed: bits 15-12 select the register
+
+S3_SUBSYS_RESET		=	0x9000	; reset the engine, chip test normal
+S3_SUBSYS_ENABLE	=	0x5000	; enable the engine, chip test normal
+
+S3_MF_MIN_AXIS_PCNT	=	0x0000	; height - 1
+S3_MF_SCISSORS_T	=	0x1000	; clip top
+S3_MF_SCISSORS_L	=	0x2000	; clip left
+S3_MF_SCISSORS_B	=	0x3000	; clip bottom
+S3_MF_SCISSORS_R	=	0x4000	; clip right
+S3_MF_PIX_CNTL		=	0xA000	; mix select: always the foreground mix
+
+S3_FSS_FRGDCOL		=	0x0020	; colour source: foreground colour
+S3_FSS_BITBLT		=	0x0060	; colour source: video memory
+S3_MIX_SRC		=	0x0007	; mix: new = source
+
+S3_CMD_RECT		=	0x4000	; command: rectangle
+S3_CMD_BITBLT		=	0xC000	; command: BitBLT
+S3_CMD_INC_Y		=	0x0080	; Y increases
+S3_CMD_INC_X		=	0x0020	; X increases
+S3_CMD_DRAW		=	0x0010	; draw (write pixels)
+S3_CMD_PLANAR		=	0x0002	; across the plane (packed pixels)
+S3_CMD_WRTDATA		=	0x0001	; write
+S3_CMD_RECT_FILL	=	S3_CMD_RECT or S3_CMD_INC_Y or S3_CMD_INC_X or \
+				S3_CMD_DRAW or S3_CMD_PLANAR or S3_CMD_WRTDATA
+S3_CMD_BITBLT_BASE	=	S3_CMD_BITBLT or S3_CMD_DRAW or S3_CMD_PLANAR or \
+				S3_CMD_WRTDATA
+
+; Engine families: they differ in the set-up only (s3Engine.asm header)
+S3FAM_911		=	1	; 86C911, 86C911A, 86C924 (CR30 8xh)
+S3FAM_801		=	2	; 86C801, 86C805 (CR30 Axh)
+S3FAM_928		=	3	; 86C928 (CR30 9xh, Bxh)
+S3FAM_LATER		=	4	; 864, 964, 868, 968, Trio (CR30 Cxh-Exh)
+
+S3_PROBE_COLOR1		=	0x5A	; colours of the engine probe
+S3_PROBE_COLOR2		=	0xA5
+S3_ENGINE_MIN_PIXELS	=	64	; smaller fills stay with the CPU
+S3_WAIT_LOOPS_HIGH	=	16	; S3EngWait: 16 * 65536 status reads

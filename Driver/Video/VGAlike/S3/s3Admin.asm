@@ -1,0 +1,196 @@
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+	Copyright (c) 2026 GeoWorks Community -- All Rights Reserved
+
+PROJECT:	PC GEOS
+MODULE:		S3 Video Driver
+FILE:		s3Admin.asm
+
+AUTHOR:		GeoWorks Community
+
+ROUTINES:
+	Name			Description
+	----			-----------
+	VidSetS3		set the video mode, then the S3 hardware for it
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	11/2026		Initial revision
+
+
+DESCRIPTION:
+	The device set routine.
+
+	VidSetDevice and VidUnsuspend call whatever the vidSetRoutines table
+	names, and for this driver that is VidSetS3 (see vga8Tables.asm, where
+	the table entry is chosen under ifdef S3_HW_POINTER).  It does what
+	VGA8's VidSetVESA does, and then lets S3Setup work out which S3
+	hardware the new mode can use.
+
+	Nothing here is S3 specific except the ini options and the call to
+	S3Setup, and VidTestDevice still uses VGA8's VidTestVESA: the driver
+	offers the same VESA modes as VGA8, so a card that is not an S3 is
+	detected and driven as the VESA card it is.  S3 features are switched on
+	only after the chip has been identified.
+
+	Both ini keys are in the "screen0" category, next to the
+	bigMousePointer key that VidSetVESA reads.  A missing key means the
+	default.  screen0::s3Acceleration is stored as s3AccelMode, a request
+	that the 2D engine code will consult when there is one; no version of
+	this driver has accelerated drawing, so today it changes nothing you
+	can see.  See the acceleration policy block of s3Constant.def and s3.dox.
+
+	This file is in the VideoMisc resource, like vga8Admin.asm.  Fixed code
+	is reached with a far call, and driver variables are reached through ss,
+	which points at dgroup in movable code.
+
+	$Id$
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+
+VidSegment	Misc
+
+s3IniCategory	char	"screen0",0
+s3HwCursorKey	char	"s3HardwareCursor",0
+s3AccelKey	char	"s3Acceleration",0
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		VidSetS3
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Set the video mode for the selected device, then set up the S3
+		hardware for that mode.
+
+CALLED BY:	EXTERNAL
+		VidSetDevice
+		VidUnsuspend
+
+PASS:		ds	- dgroup, as VidSetDevice leaves it
+		ss:[vesaMode] - the mode for the selected device
+
+RETURN:		nothing
+		cs:[s3Caps], cs:[s3Status] and cs:[s3CursorUsable] say what the
+		hardware can do, and what the driver has switched on
+
+DESTROYED:	nothing
+
+PSEUDO CODE/STRATEGY:
+		1.  S3ReleaseChip, in fixed code: if a previous mode left the
+		    cursor on and CR40 and ADVFUNC_CNTL switched on, hand them
+		    back first.  VidSetVESA is about to change the mode while the
+		    cursor hardware is reading a map that the new mode will
+		    reassign.  On the first call, and after any refusal, this
+		    does nothing at all.
+		2.  VidSetVESA, unchanged: it sets the VESA mode, reads the
+		    controller and mode information blocks, works out the memory
+		    windows and loads the palette.
+		3.  The two ini options.  They are read after the mode is set so
+		    that VidSetVESA runs with the registers it was given, and
+		    before S3Setup so that it can act on them.
+		4.  S3Setup, in fixed code, which identifies the chip, switches
+		    on Enhanced mode, reserves the video RAM it needs and programs
+		    the cursor.
+
+		The routine is entered through the same table as VidSetVESA and
+		keeps the same register discipline, because VidUnsuspend calls it
+		and expects nothing to be destroyed.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	11/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+VidSetS3	proc	near
+	uses	ax, bx, cx, dx, ds, si, es
+	.enter
+
+	; --- hand the chip back to the BIOS before the mode changes
+
+	call	far ptr S3ReleaseChip
+
+	; --- the mode, and everything the 8-bit VESA driver does with it
+
+	call	VidSetVESA
+
+	; --- screen0::s3HardwareCursor, on unless the ini file says otherwise.
+
+	mov	ss:[s3IniCursor], 1
+	mov	cx, cs
+	mov	dx, offset s3HwCursorKey
+	mov	ds, cx
+	mov	si, offset s3IniCategory
+	call	InitFileReadBoolean
+	jc	cursorDefault
+	mov	ss:[s3IniCursor], al
+cursorDefault:
+
+	; --- screen0::s3Acceleration, software unless the ini file says
+	; otherwise.  Read as a boolean first, because true and false are how
+	; the key is written most of the time; a value that is not a boolean is
+	; then read as text, which is what makes "diagnostic" available.  What
+	; comes out is a request, not a capability: see the acceleration policy
+	; block of s3Constant.def, and note that in Basebox no hardware check
+	; can fail, so nothing may infer a chip from a passing one [BB].
+
+	mov	ss:[s3AccelMode], S3ACCEL_SOFTWARE
+	mov	ss:[s3AccelOps], mask S3EO_FILL or mask S3EO_BLT
+	mov	cx, cs
+	mov	dx, offset s3AccelKey
+	mov	ds, cx
+	mov	si, offset s3IniCategory
+	call	InitFileReadBoolean
+	jnc	accelBoolean
+
+	; No key, or a value that is not a boolean.  InitFileReadString takes
+	; the buffer in es:di and its size in bp, and leaves both alone, the
+	; way Driver/Task/NonTS/nontsStart.asm uses it; downcasing the value
+	; here means the test below is one comparison per word.
+
+	mov	cx, cs
+	mov	dx, offset s3AccelKey
+	mov	ds, cx
+	mov	si, offset s3IniCategory
+	segmov	es, dgroup, ax
+	mov	di, offset s3IniValue
+	mov	bp, INITFILE_DOWNCASE_CHARS or S3_INI_VALUE_SIZE
+	call	InitFileReadString
+	jc	accelDefault
+	cmp	es:[s3IniValue], 'd'	; "diagnostic"
+	je	accelDiagnostic
+	cmp	es:[s3IniValue], 'f'	; "fill": only fills on the engine
+	je	accelFill
+	cmp	es:[s3IniValue], 'b'	; "blt": only BitBLTs on the engine
+	je	accelBlt
+	cmp	es:[s3IniValue], 'e'	; "emulated", the spelling the Basebox
+	je	accelDiagnostic		; notes use for the same mode
+	jmp	accelDefault		; anything else is the safe end
+
+accelDiagnostic:
+	mov	ss:[s3AccelMode], S3ACCEL_DIAGNOSTIC
+	jmp	accelDefault
+
+accelFill:
+	mov	ss:[s3AccelOps], mask S3EO_FILL
+	jmp	accelHardware
+accelBlt:
+	mov	ss:[s3AccelOps], mask S3EO_BLT
+	jmp	accelHardware
+
+accelBoolean:
+	tst	al
+	jz	accelDefault	; a plain false is the default anyway
+accelHardware:
+	mov	ss:[s3AccelMode], S3ACCEL_HARDWARE
+accelDefault:
+
+	; --- the S3 hardware for the mode we now have
+
+	call	far ptr S3Setup
+
+	.leave
+	ret
+VidSetS3	endp
+
+VidEnds		Misc

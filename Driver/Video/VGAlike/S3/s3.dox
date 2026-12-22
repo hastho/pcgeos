@@ -1,0 +1,1203 @@
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+	Copyright (c) 2026 GeoWorks Community -- All Rights Reserved
+
+PROJECT:	PC GEOS
+MODULE:		S3 Video Driver
+FILE:		s3.dox
+
+AUTHOR:		GeoWorks Community
+
+DESCRIPTION:
+	Design and test notes for the S3 driver.
+
+	This document says what the driver does, which hardware facts it rests
+	on, where each of those facts comes from, and what has not been verified
+	yet.  It is written so that the next person can tell the difference
+	between "this is documented hardware", "this works in Basebox", and
+	"this is a guess".
+
+	$Id$
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+
+===============================================================================
+1. What this driver is
+===============================================================================
+
+The S3 driver renders 8-bit VESA modes exactly the way the VGA8 driver does,
+and adds the S3 Trio64 (86C764) hardware cursor on top of that.  Everything the
+hardware does not cover, every card the driver does not recognise, and every
+feature that has not been checked, stays on the existing VGA8 software paths.
+
+Scope, deliberately:
+
+	In scope now
+	  - S3 Trio64 (86C764) hardware cursor, 64 x 64 two-plane pattern,
+	    clipping at the top and left screen edges.
+	  - Video RAM reservation for the cursor map and for a later engine
+	    scratch area, placed past the displayed screen.
+	  - Ini switches so any of it can be turned off without a rebuild.
+
+	Out of scope now
+	  - 2D engine acceleration.  The design is in section 8, the register
+	    constants are not in the source, and nothing calls the engine.  The
+	    reason is in section 8: the engine cannot be tested in this
+	    environment, and an unverified bitBLT can corrupt the screen.
+	  - Trio32 (86C732), 86C911, ViRGE and every other S3 part.  They are
+	    detected as "not a verified Trio64" and left on the software paths.
+	  - Anything above 8 bits per pixel.  A 16-bit driver is a separate
+	    geode built on VGA16 the same way this one is built on VGA8.
+
+Why it is built on VGA8 rather than written from scratch: the VGA8 driver is
+the 8-bit VESA driver in this tree, it already handles mode setting, the memory
+window cache, the palette, dithering, character drawing and the software
+pointer, and it has been running for decades.  Reusing it means this driver
+adds about 1100 lines of S3-specific code instead of 7000 lines of duplicated
+rendering code, and it means a bug fix in VGA8 rendering reaches this driver.
+
+
+===============================================================================
+2. How it is put together
+===============================================================================
+
+	The driver is the VGA8 source set plus five S3 files.
+
+	Driver/Video/VGAlike/S3/
+		s3Manager.asm	includes the VGA8 sources, then the S3 files
+		s3Constant.def	constants, each one marked [DS], [BB] or [?]
+		s3Variable.def	driver state
+		s3HW.asm	identification, locks, memory, cursor registers
+		s3Pointer.asm	the cursor map and the pointer hooks
+		s3Admin.asm	the device set routine and the ini options
+		local.mk	lets the assembler find ../VGA8 and ../VidCom
+		s3.gp, s3.rev	geode parameters
+
+	local.mk adds ../VGA8 to .PATH.asm and .PATH.def, which is how
+	Cyber16 finds the VGA16 sources too.  There is one copy of vga8Utils.asm
+	and vga8Raster.asm, not two.
+
+	The files that are reused as they are:
+
+		vga8Admin.asm	VESA mode test and set, palette, window setup
+		vga8Utils.asm	SetVESAWin and the window cache
+		vga8Output.asm, vga8Chars.asm, vga8GenChar.asm, vga8Dither.asm
+		vga8Raster.asm	BitBLT and bitmap paths
+		vga8Under.asm	null save-under (SAVE_UNDER_COUNT is 0)
+		vga8Tables.asm	tables, including vidSetRoutines
+		vga8StringTab.asm  the device names
+		vga8DevInfo.asm	the VideoDriverInfo block
+
+	The driver adds no new resource segment.  Fixed code is in idata, the one
+	new routine that has to be movable, VidSetS3, is in the VideoMisc
+	resource next to vga8Admin.asm, and it reaches fixed code with a far
+	call, which is always safe because fixed code never moves or goes away.
+
+2.1 The three hooks into shared code
+--------------------------------------------------------------------------------
+
+	Every place where the S3 driver has to behave differently from VGA8 is an
+	"ifdef S3_HW_POINTER" block in the shared source.  Only s3Constant.def
+	defines that symbol, so VGA8 and every other driver built from these
+	sources assemble exactly the code they assembled before.  This is the
+	same idiom the tree already uses for PRODUCT_WIN_DEMO,
+	ALLOW_BIG_MOUSE_POINTER and the EGA / NIKEC branches.
+
+	vga8Tables.asm, vidSetRoutines
+		One equ, so the table names VidSetS3 instead of VidSetVESA.
+		VidSetS3 calls VidSetVESA and then S3Setup.  This is what makes
+		the driver re-program the cursor after a mode change, because
+		VidUnsuspend goes through the same table.
+
+	vga8Pointer.asm, VidSetPtr, at the label drawCursor
+		Four instructions: if the hardware cursor is in charge, tell
+		S3PtrShapeChanged that the shape is new.  The map is then built
+		by DrawCursor, a few lines later, or later still if the pointer
+		is hidden.
+
+	vga8Pointer.asm, DrawCursor and EraseCursor, right after .enter
+		The guard that makes the software draw and erase no-ops while the
+		hardware cursor is enabled, and calls S3PtrHwDraw or S3PtrHwErase
+		instead.  Both jump to the routine's own done label, so the
+		normal epilogue runs.
+
+	That is all.  Nothing in VidCom is changed, and no drawing path is
+	touched.  The reason for hooking DrawCursor and EraseCursor rather than
+	the VidSetPtr / VidMovePtr / VidHidePtr / VidShowPtr entry points is
+	that those two routines are the single place where "the pointer should be
+	visible now" and "the pointer should be gone now" are decided.  Hooking
+	them keeps three things that would otherwise have to be reimplemented
+	and retested:
+
+	  - the hot spot arithmetic (cursorX/Y minus cursorHotX/Y),
+	  - the pointer nesting count (cursorCount) and its EC error check,
+	  - the XOR region that follows the pointer while an object is dragged
+	(VidMovePtr calls UpdateXORForPtr between the erase and the draw).
+
+	CondHidePtr and CondShowPtr need no hook at all: they call EraseCursor
+	and DrawCursor, so they are covered by the same guard, which is what
+	makes the temporary hiding during drawing behave correctly.
+
+2.2 Why the software cursor must be switched off, not just skipped
+--------------------------------------------------------------------------------
+
+	DrawCursor saves the screen under the pointer into backBuffer and
+	EraseCursor copies backBuffer back.  If the hardware cursor were simply
+	added on top, the software pointer would still be drawn, and the user
+	would see two pointers.  If DrawCursor were skipped while EraseCursor
+	was not, EraseCursor would blit backBuffer, which nobody had filled with
+	anything current, and the screen would be corrupted.  Guarding both ends
+	keeps the pair consistent, which is why one flag (s3CursorUsable) turns
+	both of them off at once.
+
+
+===============================================================================
+3. Building, installing, switching it on and off
+===============================================================================
+
+Build.  The Makefile and dependencies.mk for this driver live in the build
+tree, as they do for every other geode in this tree, so mkmf has to be run
+there, not in the source directory:
+
+	mkdir -p ~/pcgeos/Installed/Driver/Video/VGAlike/S3
+	cd ~/pcgeos/Installed/Driver/Video/VGAlike/S3
+	mkmf ../../../../Driver/Video/VGAlike/S3/s3.gp
+	pmake depend
+	~/pcgeos-tools/aihelp.py build Driver/Video/VGAlike/S3/s3Manager.asm
+
+Neither generated file is edited by hand.  local.mk stays in the source
+directory: pmake finds it through the install directory that geos.mk puts on
+its path, which is also where the VGA8 and VidCom source directories come from.
+
+One trap worth writing down: grev is called during every build to get the
+revision and the prototype from <geode>.rev, and a .rev file with no P line
+makes grev ask for the prototype on its terminal.  pmake waits on that pipe
+forever, with no message at all.  s3.rev has the P line, which is why it
+builds.
+
+To ship the driver in a product install, s3 is in the video driver list of
+Tools/build/product/bbxensem/bbxensem.filetree, next to vga8.
+
+To run it by hand, the geode goes into the video driver directory of the
+runtime tree and the screen driver line of the runtime ini file is changed.
+For the error-checking target, which is what ~/pcgeos/bin/target starts:
+
+	cp ~/pcgeos/Installed/Driver/Video/VGAlike/S3/s3ec.geo \
+	   ~/gbuild.ec/localpc/ENSEMBLE/SYSTEM/VIDEO/S3EC.GEO
+
+	# ~/gbuild.ec/localpc/ENSEMBLE/NETEC.INI, which GEOSEC.INI selects
+	# with ini = netec.ini
+	[screen 0]
+	device = VESA Compatible SuperVGA: 800x600 256-color
+	driver = s3ec.geo
+
+For the non-error-checking target (~/pcgeos/bin/target -n) the same two files
+are ~/gbuild/localpc/ENSEMBLE/SYSTEM/VIDEO/S3.GEO and NETEC.INI's plain build,
+with driver = s3.geo.
+
+The device string is the VGA8 one on purpose, so the same mode line works for
+both drivers, and switching between them is one line, the driver= key.
+Reverting is that one line back to what was there before, for example
+vga16ec.geo or vga8ec.geo.
+
+To turn the S3 hardware off without changing the driver, add the ini key:
+
+	[screen 0]
+	screen0::s3HardwareCursor = false
+
+With that key false, and s3Acceleration false, the driver never touches an S3
+register and behaves like VGA8.
+
+screen0::s3Acceleration selects the 2D engine.  The driver reads it as a
+boolean first, then as text:
+
+	false, off, 0, no key	software drawing (the default)
+	true, on, 1		the engine fills and copies, if the chip passes
+				the check in S3EngineSetup
+	fill			only rectangle fills go to the engine
+	blt			only screen-to-screen copies go to the engine
+	diagnostic		the check runs, but the engine draws nothing
+
+"fill" and "blt" are for fault finding on a new card: if the screen is wrong
+with "true", they tell which operation is wrong.  A value that the driver does
+not know is the default.  s3AccelMode keeps the request, s3AccelOps the allowed
+operations, and s3EngineUsable what the hooks actually give to the engine.
+s3EngineUsable is zero unless the chip check set S3CAP_ENGINE.  Section 8 has
+the details.
+
+The default, with neither key present, is: hardware cursor on if the chip is a
+Trio64 in Enhanced mode with memory to spare, acceleration off.
+
+screen0::s3HardwareCursor = false does not stop the engine.  The engine has its
+own key and its own chip check.
+
+
+===============================================================================
+4. Detection, and what happens when detection says no
+===============================================================================
+
+Chip identification, in S3CheckChip, through the CRTC index and data ports at
+0x3D4 and 0x3D5.  The 0x3D6 / 0x3D7 pair is not the extended register path and
+is never used anywhere in this driver.
+
+	CR2D	extended chip ID
+	CR2E	chip ID		0x11 is a Trio64, 0x10 a Trio32
+	CR2F	chip revision
+	CR30	family and revision status, (CR30 and 0F0h) == 0E0h is the family
+
+Basebox answers CR2D = 0x88, CR2E = 0x11, CR2F = 0x00 and CR30 = 0xE1, so
+detection and the cursor can be exercised there [BB] - though only in one
+direction, because those four values are constants in the emulator and a card
+that is not a Trio64 cannot be produced by it.
+
+CR30 is the family test and CR2E is the chip test, which is how the data book
+does it: "After unlocking, a Trio32 or Trio64 can be identified via CR30 and
+CR2E", with (CR30 and 0F0h) against 0E0h and CR2E against 10h or 11h [DS].  The
+family nibble is masked rather than matched, because bits 3-0 of CR30 are
+"REVISION STATUS" and 0E1h is only the printed power-on default, so a Trio64 of
+another revision passes.  The Trio32 is identified and left out on purpose: this
+driver has no verified Trio32 code path, and the correct answer for a chip whose
+registers have not been checked is the software path, not an attempt.  The same
+is true of the 86C911, which is an earlier accelerator with a different register
+set and must not be driven as a Trio64, and of the ViRGE family, which needs its
+own backend.
+
+Then the locks, in the same routine: read CR38 and CR39 and keep the values for
+Swat, write the two key patterns, read them back and compare the significant
+bits of each pattern.  A chip that does not answer 01xx10xx and 101xxxxx does not
+have the S3 lock registers, so S3CAP_REGS stays clear and no extended register is
+written again.  The routine ends by writing 0 to both, which is the documented
+way to relock; the values it read on the way in are not written back, for the
+reason in section 5.
+
+Capability bits, s3Caps:
+
+	S3CAP_TRIO64	the ID registers said Trio64
+	S3CAP_REGS	the two lock registers answered as S3 locks do
+	S3CAP_MEMORY	the cursor map and scratch block were placed
+	S3CAP_CURSOR	the cursor registers are programmed and in use
+	S3CAP_CURSOR is the only one the driver acts on today.  s3CursorUsable
+					is set from it, and it is what the
+					DrawCursor and EraseCursor guards test.
+	S3CAP_ENGINE	reserved for the 2D engine, never set by this version.
+
+s3Status records how far initialisation got, one bit per step, so a Swat dump
+of cs:[s3Status] says why a feature is off:
+
+	bit 0 chip recognised, bit 1 locks answered, bit 2 memory reserved,
+	bit 3 cursor in use, bit 4 engine (unused).
+
+Every step that fails leaves the driver on the software path, and no failure is
+fatal: the mode was already set by VidSetVESA before any S3 code ran, so a card
+this driver does not understand is still driven as the VESA card it is.  VidTestDevice
+still uses VGA8's VidTestVESA, so mode detection is unchanged.
+
+
+===============================================================================
+5. Register locks
+===============================================================================
+
+CR38 is Register Lock 1 and CR39 is Register Lock 2.  Writing the key 01xx10xx to
+CR38 "unlocks the S3 VGA register set" (CR30-CR3F) and writing the key 101xxxxx to
+CR39 "unlocks the system control and system extension registers" (CR40-CRFF); the
+x positions are don't care, so these are patterns, not values [DS].  The driver
+uses 48h and A0h.  The setup listing's other example for CR39, 0A5h, "also unlocks
+access to configuration registers CR36, CR37 and CR68" [DS]; the driver writes none
+of those three, so it asks for the smaller grant, which is also what the cursor
+sequences in the data book use.
+
+Neither register holds mode bits - the descriptions print lock keys and reserved
+bits and nothing else [DS] - and the state the driver found is not something it
+can know: "The S3 registers (CR30 and higher plus the Enhanced Commands registers)
+must be unlocked before they can be accessed by the CPU" [DS], and CR38 and CR39
+are CR30 and higher.  So the driver works like this:
+
+  - S3CheckChip reads CR38 and CR39 and keeps the values in s3SavedLock1 and
+    s3SavedLock2, after every mode change, which is the only time a BIOS could
+    have changed them.  They are there to be looked at in SWAT and for no other
+    purpose.
+  - S3UnlockRegs writes the two key patterns.
+  - S3UnlockRegs reads CR38 and CR39 into s3LockKey1 and s3LockKey2, then
+    writes the two key patterns.
+  - S3RelockRegs writes s3LockKey2 and s3LockKey1 back.  The chip is then
+    locked or unlocked as the BIOS left it.
+
+    An earlier version wrote 0 to both (locked, the power-on value).  That is
+    wrong on a real BIOS.  The VESA bank switch of the Trio64 BIOS, which VGA8
+    calls directly through VMI_winFunc, writes CR35, CR51 or CR6A without an
+    unlock, because the mode set left the chip unlocked.  With the locks
+    taken, 86Box ignores those writes (it enforces both keys, see
+    s3_out in src/video/vid_s3.c), every CPU access goes to the wrong 64 KiB
+    bank, and the desktop is broken.  Engine fills, which use no bank, were
+    correct at the same time.  So the values found are what the driver must
+    give back, whatever the data book says about the power-on state.
+    CR38 and CR39 can be read while locked: they are the keys, not registers
+    behind them.
+
+    The calls nest at most once (S3EngineRelease inside S3EngineSetup).  The
+    inner pair saves the unlocked keys and writes them back, and the outer pair
+    then restores the BIOS values.
+  - Every write to an extended CRTC register is between the two.
+
+The consequence is worth stating, because it removes a whole class of problem:
+the driver never changes the lock state across a call, so no other part of the
+system has to restore locks, and no VidExit or suspend hook is needed for that.
+
+The one cost is that pointer motion unlocks and relocks twice a small number of
+times.  S3PtrUpdateVisible compares every value with the last value written and
+skips the whole block, locks included, when nothing changed, so a pointer that
+has not moved produces no port traffic at all.
+
+Basebox enforces none of this: it stores whatever is written to CR38 and CR39 and
+returns it on a read, gates only CR35 writes on CR38 being 0x48, and its own BIOS
+mode set leaves the chip unlocked [BB].  Nothing about the locks can be tested
+there, and in particular a passing lock read-back there proves only that the
+emulator has an array.
+
+5.1 Enhanced mode, the gate behind the gate
+--------------------------------------------------------------------------------
+
+Two locks are not enough.  CR40 bit 0 (EN ENH) "Enable[s] Enhanced Register
+Access", meaning the x2E8H register group, and ADVFUNC_CNTL (4AE8H) bit 0 (ENS
+EHFC) selects the mode class that the cursor and the engine live in: "0 = Enable
+VGA and VESA planar (4 bits/pixel) modes / 1 = Enable all other modes (Enhanced
+and VESA non-planar)" [DS].  The cursor section says the same thing from the other
+end: "The hardware cursor is disabled when a VGA-compatible mode is in use.  It
+can be enabled or disabled when in Enhanced mode (bit 0 of 4AE8H = 1)" [DS].  A
+driver that programs CR45 without all of this has switched on a cursor the chip is
+not in a mode to draw.
+
+S3CheckEnhanced therefore runs after the chip is identified and before any video
+RAM is reserved, in this order, because each step opens the next:
+
+  - read-modify-write CR40 bit 0.  Never a bare byte: the register's other bits
+    are the VL-Bus ready control and reserved bits, and the recommended-mode
+    table says of one of them that "the S3 BIOS protects this bit from being
+    overwritten during the normal setup process" [DS].  p.94 and p.194 disagree
+    about which of bits 4 and 5 that is, which is one more reason to touch
+    neither (U22).
+  - read 4AE8H, save it, set bit 0, write it back.  Only bit 0.  The register is
+    read/write with a power-on default of 0000h, so a driver may not assume a
+    BIOS set the bit (U20), and it cannot be read at all until CR40 bit 0 is on,
+    because it lives in the group that bit opens.
+  - read it back.  If the bit did not take, both registers are written back as
+    they were found and S3CAP_ENHANCED stays clear, which leaves the driver on
+    the software cursor.  On a card that is not a Trio64 that is the expected
+    outcome, not an error.
+
+S3ReleaseEnhanced gives them back in the opposite order and follows the data
+book's locking rules: 4AE8H first, because once CR40 bit 0 is clear the group
+cannot be reached, then CR40 bit 0 cleared by read-modify-write and "after first
+verifying that the Graphics Engine is not busy (bit 9 of 9AE8H is 0)" [DS].  If
+the engine is busy something else is using it, and leaving the group open is the
+considerate answer.
+
+What Basebox shows here is a good example of why an emulator is not evidence: the
+CR40 write is stored like any other register, and 4AE8H is not emulated for
+byte-sized accesses at all, so a read of it gets the all-ones answer the emulator
+gives for an unhandled port and the check passes whatever is really on the board
+[BB].  The gate is still worth having, precisely because a real card can fail it.
+
+
+===============================================================================
+6. Video memory layout
+===============================================================================
+
+The driver needs 1 KiB of video RAM for the cursor map, and reserves 2 KiB more
+for the engine later.  Both go past the displayed screen:
+
+	 0 ............... visibleEnd ............... vramEnd
+	 | visible screen | cursor map | scratch |
+
+	visibleEnd = bytesPerScanLine * yRes, rounded up to 1 KiB
+	cursor map = 1 KiB at visibleEnd		(written by this driver)
+	scratch    = 2 KiB after the map	(reserved, never written by this
+					   version)
+
+Facts this rests on, and the checks that follow from them:
+
+  - CR4C and CR4D hold the map address as a 1024-byte segment number, for every
+    mode: "the starting location must be on a 1024-byte boundary" [DS].  So the
+    address must be 1 KiB aligned and below 4 MiB, because only 12 bits of the
+    pair are used [DS, BB].  S3CheckMemory checks both, by dividing the address
+    by 1024 and rejecting anything at or above 0x1000.  This is the only
+    addressing form DB014-B documents; CR45 bit 4 (HWGC 1280) is a different
+    storage form, which moves the map to the last 512 bytes of each 2-KByte line
+    in 8 bpp and then requires bits 1-0 of CR4D to be 11b [DS], so
+    S3ProgramCursor clears that bit rather than leaving whatever a BIOS put
+    there.
+  - The total video RAM comes from the VESA controller information block at
+    offset 0x12, in 64 KiB blocks.  That offset is the same in VESA 1.0, 1.1
+    and 2.0.  The driver's own VESAInfoBlock record stops short of it, so the
+    offset is used by name.  Basebox reports video RAM size / 64 KiB there.
+  - visibleEnd is computed from the mode's own scan length and height, so it is
+    right for a mode whose scan length is padded beyond the pixel width.
+  - The reservation is rejected, not shrunk, when the map or the scratch block
+    would end past the end of video RAM.  s3Caps then has no S3CAP_MEMORY and
+    the software cursor stays.
+  - The driver has SAVE_UNDER_COUNT = 0 (inherited from vga8Constant.def) and
+    its save-under file is the null one, so nothing else in the driver uses
+    video RAM outside the screen.  Nothing competes for these two blocks.
+  - VidSetVESA sets the VESA mode in the clearing form, so a mode change wipes
+    video RAM.  S3Setup therefore reloads the cursor map after every mode
+    change, from the copy in driver memory, without the application setting the
+    pointer shape again.
+
+A note on what is deliberately not used.  Four registers are commonly described
+that way in S3 code of other generations, and DB014-B names them differently, so
+here is what they are on this chip: CR67 is EXT_MISC_2, the RAMDAC colour mode
+and VCLK phase (p.210), not an extended memory base; CR34 is BKWD_3, PCI
+snoop, abort and retry control (p.186); CR35 is CRTR_LOCK, the vertical and
+horizontal timing locks plus OLD-CPU-BASE-ADDRESS, the 64 KiB-unit CPU base of
+the banked window (p.187), which the planar path depends on; SR09 is an extended
+sequencer register reached through SR8.  The word "XIO" does not appear in
+DB014-B at all, and MMIO on this chip is enabled by CR53 bit 4 or 4AE8h bit 5,
+not by a base register.  None of them is touched by this driver: the VESA memory
+window that VGA8 already uses reaches the whole framebuffer, including the
+reserved area.  CR58 and CR59, the
+linear window, are equally unnecessary here, and are not touched.
+
+
+===============================================================================
+7. The hardware cursor
+===============================================================================
+
+7.1 Shape and map layout
+--------------------------------------------------------------------------------
+
+The cursor is a 64 x 64 pixel pattern with two bit planes, A and B, so the map
+is 1024 bytes.  A PC/GEOS pointer is 16 x 16, or 32 x 32 when
+screen0::bigMousePointer asks for the big pointer, so the shape occupies the
+top left of the map and the rest is transparent.  One map layout serves both
+sizes, and the big pointer needs no scaling code.
+
+The pattern is read as groups of sixteen pixels.  One group is four bytes in
+memory order: the A bits of its sixteen pixels, then the matching B bits.  A row
+of 64 pixels is four groups, so 16 bytes:
+
+	byte 0		A bits, pixels  0-7
+	byte 1		A bits, pixels  8-15
+	byte 2		B bits, pixels  0-7
+	byte 3		B bits, pixels  8-15
+	byte 4..7	the same, pixels 16-31
+	byte 8..11	the same, pixels 32-47
+	byte 12..15	the same, pixels 48-63
+
+Row y starts at byte y*16.  Inside a byte the most significant bit is the
+leftmost pixel, and of each pair of A bytes, or of B bytes, the lower address
+holds the eight pixels on the left: the packed pixel order the chip uses
+elsewhere [BB].  That is worth writing down because the natural way to build one
+such pair in a register, by shifting each new pixel in at the bottom and then
+storing the register as a word, puts those two bytes the other way round and
+swaps the halves of every sixteen pixels of the pointer; Basebox shows that as a
+shape whose left and right halves are exchanged.
+
+A transparent group is the byte pair 0ffh, 0ffh then 0, 0, which is what makes
+the "fill the whole map with that pair" first pass work.
+
+Because the map is read in whole groups of sixteen pixels and holds at most 64
+of them to a side, a pointer shape is only taken over when its size is a whole
+number of groups and not more than 64.  VGA8 only ever uses 16 and 32, so that
+is always true in practice; if another driver or a future size broke it, the
+shape is left to the software pointer instead of being read past the map.
+
+7.2 The two planes, and how PC/GEOS pointers map onto them
+--------------------------------------------------------------------------------
+
+PC/GEOS defines a pointer pixel by a mask bit and an image bit:
+
+	mask image  ->  screen
+	 0    0		unchanged
+	 0    1		invert
+	 1    0		background colour
+	 1    1		foreground colour
+
+The S3 cursor operations, in the MS-Windows form, are:
+
+	 A  B  ->  screen
+	 0  0	background colour
+	 0  1	foreground colour
+	 1  0	transparent
+	 1  1	invert
+
+The two tables are the same table, which gives a mapping with no exceptions:
+
+		A = not mask
+		B = image
+
+vga8Pointer.asm already builds the pointer as two byte-per-pixel buffers: the
+mask byte is 0 where the pointer is opaque and 0ffh where it is not, and the
+picture byte is 0 for black and 0fh for white.  S3PtrPackGroup turns sixteen
+pixels of those buffers into the two map words by testing each byte, so the
+hardware map is built from the same buffers the software pointer draws from,
+and the two can never disagree about what the pointer looks like.
+
+7.3 Colours
+--------------------------------------------------------------------------------
+
+CR4A and CR4B are three-deep push stacks: a write pushes one byte, a read pops
+one, and the entry at the bottom is the colour the display uses.  The driver
+pushes three copies of each colour, so the pointer has the right colours
+whichever position the stacks are in.  In an 8-bit mode the byte pushed is the
+DAC colour index [DS, BB].
+
+PC/GEOS pointers are black and white, so the stacks take C_WHITE and C_BLACK,
+which are palette indices 15 and 0, the same two values the software pointer
+writes (it XORs 0x0f to invert and writes 0 for black).
+
+7.4 Position and clipping
+--------------------------------------------------------------------------------
+
+	CR46, CR47	cursor origin X, high byte first
+	CR48, CR49	cursor origin Y, high byte first
+	CR4E		pattern X start offset, 6 bits
+	CR4F		pattern Y start offset, 6 bits
+	CR45 bit 0	cursor enable
+
+The pattern pixel (patX, patY) is displayed at screen pixel (originX, originY),
+which is how the pattern is clipped where the pointer leaves the top or the left
+edge: the origin is clamped to the edge and the pattern offset is set to how far
+the shape would have stuck out [BB].  A hot spot inside the shape keeps that
+amount below the shape's own size, so below 32, and the six bit fields hold it; a
+hot spot outside the shape means the shape is off the top or the left entirely,
+which is treated as off screen, exactly as the right and bottom edges are.  The
+offsets are masked anyway.
+
+The origin is the pointer position minus the hot spot, which is the arithmetic
+the software cursor uses, and it is computed in S3PtrWantState from cursorX,
+cursorY, cursorHotX and cursorHotY.  When the shape has moved off the right or
+the bottom edge the cursor is switched off, because there is nothing left to
+show.  What happens to the part of a shape that sticks out past the right or the
+bottom edge, when part of it is still on screen, is left to the chip; a Trio64 is
+expected to stop at the edge like any other raster generator, and Basebox
+roughly does the same.  Nothing in the driver depends on it: the map is
+transparent outside the shape, so the worst a chip that drew past the edge could
+do is paint the shape's own pixels over the start of the next line.  This is one
+of the items in section 9.2 for a real card.
+
+Visibility is on when the pointer nesting count says nothing has it hidden
+(cursorCount is 0), when the last pointer call was a draw rather than an erase
+(s3Hidden is 0, which is what covers the temporary hiding that CondHidePtr does
+while something is drawn, because that leaves the nesting count alone), and when
+some of the shape is on screen.
+
+7.5 The exact register sequences
+--------------------------------------------------------------------------------
+
+After every mode change, VidSetS3 runs, and then S3Setup, in this order:
+
+	0. VidSetS3 calls S3ReleaseChip first, so the chip is handed back before
+	   the BIOS mode call (the paragraph after this list); then VidSetVESA;
+	   then the two ini keys; then S3Setup.
+	1. s3CursorUsable = 0, s3Caps and s3Status cleared.
+	2. screen0::s3HardwareCursor was already read by VidSetS3.  If it is
+	   false, stop here: no S3 register is ever written.
+	3. S3CheckChip:
+		in  0x3D5 after out 0x3D4, CR38, CR39	keep for SWAT only
+		out CR38 = 0x48, out CR39 = 0xA0	(unlock.  0A0h rather
+						 than the 0A5h of the setup
+						 listing, because 0A5h also
+						 makes CR36, CR37 and CR68
+						 writable and the driver
+						 writes none of them)
+		in CR30				(CR30 and 0F0h) == 0E0h, the
+						family test; every read above
+						CR30 here is after the unlock
+		in CR2E				must be 0x11; 0x10 is a Trio32,
+						identified and refused
+		in CR2D, CR2F			keep for SWAT
+		in CR38, in CR39		compared as key patterns, on
+						their significant bits only
+		out CR38 = 0, out CR39 = 0	(relock: 0 "will always
+						change at least one of the
+						significant bits")
+	4. S3CheckEnhanced:
+		unlock
+		in CR40, set bit 0, write it back	(read-modify-write:
+						bits 7-1 are not the driver's)
+		in 4AE8h, save it, set bit 0, write it back
+		in 4AE8h again			if bit 0 did not take, both
+						registers are written back as
+						they were found, S3CAP_ENHANCED
+						stays clear and the software
+						cursor stays
+		relock
+	5. S3CheckMemory: no port writes, only addresses.
+	6. S3HideCursor:
+		unlock
+		out CR45 = 0
+		relock
+	   Nothing else in CR45 is touched.  Bit 0 is the enable and 0 is off,
+	   bit 4 is the storage form this driver does not use, and the rest are
+	   reserved, which the data book defines as "write = 0, read =
+	   undefined", so there is nothing worth preserving in a read of it.
+	7. S3ProgramCursor:
+		unlock
+		in CR45				this read is for its side
+						effect only: "the stack
+						pointers are reset to 0 by
+						reading the Hardware Graphics
+						Cursor Mode register", and
+						CR4A and CR4B share one
+						pointer, so the six pushes below
+						start at position 0 whatever
+						happened before
+		out CR4A = 15, three times	(white, foreground)
+		out CR4B = 0,  three times	(black, background)
+		in CR55, keep bits 7 and 2, clear bit 4, write it back
+						(MS-Windows codes; bits 7 and 2
+						are the register's only other
+						defined bits, the rest written 0)
+		out CR4D = map unit and 0ffh	(the low byte of the 1 KiB unit
+		out CR4C = map unit >> 8		 number first; CR4C's upper
+						nibble is the reserved top of
+						the pair and is written 0)
+		relock
+		mark the position cache invalid, so the next update writes
+		every cursor register
+	8. If a shape has been set: rebuild the map in driver memory if it is
+	   out of date, then copy the 1024 bytes into video RAM (section 6.6 of
+	   vga8Utils.asm's SetVESAWin does the window switch).
+	9. s3CursorUsable = 1, and S3PtrUpdateVisible.
+
+Giving the chip back, S3ReleaseChip, which VidSetS3 calls before VidSetVESA.  If
+and only if the driver took Enhanced mode (s3EnhSaved):
+
+	S3HideCursor, then
+	out 4AE8h = the value that was found	(this has to come first: once
+						CR40 bit 0 is clear the whole
+						x2E8H group is shut again)
+	in 9AE8h				if bit 9 says the Graphics Engine
+	is idle, then read-modify-write CR40 to clear bit 0; if it does not,
+	another program is using the engine and the group is left open rather
+	than pulled out from under it.  Relock either way.
+
+On a pointer draw, S3PtrHwDraw, only when the shape changed:
+
+	Build the map in driver memory, then
+	S3LoadMap: SetVESAWin(scan, offset) for the map address, then
+		   rep movsb of 1024 bytes into the window, then the driver's
+		   window cache describes the new window, which is true, and the
+		   next drawing call sets the window for its own address as it
+		   always does.
+
+On every position or visibility change, S3PtrUpdateVisible.  If nothing changed,
+no port write at all and no unlock.  If only visibility changed, the CR45 write
+alone, which commits no position.  If any part of the position changed, the whole
+group, in the order the data book gives it, because the last of those writes is
+what registers the pair:
+
+	unlock
+	out CR46 = originX >> 8, out CR47 = originX and 0ffh
+	out CR49 = originY and 0ffh
+	out CR4E = pattern X offset
+	out CR4F = pattern Y offset
+	out CR48 = originY >> 8		"the cursor X, Y position is
+					 registered upon writing HWGC ORG Y (H)"
+	out CR45 = the enable bit	if visibility changed with the move
+	relock
+
+CR45 is written with the enable bit and nothing else, on both paths, so no
+reserved bit is ever written from a read value and no position write is missed.
+The address pair is written low byte first for a reason that is not a datasheet
+rule: nothing latches CR4C or CR4D (only CR48 is named as a latch), but Basebox
+checks the whole pair against the size of its video RAM at the moment CR4C is
+written and silently drops the high nibble if that check fails, so with a stale
+low byte still in place a legal address can be refused there [BB].  The cursor is
+off while the address is programmed, so the order costs nothing on a chip.
+
+7.6 What is verified, and what is not
+--------------------------------------------------------------------------------
+
+Verified against DB014-B, page by page, marked [DS] in s3Constant.def:
+
+	CR45's fields: bit 0 enable, bits 3-1 reserved, bit 4 HWGC 1280, bits 7-5
+	  reserved, power-on default 00h, and no size field anywhere (p.196)
+	CR46/CR47 the X origin, high three bits then low byte; CR48/CR49 the Y
+	  origin; "the cursor X, Y position is registered upon writing HWGC ORG
+	  Y (H)" (p.196, p.197)
+	CR4A and CR4B are three-deep true-colour stacks sharing one pointer, and
+	  reading CR45 resets that pointer (p.128, p.197)
+	CR4C and CR4D are one 12-bit 1024-byte-unit address, bits 15-12 reserved,
+	  power-on default undefined (p.129, p.198)
+	CR4E and CR4F are the pattern start offsets, six bits each (p.198)
+	the map: two 512-byte images, word interleaved "AND word 0, XOR word 0,
+	  ...", 1024 bytes on a 1024-byte boundary, and the four-operation truth
+	  table for the A and B bits in Microsoft and X11 form (p.128, p.129)
+	CR55 bit 4 selects MS-Windows or X11 decoding, and bits 2 and 7 are the
+	  register's only other defined bits (p.203)
+	reserved bits are "write = 0, read = undefined" (p.130, p.194 and the
+	  same sentence in every register section)
+	Enhanced mode as the cursor's precondition, and the CR40 and 4AE8H bits
+	  that make it (p.89, p.94, p.128, p.194, p.216)
+
+Verified against Basebox too, marked [BB], which is a cross-check and never the
+authority:
+
+	a cursor decoder whose pattern layout, 1 KiB map address and four
+	  operation codes agree with the lines above
+	a read of CR45 resets both colour stacks, and returns the mode bit ORed
+	  with 0A0h, which is a good reason never to write a CR45 read back
+	CR2D = 0x88, CR2E = 0x11, CR2F = 0x00 and CR30 = 0xE1 as constants
+	CR38 and CR39 return whatever was written to them and gate nothing except
+	  CR35 writes, whose own BIOS mode set leaves them at 48h and A5h
+	a map address that is out of range is refused at the CR4C write, silently
+	  (section 7.5 explains what that means for the order of the pair)
+
+Not verified, marked [?] in s3Constant.def, with the driver's position on each.
+The open items numbered U in ~/VGAlikeS3/docs/citations.md are the same list, and
+each of them says what would settle it:
+
+	The mapping from the PC/GEOS pointer codes to the A and B bits on a real
+	  chip.  The datasheet truth table is settled (p.128) and the driver's
+	  four CURSOR_CODE_ values follow VGA8's buffer polarity, but the
+	  combination has never been looked at on a Trio64.  If a card shows a
+	  swapped or inverted pointer, those four constants plus
+	  S3_CURSOR_FG_COLOR and S3_CURSOR_BG_COLOR are the only things that
+	  change, in one file.
+	Which bit of 4AE8H the cursor really needs: p.128 and p.216 say bit 0,
+	  p.95 says bit 1 (U1).  Bit 0 is programmed, per the register
+	  description; bit 1 is the first thing to try if CR45, CR4C, CR4D and
+	  the map are known good and no cursor appears.
+	What the lock keys read back as, and whether they can be read at all
+	  before the unlock (U19).  The driver masks its comparison to the
+	  significant bits and does not depend on the answer.
+	Whether a BIOS sets 4AE8H bit 0, and whether the bit's read-back means
+	  anything on a real card (U20, U24).
+	What a BIOS leaves in CR45 bit 4 (U21).  The driver keeps it clear, which
+	  is its power-on value, so the plain 1024-byte addressing is in use.
+	Which of CR40 bits 4 and 5 is the wait-state control (U22).  The driver
+	  touches neither.
+	The order of the CR4C/CR4D writes on real hardware (U23).  Low first here,
+	  which the datasheet permits; nothing latches on that pair.
+	Whether a Trio64 clips the pattern at the right and bottom edges.  Basebox
+	  clips by not drawing outside the line and the driver does not rely on
+	  it: it only ever places the origin inside the screen.
+
+
+===============================================================================
+8. The 2D engine
+===============================================================================
+
+8.1 What the engine is, and which chips have it
+
+All S3 chips from the 86C911 on have the same 8514/A style engine: registers at
+I/O ports (index << 12) | 0x2E8, written with 16-bit OUTs, a command register
+(GE_CMD, 9AE8H), and a busy bit (bit 9 of GP_STAT, also 9AE8H).  The driver
+uses the register set of the 86C911.  The later chips keep it.
+
+	CR30	family		pitch the engine can use
+	81-82	86C911/924	1024 only
+	A0-A2	86C801/805	640, 800, 1024, 1280, 1600 (CR50)
+	90-B0	86C928		the same, and 1152
+	C0-E1	Vision/Trio	the same
+
+The values come from the XFree86 3.3.6 S3 server (s3init.c, s3blt.c,
+s3frect.c, regs3.h), which supports all of these chips.  A copy is in
+hastho/VGAlikeS3, vendor/xfree86.
+
+8.2 Setup, in S3EngineSetup (s3Engine.asm)
+
+S3Setup calls it at the end of every mode set.  It does nothing unless
+s3AccelMode is S3ACCEL_HARDWARE or S3ACCEL_DIAGNOSTIC.  Then:
+
+  1. The mode must have 8 bits per pixel and a 64 KiB window with 64 KiB
+     granularity.  The hooks turn the window offset into x and y and need
+     this.
+  2. CR30 gives the family.  An unknown value refuses the engine.
+  3. The pitch is VMI_scanSize.  The 86C911/924 needs 1024.  For the other
+     chips, s3EngWidthTable gives the CR50 width code.  The driver saves CR50
+     and sets the code.
+  4. CR40 bit 0 opens the engine registers.  This is necessary: 86Box ignores
+     all engine I/O while it is clear (enable_8514 in vid_s3.c), and so does
+     the hardware.  The other CR40 bits follow XFree86: 86C911/924
+     (CR40 and F2h) or 09h, ISA 801/928 (CR40 and F6h) or 01h.
+  5. ADVFUNC_CNTL = 7 for pitch 1024, else 3.  SUBSYS_CNTL = 9000h, then
+     5000h (reset the engine, then enable it).
+  6. Scissors 0,0 to pitch - 1, s3EngLastLine (the last line of video RAM,
+     at most 2047, 1023 on the 86C911).  All planes, PIX_CNTL 0.
+  7. A self test on the last line of video RAM (below the visible screen):
+     fill 32 pixels with 5Ah, copy 16 of them 60 pixels to the right, fill 32
+     pixels with A5h, and read the line back through the CPU window.  Every
+     byte must be as expected.
+  8. If all steps pass, S3CAP_ENGINE is set.  s3EngineUsable gets
+     s3AccelOps only for S3ACCEL_HARDWARE.
+
+If a step fails, S3EngineRelease gives back CR50, CR40 and ADVFUNC_CNTL.
+S3ReleaseChip calls it before each mode change.
+
+S3EngWait waits for the busy bit with a bounded loop.  On a timeout it clears
+s3EngineUsable for the rest of the session.  Every command waits for the
+engine before it starts and after it ends, so no CPU access to video memory
+can overlap a command.
+
+8.3 The two hooks
+
+  DrawOptRect (VGA8/vga8Output.asm), fixed code.  This is the solid
+  rectangle with GR_COPY and a full draw mask, after clipping and after the
+  dither test.  S3DrawOptRect turns curWinPage:di into y and x (divide by
+  the pitch) and starts a rectangle fill with FRGD_MIX = FSS_FRGDCOL or
+  MIX_SRC and CMD 40B3H.  Rectangles with less than S3_ENGINE_MIN_PIXELS
+  (64) pixels stay in software, because the setup costs more than the
+  pixels.
+
+  BltSimpleLine (VGA8/vga8Raster.asm), movable VideoBlt resource.  BltQuick
+  calls it once for each line part after clipping.  S3BltLine copies that
+  part: one line, height 1, with source line bp - d_y2 + d_y1.  S3EngCopy
+  selects INC_X and INC_Y from the overlap, as s3blt.c does: when the
+  destination is right of (or below) the source, the copy starts at the right
+  (or bottom) edge and decrements.  S3BltLine is a far routine in idata,
+  because VideoBlt cannot make a near call to dgroup, and the hook reads
+  s3EngineUsable through ss.
+
+Everything else stays in software: patterns, dithers, mix modes other than
+GR_COPY, masks, bitmaps (PutBits), text and lines.
+
+8.4 What the tests showed (2026-12-22, 86Box 6.0)
+
+Tools/s3probe/s3probe.c is a DOS program that runs the same setup and checks
+fills and copies in all four directions pixel by pixel.  It passed on every
+emulated S3 card that has a VESA BIOS:
+
+	86C911	Diamond Stealth VRAM, Orchid (pitch 1024 forced)
+	86C924	AMI
+	86C801	Phoenix, SPEA Mirage
+	86C805	Phoenix VLB
+	86C928	Metheus VLB and ISA, SPEA V7-Mercury BIOS 4.01 with V7MERVBE.EXE
+	Trio64	Phoenix VLB
+
+GEOS (EC, 800x600, s3Acceleration = true) came up with a correct desktop on
+all of these.  On the Orchid 911 the BIOS sets 800x600 with pitch 800, so the
+engine refuses and the driver draws in software.  The "Melt" screen saver made
+332017 engine copies on the 928 without a visible fault.
+
+86Box gives engine commands no emulated time.  So 86Box shows that the
+register sequences are correct, but not how fast the engine is.  The speed
+figures must come from real hardware (S3PROBE.EXE prints them).
+
+The first GEOS test found a fault that the DOS probe could not find:
+S3DrawOptRect overwrote x with the colour, so every fill started at x = 0.
+The splash screen showed it at once.  With s3Acceleration = fill and = blt the
+fault was isolated in one run each.
+
+===============================================================================
+9. Test checklist
+===============================================================================
+
+9.1 In Basebox
+--------------------------------------------------------------------------------
+
+Basebox emulates an S3 Trio64 with a hardware cursor whose pattern layout matches
+the datasheet, so the cursor's geometry, map building, colour stacks and clipping
+are genuinely testable there, in 8-bits-per-pixel linear modes.  The 2D engine is
+not emulated at all, so nothing in section 8 can be tested there, which is the
+point of section 8.
+
+What Basebox cannot do is fail a check.  CR2E answers 0x11 and CR30 0xE1 as
+constants, CR38 and CR39 return what was written to them and lock nothing but CR35,
+CR40 bit 0 is an ordinary stored bit, and the whole x2E8H group answers an 8- or
+16-bit read with all ones and drops the write, because its only handler is the IBM
+XGA one and that is registered for 32-bit accesses [BB].  So every gate in this
+driver opens there whether or not a Trio64 is behind it: a cursor that works in
+Basebox shows that the programming sequence is coherent, not that the chip needed
+what it was given.  The converse matters too: Basebox refuses some things a chip
+accepts, notably the cursor in a 4-bpp mode, and the map address of a pair written
+high byte first (section 7.5).  The full audit, with the emulator's file and line
+for each claim, is ~/VGAlikeS3/docs/facts/11-emulation-coverage.md.
+
+Build and start, as in section 3: build, copy s3ec.geo to
+~/gbuild.ec/localpc/ENSEMBLE/SYSTEM/VIDEO/S3EC.GEO, put the two [screen 0]
+lines of NETEC.INI as in section 3, and start
+
+	~/pcgeos/bin/target
+
+Section 3 has the non-error-checking form.  Add "send s3" to ~/swat.rc (above
+the final c) so the driver's symbols are loaded.
+
+Swat reads commands from its prompt only while the patient is stopped, and a
+video driver runs while the machine is up, so the way to read these values is to
+have the driver report them.  Two ways, in increasing order of effort:
+
+  - Boot under ~/pcgeos/bin/target with Swat attached and read the values from a
+    Tcl subr that runs when an EC warning fires: declare a code in this geode's
+    Warnings type, raise it with the WARNING macro from Include/ec.def, and put
+    the printing in a subr called s3::<WARNING NAME> in ~/swat.rc.  Swat stops
+    on the kernel's WarningNotice, maps the code through the geode's Warnings
+    type and runs that subr; returning nothing lets the machine run on, so the
+    boot continues by itself (why-warning in Tools/swat/lib.new/fatalerr.tcl).
+  - Put the same checks in a script and run it with
+    ~/pcgeos-tools/swat/target-codex --batch FILE, which runs Swat headless, or
+    interactively through its tmux pane.  See ~/pcgeos-tools/swat/commands.md.
+
+Whether the pointer on the screen is the hardware one is a question a screenshot
+answers better than a variable: capture the Basebox window with
+`DISPLAY=:0 import -window <window id> out.png` (the emulator is configured with
+output=texture, which that captures correctly), with the pointer over a bright
+part of the wallpaper.  To be sure it is the hardware cursor and not the
+software one, change S3_CURSOR_FG_COLOR and S3_CURSOR_BG_COLOR to two loud
+colours for one build: only the hardware cursor can change colour.
+
+In the running system, with Swat attached (~/pcgeos/bin/target connects it).
+The items marked x were checked on 2026-11-30 in Basebox; section 9.4 says how,
+and what could not be checked that way.
+
+	[x ] System boots to the desktop.  No hang, no black screen.
+	[x ] A pointer is visible.  It could not be moved from the host in this
+	     environment (section 9.4), so the items below that need the pointer
+	     somewhere particular parked it there in the driver instead.
+	[x ] s3Status has all four fields set: chip, locks, memory and cursor.
+	     Note when reading it that S3Capability is a record, so its first
+	     field is the high bit of the word, and that s3Status and s3Caps
+	     print as a list of field names, not as a number.
+	[x ] s3Caps has TRIO64, REGS, MEMORY and CURSOR, and not ENGINE.
+	[x ] s3IdChip is 0x11 and s3IdRev2 is 0xE1.
+	[x ] s3MapUnit is (scanSize * yRes rounded up to 1 KiB) / 1024, and it is
+	     at or above the end of the displayed screen: Basebox reports a scan
+	     length of 800 for 800x600, so s3MapAddr = 480256 = 75400h and
+	     s3MapUnit = 469 = 1d5h.
+	[x ] s3CursorUsable is 1.
+	[  ] A dump of s3MapBuffer matches the pointer shape, byte for byte.  The
+	     shape that reached the screen was correct, which says the map is
+	     right in every way that shows; the dump itself was not taken.
+	[x ] The two planes are the right way round.  With the cursor colours set
+	     to yellow and light red for a test build, the arrow's white outline
+	     came out in the CR4A colour and its black body in the CR4B one, at
+	     16 x 16 pixels and unscaled, with the tip of the arrow at the pointer
+	     position.  With a hot spot of 8 the drawn shape sits eight pixels
+	     above and left of the position, which is what CR46 to CR49 should do.
+	[  ] The pointer is still correct over a black area and over a white one.
+	[x ] The pointer moves smoothly across the whole screen.  Checked on
+	     2026-12-01 with the mouse working and the unmodified driver: no
+	     trailing, no residue.  No window was moved over the pointer.
+	[x ] Move the pointer to the top left corner: the shape is clipped at the
+	     top and left, part of it is still visible, and CR4E and CR4F follow.
+	     Checked with a hot spot of 8 and the pointer at (0,0): both offsets
+	     went out as 8 and only the bottom right of the shape was drawn, at
+	     the corner.  This is the check that found the bug of section 9.4.
+	[x ] Move it off the right and bottom edges: it disappears cleanly and
+	     comes back cleanly.  A mouse cannot quite do this one, because the
+	     UI clamps the pointer inside the screen: at the edge the driver
+	     keeps the cursor enabled with the origin at the last column, which
+	     is what the 2026-12-01 walk showed held at a corner (origin 799,
+	     enable set, pattern offsets clear), and holding at each corner
+	     looked right.  The hide path itself is reachable only through an
+	     explicit VidSetPtr position outside the screen.
+	[  ] Drag a window or a marked region (an XOR region follows the
+	     pointer): the XOR outline follows the pointer, and the screen under
+	     the pointer is undamaged when the drag ends.  This is the test for
+	     the DrawCursor hook keeping VidMovePtr's XOR handling alive.
+	[  ] Draw a big rectangle or scroll a window while the pointer sits in
+	     the middle of it: the drawing is correct and the pointer is not
+	     painted into the screen (it is not in video RAM at all).
+	[  ] Save-under: mark text in a document, scroll the text under the
+	     marked area, confirm the marking follows the text.
+	[  ] Text entry and character drawing unchanged from VGA8.
+	[  ] A mode change: enter and leave a full-screen DOS box, or suspend and
+	     resume.  After the way back, the pointer is still there and correct
+	     (this is the VidSetS3 and S3Setup path, and the map reload, because
+	     the mode call clears video RAM).
+	[x ] With screen0::s3HardwareCursor = false: the pointer is the VGA8
+	     software pointer (the same arrow, in black and white, drawn by the
+	     software path), and nothing in the hardware path runs at all.  The
+	     system is otherwise identical.  S3Setup does nothing in that case, so
+	     s3Caps and s3Status are both empty.
+	[x ] With the driver= key back to vga8.geo: VGA8 behaves as before,
+	     because the ifdef branches are not assembled into it at all: the
+	     assembled VGA8 objects contain none of the S3 names.  A byte compare
+	     against an earlier .geo is the strong form of this test, and note
+	     that the dependency database in the VGA8 build directory does not
+	     notice .asm changes until mkmf and pmake depend have been run there,
+	     so "up to date" proves nothing before that.
+	[  ] Big pointer: screen0::bigMousePointer = true, and the 32 x 32 shape
+	     is correct on the hardware cursor as well.
+	[  ] Run for a while in each of the four supported modes, 640x480,
+	     800x600, 1024x768 and 1280x1024.  s3MapAddr and s3MapUnit change
+	     with the mode and the pointer stays correct.
+
+9.1.1 In 86Box, between the emulator and the card
+--------------------------------------------------------------------------------
+
+86Box emulates the S3 Trio32/Trio64 family at register level, including the
+enhanced-mode registers and the 2D engine, so it can show four things Basebox
+cannot: that a write to an extended register is ignored while the chip is locked;
+that the cursor does not appear until CR40 bit 0 and 4AE8h bit 0 are set; that the
+map address in CR4C and CR4D is what the cursor is drawn from; and that the
+position is registered by the CR48 write rather than by CR46 and CR47.  Check its
+own source before trusting it on any of them, and treat a pass there as a
+development result rather than a datasheet one: it models a Trio64 of its own
+making, and DB014-B stays the authority.
+
+	[  ] A locked write really is ignored: program the cursor without
+	     unlocking and confirm nothing changes.
+	[  ] With Enhanced mode off, CR45 bit 0 does nothing; with it on, the
+	     cursor appears.  This is the F2 precondition, visible at last.
+	[  ] A wrong CR4C/CR4D pair puts the cursor somewhere else, and the pair
+	     the driver writes puts it where the driver means.
+	[  ] Horizontal-only motion moves the pointer: the case that the old
+	     per-register skipping used to lose.
+	[  ] Rapid motion: watch for tearing between X and Y, which is what the
+	     once-per-frame note on p.129 warns about and section 7.4 explains
+	     the driver's answer to.
+	[  ] Acceleration, when section 8 exists, with screen0::s3Acceleration
+	     set to diagnostic and every operation compared against the software
+	     path pixel for pixel.
+
+9.2 On a real Trio64 card
+--------------------------------------------------------------------------------
+
+This is the list that has to be done before the driver is anything other than a
+Basebox driver, and it is where the [?] values of section 7.6 get settled.
+
+	[  ] The chip is identified: s3Status shows the TRIO64 and REGS bits, and
+	     s3IdExt, s3IdChip, s3IdRev and s3IdRev2 match what the datasheet
+	     says for the card.  The family test is (CR30 and 0F0h) == 0E0h, so a
+	     Trio64 whose revision nibble is not 1 still passes; a Trio32 (CR2E
+	     0x10) or anything else does not, and the driver should sit out on the
+	     software path.  Check that it does, and that nothing is broken.
+	[  ] Enhanced mode: read CR40 and 4AE8h after a BIOS mode set, before the
+	     driver touches them, then again after S3CheckEnhanced.  This settles
+	     U20 and, with the cursor visibly on screen, U24.
+	[  ] The pointer is the right colours, the right size, the right
+	     orientation, and the right polarity.  If not, section 7.6 names the
+	     constants to change and the one place to change them.
+	[  ] CR45: read the register after a BIOS mode set and record what it
+	     returns.  Bits 7-5 and 3-1 are reserved and the data book says a
+	     reserved bit "read[s] undefined" (p.194) while Basebox forces bits 7
+	     and 5 to 1, so this is a fact about the card, not about the driver:
+	     the driver writes the enable bit and nothing else, so whatever the
+	     BIOS left there is not used and not preserved.
+	[  ] The pointer survives a mode change and a resume.
+	[  ] Colours after long uptime: because the stacks are three deep and
+	     are only pushed when the shape changes, confirm the colours cannot
+	     drift after many pointer shape changes, window switches and mode
+	     changes.
+	[  ] Other software: a DOS box that touches the CRTC, and a TSR that
+	     reads CR38, with the pointer moving.  The locks are only ever
+	     unlocked for a few microseconds at a time.
+	[  ] A card with a linear framebuffer enabled by the BIOS or by CR58:
+	     confirm the driver is unaffected.  It uses the VESA window only, and
+	     writes nothing outside it, but this is the configuration where an
+	     assumption about addressing would show up.
+	[  ] 4 MiB and 2 MiB cards: on a 2 MiB card at 1280x1024 the visible
+	     screen alone is 1.25 MiB, so confirm the reservation is still made
+	     or cleanly refused, and that the pointer is correct either way.
+	[  ] A card whose BIOS reports a wrong video RAM size: the reservation
+	     must be refused or must stay inside the screen, never past the end.
+
+9.3 Regression
+--------------------------------------------------------------------------------
+
+	[  ] vga8, svga8 and every other driver built from VGAlike sources build
+	     with no new warnings, and their .geo output is unchanged.
+	[  ] VGA8 behaviour with the S3 driver installed and not selected.
+	[  ] The EC build is clean and runs without triggering an error, in both
+	     the hardware and the software cursor configuration.
+
+9.4 What was checked on 2026-11-30, and how
+--------------------------------------------------------------------------------
+
+Environment: Basebox (~/pcgeos-basebox) with its S3 Trio64 emulation, the error
+checking target in ~/gbuild.ec, 800x600 256-colour, driver = s3ec.geo, Swat
+started by ~/pcgeos/bin/target inside a detached tmux session so that its prompt
+can be typed at.
+
+The driver's view of the chip was read by raising an EC warning and printing from
+a Tcl subr of that name in ~/swat.rc, which is the way to read a video driver on
+a machine that is up (section 9.1).  Whether the pointer on the screen is the
+hardware one was read from screenshots, pixel by pixel: S3_CURSOR_FG_COLOR and
+S3_CURSOR_BG_COLOR were set to yellow and light red for these builds, neither of
+which the default wallpaper contains, so the pointer is found exactly and only
+the hardware cursor can have those colours.  ~/pcgeos-tools/wiki covers the two
+traps there: the emulator's window pixmap goes stale unless the guest is made to
+repaint before the capture, and window ids are reused between runs.
+
+What it showed is itemised in section 9.1.  Three things are worth keeping
+separately.
+
+The pointer could not be moved.  The runtime uses the absolute-coordinate mouse
+driver and Basebox does not report the host pointer to it, so the GEOS pointer
+stayed where the shell put it however the host pointer was moved.  The tests that
+need the pointer at an edge parked it there in DrawCursor instead, with a hot
+spot of 8 added in S3PtrWantState so that the shape really does stick out past
+the top and left of the screen and CR4E and CR4F get values that the default
+arrow, whose hot spot is (0,0), would never give it.  Both are the sort of thing
+that has to be temporary and were removed again.
+
+Two bugs came out of this:
+
+  - S3CheckChip compared the masked CR30 family field against the full revision
+    constant, so S3CAP_TRIO64 could never be set and the driver always fell back
+    to the software pointer.  Until that was fixed, every observation that the
+    pointer "looks fine" was an observation about VGA8.
+  - S3PtrWantState cleared cx between the subtract that computes the origin and
+    the jns that tests it, and clearing a register writes the flags, so a shape
+    off the left edge counted as a shape on screen: the origin went out as 0xfff8
+    and the pointer vanished.  It shows up as the pointer disappearing near the
+    left edge, and only the corner test above catches it.  The clear now happens
+    before the arithmetic, and the comment there says why.
+
+A run that is worth explaining: one build died with a General Protection Fault in
+thread App.  That build still had the debug WARNING in S3Setup, and its Swat had
+detached because its standard input closed; an EC warning that nothing is
+listening for is fatal, and the machine reboots, which looks like a boot loop and
+then like a driver crash.  With the warning out, the fault did not come back: a
+later run sat at the desktop for a quarter of an hour with the hardware cursor
+live and no complaint.  It is recorded because a fault with this driver loaded
+should not be assumed to be the driver's until that possibility is ruled out.
+
+One warning the runs do show, and which is not the driver's: the error checking
+kernel prints WARNING(VMFaultInBlocksIfNeeded): FAULTING_IN_VM_BLOCKS at startup
+and on input events.  It comes from the kernel's own VM code, an EC-wrapped
+WARNING in Library/Kernel/VMem/vmemHigh.asm; nothing in a video driver can reach
+it, and this driver prints it the same way with the hardware cursor off.
+
+Not checked, and why: the non-error-checking runtime in ~/gbuild does not reach
+the desktop in this environment even with the stock vga16.geo, so it could not be
+used as a test vehicle; s3.geo builds from the same sources with the same
+warnings as s3ec.geo.  Everything else left open in sections 9.1 to 9.3 needs a
+pointer that moves, an application, or a real card.
+
+2026-12-01, the same driver on a correct runtime.  The runtime was then rebuilt
+the standard way (GEOSEC.INI rather than a hand-made NETEC.INI, driver =
+vga8ec.geo, then s3ec.geo, mouse device = MOUSE.COM or MOUSE.SYS with the generic
+driver) and with that the mouse worked: the GEOS pointer followed the host mouse
+as it should.  Two things fell out.  The first is that the runtime copy of a
+video geode and the .sym in the Installed tree have to come from the same build,
+or Swat refuses the symbols as a version mismatch and the "Where is it?" prompt
+swallows the answer, so the test geode is copied into the runtime rather than
+the other way round.  The second is a confirmation of the whole pointer path
+from a clean, unmodified driver: with the pointer moved by hand, s3Caps is
+0xf000, cursorX and cursorY followed the mouse, s3LastOriginX and
+s3LastOriginY tracked them, the enable bit stayed set and the pattern offsets
+stayed clear until the pointer reached an edge; walking it through the top-left
+corner, the middle and the bottom-right corner looked right, and it was
+visually confirmed at each.  A pixel capture of the pointer held at the right
+edge was not decisive, because the desktop window's own black scrollbar edge is
+indistinguishable there from one column of the arrow, and the hardware cursor
+was already proven to the pixel by the coloured test build above; no further
+capture was forced.  Basebox gives up its mouse grab when its window loses
+focus, so interactive testing has to leave the window alone between moves.
+
+
+===============================================================================
+10. Known limits
+===============================================================================
+
+  - 8 bits per pixel only, and only the modes VGA8 supports.
+  - The engine does solid fills and screen copies only (section 8.3).
+  - On a 86C911/924 the engine works only in modes with pitch 1024.  The
+    Orchid 911 BIOS sets 800x600 with pitch 800, so it gets no engine there.
+  - The engine speed is not measured on real hardware yet.
+  - The cursor encoding is confirmed in Basebox, not on a Trio64.  Section 7.6
+    names the constants and the one line each.
+  - The video RAM size is taken from the VESA BIOS.  A BIOS that over-reports it
+    could let the reservation point past the end of video RAM.  There is no
+    reliable way to size video RAM through VESA other than asking, and the
+    consequence for the cursor map is a wrong pointer rather than damage, since
+    the map address is only ever written to and only ever read by the cursor
+    hardware.
+  - The CR45 mode fields are written back from the value read at the last mode
+    change.  Software that changes them while GEOS runs would be undone.
+  - Nothing here has been checked against the S3 documentation directly: the
+    register values in this driver come from the emulator that this project can
+    actually run.  Section 7.6 lists what that leaves open.

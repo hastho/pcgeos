@@ -60,6 +60,18 @@ DrawOptRect	proc	near
 		test	cs:[driverState], mask VS_DITHER
 		LONG jnz	BlastDitheredRect
 
+ifdef	S3_ENGINE
+		; A solid colour: the S3 engine fills it, if it may.  It
+		; returns carry set for a rectangle the CPU has to draw.
+
+		test	cs:[s3EngineUsable], mask S3EO_FILL
+		jz	S3OptRectSoftware
+		call	S3DrawOptRect
+		jc	S3OptRectSoftware
+		ret
+S3OptRectSoftware:
+endif
+
 		; drawing a solid rectangle.  See if it's just one pixel wide,
 		; and use the quick one...
 

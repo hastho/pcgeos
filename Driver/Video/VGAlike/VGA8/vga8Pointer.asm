@@ -380,6 +380,20 @@ pSkipOne:
 drawCursor::
 	; draw new cursor
 
+ifdef		S3_HW_POINTER
+	; The pointer mask and picture buffers have just been rebuilt, so tell
+	; the hardware pointer layer that the shape is new.  S3PtrHwDraw, which
+	; the DrawCursor call below reaches through its own S3_HW_POINTER guard,
+	; builds the cursor map from these buffers the next time the pointer is
+	; shown.  A shape set while the pointer is hidden is therefore built when
+	; it is shown, not now.
+
+	tst	cs:[s3CursorUsable]	; hardware cursor in charge ?
+	jz	S3SetPtrSoftware
+	call	S3PtrShapeChanged
+S3SetPtrSoftware:
+endif
+
 	cmp	cs:[cursorCount],0
 	jnz	VSP_done
 	push	ds
@@ -548,6 +562,21 @@ REVISION HISTORY:
 DrawCursor	proc	near
 		uses	ax, bx, cx, dx, si, di, bp
 		.enter
+
+ifdef		S3_HW_POINTER
+		; An S3 hardware cursor is composed while the screen is scanned,
+		; so showing the pointer means programming the cursor registers
+		; and writing nothing to video RAM.  The saved background buffer
+		; is deliberately left alone: it only means anything straight
+		; after a software draw, and restoring it here would put stale
+		; pixels on the screen.
+
+		tst	cs:[s3CursorUsable]	; hardware cursor in charge ?
+		jz	S3DrawSoftware
+		call	S3PtrHwDraw
+		jmp	done
+S3DrawSoftware:
+endif
 
 		mov	ax, cs:[cursorX]	; calc position to draw 
 		mov	bx, cs:[cursorY]
@@ -801,6 +830,20 @@ REVISION HISTORY:
 EraseCursor	proc	near
 		uses	ax, si, ds, di, es, bx, cx
 		.enter
+
+ifdef		S3_HW_POINTER
+		; The S3 hardware cursor was never written to video RAM, so
+		; hiding it means clearing the cursor enable and copying nothing
+		; back.  Copying the saved background back here would be worse
+		; than pointless: while the hardware cursor is in charge nothing
+		; is ever saved into it, so the buffer holds stale pixels.
+
+		tst	cs:[s3CursorUsable]	; hardware cursor in charge ?
+		jz	S3EraseSoftware
+		call	S3PtrHwErase
+		jmp	done
+S3EraseSoftware:
+endif
 
 		mov	ax, cs:[backX]
 		mov	bx, cs:[backY]

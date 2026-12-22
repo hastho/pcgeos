@@ -672,6 +672,7 @@ DIR (ENVAR(layoutCoreRoot)) {
 			Driver/Video/VGAlike/SVGA/svga{ec}.geo GFS LOCALPC
 			Driver/Video/VGAlike/VGA/vga{ec}.geo GFS LOCALPC
 			Driver/Video/VGAlike/VGA8/vga8{ec}.geo GFS LOCALPC
+			Driver/Video/VGAlike/S3/s3{ec}.geo GFS LOCALPC
 			Driver/Video/VGAlike/VGA15/{dbcs}/vga15{ec}.geo GFS LOCALPC
 			Driver/Video/VGAlike/VGA16/{dbcs}/vga16{ec}.geo GFS LOCALPC
 			Driver/Video/VGAlike/VGA24/{dbcs}/vga24{ec}.geo GFS LOCALPC

@@ -1,0 +1,141 @@
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+	Copyright (c) 2026 GeoWorks Community -- All Rights Reserved
+
+PROJECT:	PC GEOS
+MODULE:		S3 Video Driver
+FILE:		s3Variable.def
+
+AUTHOR:		GeoWorks Community
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	11/2026		Initial revision
+
+
+DESCRIPTION:
+	Driver variables for the S3 driver.
+
+	The VGA8 variables come first, because the S3 driver keeps every VGA8
+	path as a fall back: the VESA mode information, the memory window
+	cache and the software pointer buffers all still have to be there.
+
+	Variables with an initial value are declared inside an idata block,
+	the way vga8Variable.def declares cursorSize.
+
+	Thirty-two bit values are held as an explicit low word and high word,
+	next to each other, so that the code that uses them reads clearly and
+	a SWAT dump shows both halves by name.
+
+	$Id$
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+
+include vga8Variable.def
+
+;----------------------------------------------------------------------------
+;	S3 chip state
+;----------------------------------------------------------------------------
+
+s3Caps		S3Capability <>	; hardware features this driver checked
+s3Status	S3Capability <>	; how far S3 initialisation got during the
+				; last mode set, in the same field names as
+				; s3Caps (see s3Constant.def).  Kept apart
+				; from s3Caps so that a later step can
+				; withdraw a capability without hiding which
+				; checks passed, which is what SWAT reads.
+s3IniCursor	byte	?	; screen0::s3HardwareCursor (0 = off)
+s3AccelMode	byte	?	; screen0::s3Acceleration, as an S3ACCEL_ value:
+				;  what the ini file asks for.  It is a request,
+				;  not a capability: s3Caps says what the driver
+				;  may actually use (see s3Constant.def)
+s3AccelOps	S3EngineOps <>	; operations the engine may do, from
+				;  screen0::s3Acceleration
+s3IniValue	byte	S3_INI_VALUE_SIZE dup (?)
+				; scratch for the one ini value that has to be
+				; read as a string, so that
+				; screen0::s3Acceleration can say "diagnostic"
+				; as well as true or false
+
+; Copies of the identification registers, kept for SWAT.
+s3IdExt		byte	?	; CR2D
+s3IdChip	byte	?	; CR2E
+s3IdRev		byte	?	; CR2F
+s3IdRev2	byte	?	; CR30
+
+; Register locks as they were found, kept for SWAT only.  They are not written
+; back: CR30 and higher cannot be read until the chip is unlocked [DS], so a
+; read of CR38 and CR39 before the unlock reports nothing dependable, and
+; S3RelockRegs reaches the documented locked state by writing 0 to both, which
+; is where the reset leaves them (see the lock block of s3Constant.def).
+s3SavedLock1	byte	?	; CR38 as read at the last mode change
+s3SavedLock2	byte	?	; CR39 as read at the last mode change
+s3LockKey1	byte	?	; CR38 found by S3UnlockRegs, restored by
+				;  S3RelockRegs
+s3LockKey2	byte	?	; CR39, the same
+
+; Enhanced mode state.  CR40 bit 0 opens the x2E8H group and ADVFUNC_CNTL bit 0
+; is what the hardware cursor needs, so the driver keeps what it found and puts
+; it back when the mode changes.  s3EnhSaved is the "we took these" flag: it is
+; the gate on releasing them, so a chip that was never switched on is never
+; written on the way out.
+s3SavedSysCfg	byte	?	; CR40 as found
+s3SavedAdvFunc	word	?	; ADVFUNC_CNTL (4AE8H) as found
+s3EnhSaved	byte	?	; nonzero: the driver holds those two
+
+;----------------------------------------------------------------------------
+;	Reserved video memory (the layout is in s3Constant.def)
+;----------------------------------------------------------------------------
+
+s3VramTotalLow	word	?	; total video RAM, bytes
+s3VramTotalHigh	word	?
+s3MapAddrLow	word	?	; cursor map byte address, 1 KiB aligned
+s3MapAddrHigh	word	?
+s3MapUnit	word	?	; cursor map address in 1 KiB units, for CR4C/4D
+s3ScratchLow	word	?	; 2D engine scratch block, reserved, unused now
+s3ScratchHigh	word	?
+
+;----------------------------------------------------------------------------
+;	Hardware cursor state
+;----------------------------------------------------------------------------
+
+s3CursorUsable	byte	?	; nonzero: the hardware cursor is driving the
+				;  screen, so the software pointer stays idle.
+				;  Set only when S3CAP_CURSOR is set and
+				;  screen0::s3HardwareCursor is not false.
+s3MapValid	byte	?	; nonzero: s3MapBuffer holds a real shape, so
+				;  S3Setup can reload it after a mode change
+s3MapDirty	byte	?	; nonzero: the pointer shape has changed since
+				;  s3MapBuffer was last built
+s3Hidden	byte	?	; nonzero: the last pointer call was an erase,
+				;  so the hardware cursor stays off
+
+; The last values written to the cursor registers.  The driver skips the port
+; writes when nothing changed, which keeps pointer motion cheap.
+s3LastOriginX	word	?	; last value written to CR46 and CR47
+s3LastOriginY	word	?	; last value written to CR48 and CR49
+s3LastPatX	byte	?	; last value written to CR4E
+s3LastPatY	byte	?	; last value written to CR4F
+s3LastEnable	byte	?	; last value written to CR45, which is the
+				;  enable bit and nothing else: CR45's other
+				;  writable bit is HWGC 1280, and the rest are
+				;  reserved, so all of them are written 0 and
+				;  nothing has to be shadowed
+
+; The cursor map, built in driver memory and then copied into video RAM in one
+; pass.  Keeping it in driver memory means the whole map can be dumped in SWAT
+; before it is committed, and it can be reloaded after a mode change without
+; the pointer shape being set again.
+s3EngineUsable	S3EngineOps <>	; operations the hooks give to the
+				;  engine.  Set only with S3CAP_ENGINE and
+				;  s3AccelMode = S3ACCEL_HARDWARE
+s3EngSaved	byte	?	; nonzero: S3EngineSetup changed CR40 and CR50
+s3EngFamily	byte	?	; S3FAM_ value
+s3EngChipId	byte	?	; CR30 as read by S3EngineSetup
+s3EngSaved40	byte	?	; CR40 before S3EngineSetup
+s3EngSaved50	byte	?	; CR50 before S3EngineSetup
+s3EngPitch	word	?	; engine and display pitch, pixels = bytes
+s3EngLastLine	word	?	; last line of video RAM the engine can reach
+
+s3MapBuffer	byte	S3_CURSOR_MAP_SIZE dup (?)
