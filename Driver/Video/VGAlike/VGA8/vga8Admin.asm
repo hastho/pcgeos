@@ -331,7 +331,9 @@ VidTestVESA	proc	near
 		clr	di			; es:di -> VESAInfoBlock
 		mov	ah, VESA_BIOS_EXT 	; use VESA bios extensions
 		mov	al, VESA_GET_SVGA_INFO 	; basic info call
-		int	VIDEO_BIOS		; make bios call
+		push	bx			; some VBE 1.0 BIOSes (Orchid
+		int	VIDEO_BIOS		;  S3 911) do not keep bx, which
+		pop	bx			;  holds the block handle
 
 		; if al = VESA_BIOS_EXT, then there is a VESA compatible board
 		; there...actually, we need to check for the VESA signature too
@@ -363,7 +365,9 @@ checkLoop:
 		mov	cx, ax			; cx = mode number
 		mov	ah, VESA_BIOS_EXT	; BIOS mode number
 		mov	al, VESA_GET_MODE_INFO	; get info about mode
+		push	bx			; the handle, for MemFree
 		int	VIDEO_BIOS		; get mode info
+		pop	bx
 
 		; now see if the current hardware is cool.
 
@@ -461,8 +465,9 @@ endif ; ALLOW_BIG_MOUSE_POINTER
 		lea	di, ss:[modeInfo]	; es:di -> info block
 		mov	ah, VESA_BIOS_EXT	; use VESA bios extensions
 		mov	al, VESA_GET_MODE_INFO	; get info about mode
-		mov	cx, bx			; cx = mode number
-		int	VIDEO_BIOS		; make bios call
+		mov	cx, ss:[vesaMode]	; cx = mode number; bx is not
+		int	VIDEO_BIOS		;  kept by every VBE 1.0 BIOS
+		mov	bx, ss:[vesaMode]	;  (Orchid S3 911)
 
 		; since we may be using this driver to support a number of
 		; other resolutions at 8bits/pixel, copy the information 
@@ -482,6 +487,14 @@ endif ; ALLOW_BIG_MOUSE_POINTER
 		mov	ax, cs:[vesaHres][bx]
 		mov	ss:[DriverTable].VDI_hRes, ax
 		mov	ax, ss:[modeInfo].VMI_scanSize	; bytes per scan line
+		tst	ax
+		jnz	haveScanSize
+		; A VBE 1.0 BIOS may leave the field 0 (the Orchid S3 911
+		; does, for mode 103h).  At 8 bits per pixel the BIOS modes
+		; are packed, so a line is as many bytes as it is wide.
+		mov	ax, ss:[DriverTable].VDI_pageW
+		mov	ss:[modeInfo].VMI_scanSize, ax
+haveScanSize:
 		mov	ss:[DriverTable].VDI_bpScan, ax
 
 		; initialize some things about the memory windows.
