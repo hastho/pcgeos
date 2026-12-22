@@ -1,0 +1,1209 @@
+/***********************************************************************
+ *
+ * PROJECT:	GeoTach
+ * FILE:	geotach.goc
+ *
+ * DESCRIPTION:
+ *	Graphics benchmark modelled on application sessions, in the way
+ *	of the WinTach benchmark for Windows 3.1.  Four application tests
+ *	each run a fixed script:
+ *
+ *	    Word processing (GeoWrite)	pages of text with changes of
+ *		font, size, style and alignment; page and line scrolling
+ *	    CAD / draw (GeoDraw)	a drawing of lines, ellipses and
+ *		arcs, a few pattern fills; redraw, zoom and pan
+ *	    Spreadsheet (GeoCalc)	line, area, stacked and bar graphs;
+ *		then the sheet is scrolled a lot
+ *	    Paint			a drawing session with a tool and
+ *		colour change before each object; series of one shape;
+ *		brush strokes
+ *
+ *	A step that scrolls, zooms or redraws goes the full way: the view
+ *	changes, the window system copies what stays visible and sends
+ *	MSG_META_EXPOSED, and this process draws the new part.  The next
+ *	step starts when that drawing is done.  Paint shapes and brush
+ *	strokes are drawn directly into the window.
+ *
+ *	The result of a test is its time and its RPM (relative
+ *	performance measure): the reference time divided by the time,
+ *	scaled by the display bits relative to 800x600 with 256 colours.
+ *	The suffix gives the resolution (A 640x480, B 800x600, C 1024x768,
+ *	D 1280x1024) and the bits per pixel.  The reference times are in
+ *	refTicks[]; INI keys refWord, refCad, refCalc, refPaint (timer
+ *	ticks) replace them.
+ *
+ *	Primitive tests come last: one kind of object again and again
+ *	for PRIM_TICKS.  They show which driver function a change speeds
+ *	up.
+ *
+ *	The report shows in the view and goes to the end of the DOS text
+ *	file GEOTACH.TXT in the DOCUMENT folder.
+ *
+ *	INI file:
+ *	    [geotach]
+ *	    autorun = true	run once after the start, then quit
+ *
+ *	Start it with [ui] execOnStartup for unattended tests.  The
+ *	window must not be covered while the tests run.
+ *
+ ***********************************************************************/
+
+@include <stdapp.goh>
+#include <initfile.h>
+#include <timer.h>
+#include <timedate.h>
+#include <file.h>
+#include <system.h>
+#include <string.h>
+
+#define VIEW_W		480
+#define VIEW_H		360
+#define PRIM_TICKS	120		/* 2 seconds a primitive test */
+#define AUTORUN_DELAY	600		/* 10 seconds for the desktop */
+#define REP_MAX		4096		/* report text */
+#define REP_LINE_H	14
+
+#define WRITE_LINE_H	18
+#define WRITE_PARA	8		/* lines a paragraph */
+#define WRITE_DOC_H	20000
+#define CAD_DOC_W	1440
+#define CAD_DOC_H	1080
+#define CAD_OBJECTS	400
+#define CALC_CELL_W	64
+#define CALC_CELL_H	18
+#define CALC_DOC_W	12800
+#define CALC_DOC_H	9000
+#define PAINT_OBJECTS	60
+#define SHAPES_A_STEP	40
+#define BRUSH_DABS	80
+
+#define BMP8_SIZE	48
+#define BMP1_SIZE	32
+
+enum { T_WORD, T_CAD, T_CALC, T_PAINT, NUM_APP_TESTS };
+
+static const char *const testTitles[NUM_APP_TESTS] = {
+    "Word processing ", "CAD / draw      ", "Spreadsheet     ", "Paint           "
+};
+static const char *const testShort[NUM_APP_TESTS] = {
+    "word  ", "cad   ", "calc  ", "paint "
+};
+static const char *const refKeys[NUM_APP_TESTS] = {
+    "refWord", "refCad", "refCalc", "refPaint"
+};
+
+/*
+ * Reference times in timer ticks: the plain VGA8 driver (VESA 800x600,
+ * 256 colours) on an ISA 386DX-25 without cache, 8 MB, with an ISA
+ * SPEA V7-Mercury (86C928, BIOS 4.01 and V7MERVBE), emulated by 86Box
+ * 6.0 (ASUS ISA-386C), keyboard mouse driver.  RPM 1.00 is that
+ * system: 39.15, 55.93, 44.01 and 33.56 seconds, EC target, 2026-12-23.
+ * Two runs differed by up to 7%; the first zoom of the CAD test (new
+ * font sizes) varies most.
+ */
+static word refTicks[NUM_APP_TESTS] = { 2349, 3356, 2641, 2014 };
+
+/* Scenes: what MSG_META_EXPOSED draws */
+enum { S_RESULTS, S_WRITE, S_CAD, S_CHART, S_CALC, S_PAINT };
+
+/* Actions: one step of a phase */
+enum {
+    A_REDRAW, A_LINE_DOWN, A_LINE_UP, A_PAGE_DOWN, A_PAGE_UP,
+    A_PAGE_RIGHT, A_DIAGONAL, A_PAN, A_ZOOM,
+    A_SHAPES, A_BRUSH			/* drawn directly, no exposure */
+};
+
+typedef struct {
+    const char	*name;
+    byte	test;
+    byte	scene;
+    byte	action;
+    byte	setup;		/* new document bounds, origin, scale */
+    word	steps;
+    dword	param;		/* A_ZOOM: scale factor, WWFixed */
+} Phase;
+
+#define NUM_SHAPES	14
+
+static const Phase phases[] = {
+    { "page down     ", T_WORD, S_WRITE, A_PAGE_DOWN, 1, 10, 0 },
+    { "line down     ", T_WORD, S_WRITE, A_LINE_DOWN, 0, 30, 0 },
+    { "page up       ", T_WORD, S_WRITE, A_PAGE_UP,   0,  5, 0 },
+    { "line up       ", T_WORD, S_WRITE, A_LINE_UP,   0, 10, 0 },
+    { "redraw 100%   ", T_CAD,  S_CAD,   A_REDRAW,    1,  2, 0 },
+    { "zoom 150%     ", T_CAD,  S_CAD,   A_ZOOM,      0,  1, 0x18000L },
+    { "pan 150%      ", T_CAD,  S_CAD,   A_PAN,       0,  4, 0 },
+    { "zoom 200%     ", T_CAD,  S_CAD,   A_ZOOM,      0,  1, 0x20000L },
+    { "pan 200%      ", T_CAD,  S_CAD,   A_PAN,       0,  4, 0 },
+    { "zoom 300%     ", T_CAD,  S_CAD,   A_ZOOM,      0,  1, 0x30000L },
+    { "pan 300%      ", T_CAD,  S_CAD,   A_PAN,       0,  4, 0 },
+    { "zoom 25%      ", T_CAD,  S_CAD,   A_ZOOM,      0,  1, 0x4000L },
+    { "redraw 25%    ", T_CAD,  S_CAD,   A_REDRAW,    0,  2, 0 },
+    { "graphs        ", T_CALC, S_CHART, A_REDRAW,    1, 16, 0 },
+    { "diagonal      ", T_CALC, S_CALC,  A_DIAGONAL,  1, 30, 0 },
+    { "page right    ", T_CALC, S_CALC,  A_PAGE_RIGHT, 0, 5, 0 },
+    { "page down     ", T_CALC, S_CALC,  A_PAGE_DOWN, 0,  5, 0 },
+    { "line down     ", T_CALC, S_CALC,  A_LINE_DOWN, 0, 20, 0 },
+    { "draw session  ", T_PAINT, S_PAINT, A_REDRAW,   1,  4, 0 },
+    { "shapes        ", T_PAINT, S_PAINT, A_SHAPES,   0, NUM_SHAPES, 0 },
+    { "brush strokes ", T_PAINT, S_PAINT, A_BRUSH,    0, 10, 0 }
+};
+#define NUM_PHASES	(sizeof(phases) / sizeof(phases[0]))
+
+/* States of the application tests */
+enum { BS_IDLE, BS_SETUP, BS_WARM, BS_RUN };
+
+enum {
+    P_FILL16, P_FILL100, P_FILLVIEW, P_PAT100, P_XOR100,
+    P_HLINE, P_VLINE, P_LINE, P_TEXT10, P_TEXT24,
+    P_BMP8, P_BMP1, P_BLT100, P_SCROLLV, P_SCROLLH,
+    NUM_PRIMS
+};
+
+static const char *const primNames[NUM_PRIMS] = {
+    "fill 16x16      ", "fill 100x100    ", "fill window     ",
+    "pattern 100x100 ", "xor 100x100     ", "hline 300       ",
+    "vline 300       ", "line diagonal   ", "text 10pt       ",
+    "text 24pt       ", "bitmap 8bit 48  ", "bitmap mono 32  ",
+    "copy 100x100    ", "scroll vertical ", "scroll horiz.   "
+};
+
+static const char text10[] = "The quick brown fox jumps over the lazy dog.";
+static const char text24[] = "GeoTach 24 pt";
+
+/* Text of the word processing pages */
+static const char *const writeText[6] = {
+    "A word processor draws each line with the font of the paragraph.",
+    "When the view scrolls, the window system copies the lines that",
+    "stay visible, and the application draws only the new lines.",
+    "Each change of font, size or style costs time in the kernel,",
+    "and each glyph that is not in the font cache must be built.",
+    "Short lines show how much a single text call costs the driver."
+};
+static const char *const styleRuns[3] = { "Normal text, ", "bold text, ", "italic underlined." };
+
+/* A star with 5 points, coordinates from -100 to 100 */
+static const sword starPts[10][2] = {
+    {0, -100}, {24, -31}, {95, -31}, {38, 12}, {59, 81},
+    {0, 38}, {-59, 81}, {-38, 12}, {-95, -31}, {-24, -31}
+};
+
+static const byte chartColors[2] = { C_BLUE, C_LIGHT_RED };
+
+/* Report text: lines that end in CR LF, in a movable block */
+static MemHandle repBlock;
+static word repSize;
+
+/* Bitmaps for the paint and primitive tests, in a movable block */
+static MemHandle bmpBlock;
+#define BMP8_BYTES	(sizeof(Bitmap) + BMP8_SIZE * BMP8_SIZE)
+#define BMP1_BYTES	(sizeof(Bitmap) + BMP1_SIZE / 8 * BMP1_SIZE)
+
+static Boolean autoQuit;
+static byte scene = S_RESULTS;
+static byte benchState = BS_IDLE;
+static word phase, step, exposures;
+static dword phaseStart;
+static dword phaseTicks[NUM_PHASES];
+static word phaseExposures[NUM_PHASES];
+static WindowHandle benchWin;
+static optr procOptr;
+static sword scrW, scrH, winW, winH;
+static word bitsPerPixel;
+static word reportLines;
+static dword lastProgress;		/* time of the last step */
+static TimerHandle watchTimer;
+static word watchId;
+#define WATCH_TICKS	1800		/* a step that takes 30 s fails */
+#define TIMED_OUT	0xffff
+
+@class GTProcessClass, GenProcessClass;
+@message void MSG_GT_RUN();
+@message void MSG_GT_ARM(word hop = cx);
+@message void MSG_GT_STEP_DONE();
+@message void MSG_GT_PRIMITIVES();
+@message void MSG_GT_WATCHDOG();
+@endc;
+@classdecl GTProcessClass, neverSaved;
+
+@start AppResource;
+@object GenApplicationClass GTApp = {
+    GI_visMoniker = list { @GTTextMoniker };
+    GI_comp = @GTPrimary;
+    gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS) = @GTPrimary;
+}
+@visMoniker GTTextMoniker = "GeoTach";
+@end AppResource;
+
+@start Interface;
+@object GenPrimaryClass GTPrimary = {
+    GI_comp = @GTRun, @GTView;
+    HINT_SIZE_WINDOW_AS_DESIRED;
+}
+@object GenTriggerClass GTRun = {
+    GI_visMoniker = 'R', "Run Tests";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_GT_RUN;
+}
+@object GenViewClass GTView = {
+    GVI_horizAttrs = @default | GVDA_SCROLLABLE;
+    GVI_vertAttrs = @default | GVDA_SCROLLABLE;
+    GVI_docBounds = { 0, 0, VIEW_W, VIEW_H };
+    GVI_content = process;
+    HINT_FIXED_SIZE = { SST_PIXELS | VIEW_W, SST_PIXELS | VIEW_H };
+    ATTR_GEN_VIEW_DOES_NOT_ACCEPT_TEXT_INPUT;
+}
+@end Interface;
+
+/***********************************************************************
+ *		Text output
+ ***********************************************************************/
+
+/* Write n right-aligned in width characters. */
+static char *PutNum(char *p, dword n, word width)
+{
+    char tmp[10];
+    word i = 0;
+
+    do { tmp[i++] = '0' + (char)(n % 10); n /= 10; } while (n);
+    for ( ; width > i; width--) *p++ = ' ';
+    while (i) *p++ = tmp[--i];
+    return p;
+}
+
+static char *Put2(char *p, word n)
+{
+    *p++ = '0' + n / 10;
+    *p++ = '0' + n % 10;
+    return p;
+}
+
+static char *PutStr(char *p, const char *s)
+{
+    while (*s) *p++ = *s++;
+    return p;
+}
+
+/* Write a value in hundredths as "int.frac". */
+static char *PutHundredths(char *p, dword v, word width)
+{
+    p = PutNum(p, v / 100, width);
+    *p++ = '.';
+    return Put2(p, (word)(v % 100));
+}
+
+/* Copy an INI string, or "-" if there is none. */
+static char *PutIni(char *p, const char *cat, const char *key)
+{
+    char buf[40];
+    word size;
+
+    if (InitFileReadStringBuffer(cat, key, buf, sizeof(buf), &size)) {
+	buf[0] = '-'; buf[1] = 0;
+    }
+    return PutStr(p, buf);
+}
+
+static void AddLine(const char *s)
+{
+    word n = strlen(s);
+    char *p;
+
+    if (!repBlock) {
+	repBlock = MemAlloc(REP_MAX, HF_SWAPABLE, 0);
+	if (!repBlock) return;
+    }
+    if (repSize + n + 2 > REP_MAX) return;
+    p = MemLock(repBlock);
+    memcpy(p + repSize, s, n);
+    p[repSize + n] = '\r';
+    p[repSize + n + 1] = '\n';
+    repSize += n + 2;
+    reportLines++;
+    MemUnlock(repBlock);
+}
+
+/* Letter of the resolution, as in WinTach. */
+static char ResLetter(void)
+{
+    switch (scrW) {
+	case 640:  return 'A';
+	case 800:  return 'B';
+	case 1024: return 'C';
+	case 1280: return 'D';
+    }
+    return '?';
+}
+
+static char *PutSuffix(char *p)
+{
+    *p++ = ResLetter();
+    return PutNum(p, bitsPerPixel, 0);
+}
+
+/* Screen size and colour depth */
+static void GetDisplay(void)
+{
+    GenGupScreenInfo si;
+    Rectangle r;
+    DisplayScheme ds;
+
+    scrW = scrH = 0;
+    if (@call GTApp::MSG_GEN_GUP_QUERY_FOR_SCREEN(&si, GUQT_SCREEN)) {
+	WinGetWinScreenBounds(si.GGSI_window, &r);
+	scrW = r.R_right - r.R_left + 1;
+	scrH = r.R_bottom - r.R_top + 1;
+    }
+    @call GTApp::MSG_GEN_APPLICATION_GET_DISPLAY_SCHEME(&ds);
+    switch (ds.DS_displayType & DT_DISP_CLASS) {
+	case DC_GRAY_1:  bitsPerPixel = 1; break;
+	case DC_COLOR_2: bitsPerPixel = 2; break;
+	case DC_COLOR_4: bitsPerPixel = 4; break;
+	case DC_COLOR_8: bitsPerPixel = 8; break;
+	case DC_CF_RGB:  bitsPerPixel = 24; break;
+	default:	 bitsPerPixel = 0; break;
+    }
+}
+
+/***********************************************************************
+ *		Report
+ ***********************************************************************/
+
+static void MakeReport(void)
+{
+    TimerDateAndTime now;
+    char buf[100], *p;
+    dword ticks[NUM_APP_TESTS], scale, rpm, sum = 0;
+    word i, t, numRpm = 0, ref;
+    Boolean failed[NUM_APP_TESTS];
+
+    if (repBlock) { MemFree(repBlock); repBlock = 0; }
+    repSize = reportLines = 0;
+
+    TimerGetDateAndTime(&now);
+    p = PutStr(buf, "GeoTach 1.0  ");
+    p = PutNum(p, now.TDAT_year, 4);  *p++ = '-';
+    p = Put2(p, now.TDAT_month);      *p++ = '-';
+    p = Put2(p, now.TDAT_day);        *p++ = ' ';
+    p = Put2(p, now.TDAT_hours);      *p++ = ':';
+    p = Put2(p, now.TDAT_minutes);
+    *p = 0;
+    AddLine(buf);
+
+    p = PutStr(buf, "Processor ");
+    switch (SGC_PROCESSOR(SysGetConfig())) {
+	case SPT_80386: p = PutStr(p, "386"); break;
+	case SPT_80486: p = PutStr(p, "486+"); break;
+	default:	p = PutStr(p, "286-"); break;
+    }
+    p = PutStr(p, ", display ");
+    p = PutNum(p, scrW, 0); *p++ = 'x';
+    p = PutNum(p, scrH, 0);
+    p = PutStr(p, ", ");
+    p = PutNum(p, bitsPerPixel, 0);
+    p = PutStr(p, " bits per pixel (");
+    p = PutSuffix(p);
+    *p++ = ')'; *p = 0;
+    AddLine(buf);
+
+    p = PutStr(buf, "Driver ");
+    p = PutIni(p, "screen 0", "driver");
+    p = PutStr(p, ", s3Acceleration ");
+    p = PutIni(p, "screen0", "s3Acceleration");
+    *p = 0;
+    AddLine(buf);
+    AddLine("");
+
+    /* display bits relative to 800x600 with 8 bits, in 1/1000 */
+    scale = (dword)scrW * scrH / 480 * bitsPerPixel / 8;
+    for (t = 0; t < NUM_APP_TESTS; t++) { ticks[t] = 0; failed[t] = FALSE; }
+    for (i = 0; i < NUM_PHASES; i++) {
+	ticks[phases[i].test] += phaseTicks[i];
+	if (phaseExposures[i] == TIMED_OUT) failed[phases[i].test] = TRUE;
+    }
+    for (t = 0; t < NUM_APP_TESTS; t++) {
+	ref = refTicks[t];
+	InitFileReadInteger("geotach", refKeys[t], &ref);
+	p = PutStr(buf, testTitles[t]);
+	p = PutHundredths(p, ticks[t] * 100 / 60, 4);
+	p = PutStr(p, " s   RPM ");
+	if (ref && ticks[t] && !failed[t]) {
+	    rpm = (dword)ref * 1000 / ticks[t] * scale / 10000;
+	    sum += rpm; numRpm++;
+	    p = PutHundredths(p, rpm, 3);
+	} else {
+	    p = PutStr(p, "   -  ");
+	}
+	p = PutStr(p, " / ");
+	p = PutSuffix(p);
+	*p = 0;
+	AddLine(buf);
+    }
+    p = PutStr(buf, "Overall                     RPM ");
+    if (numRpm == NUM_APP_TESTS) {
+	p = PutHundredths(p, sum / NUM_APP_TESTS, 3);
+    } else {
+	p = PutStr(p, "   -  ");
+    }
+    p = PutStr(p, " / ");
+    p = PutSuffix(p);
+    *p = 0;
+    AddLine(buf);
+    AddLine("");
+
+    AddLine("Steps of the application tests:");
+    for (i = 0; i < NUM_PHASES; i++) {
+	p = PutStr(buf, testShort[phases[i].test]);
+	p = PutStr(p, phases[i].name);
+	p = PutNum(p, phases[i].steps, 4);
+	p = PutStr(p, " x ");
+	p = PutHundredths(p, phaseTicks[i] * 166667L / 100 / phases[i].steps, 6);
+	p = PutStr(p, " ms");
+	if (phaseExposures[i] == TIMED_OUT) {
+	    p = PutStr(p, "  TIMEOUT");
+	} else if (phases[i].action < A_SHAPES && phaseExposures[i] != phases[i].steps) {
+	    p = PutStr(p, "  (exposures ");
+	    p = PutNum(p, phaseExposures[i], 0);
+	    *p++ = ')';
+	}
+	*p = 0;
+	AddLine(buf);
+    }
+    AddLine("");
+    AddLine("Primitives, time per operation:");
+}
+
+/* Append the report to DOCUMENT\GEOTACH.TXT. */
+static void WriteReport(void)
+{
+    FileHandle fh;
+    char *p;
+
+    if (!repBlock) return;
+    FilePushDir();
+    FileSetStandardPath(SP_DOCUMENT);
+    fh = FileCreate("GEOTACH.TXT",
+		    FCF_NATIVE | FILE_CREATE_NO_TRUNCATE | FILE_ACCESS_W
+		    | FILE_DENY_W, FILE_ATTR_NORMAL);
+    if (fh) {
+	FilePos(fh, 0, FILE_POS_END);
+	p = MemLock(repBlock);
+	FileWrite(fh, p, repSize, FALSE);
+	MemUnlock(repBlock);
+	FileWrite(fh, "\r\n", 2, FALSE);
+	FileClose(fh, FALSE);
+    }
+    FilePopDir();
+}
+
+static void DrawResults(GStateHandle gs, const Rectangle *r)
+{
+    char *p, *end, *e;
+    sword y = 4;
+
+    if (!repBlock) return;
+    GrSetFont(gs, FID_BISON, MakeWWFixed(12));
+    p = MemLock(repBlock);
+    end = p + repSize;
+    while (p < end) {
+	for (e = p; e < end && *e != '\r'; e++) ;
+	if (y + REP_LINE_H >= r->R_top && y <= r->R_bottom && e > p) {
+	    GrDrawText(gs, 8, y, p, e - p);
+	}
+	y += REP_LINE_H;
+	p = e + 2;
+    }
+    MemUnlock(repBlock);
+}
+
+/***********************************************************************
+ *		Scenes
+ ***********************************************************************/
+
+#pragma code_seg("GTScene_TEXT")
+
+static word seed;
+
+static word Rand(word range)
+{
+    seed = seed * 25173 + 13849;
+    return (seed >> 4) % range;
+}
+
+static word CountSpaces(const char *s)
+{
+    word n = 0;
+    while (*s) if (*s++ == ' ') n++;
+    return n;
+}
+
+/* Word processing page.  The kind of paragraph changes font, size,
+ * style and alignment. */
+static void DrawWrite(GStateHandle gs, const Rectangle *r)
+{
+    sword i, y, x, w, para, line;
+    word k, sp;
+    const char *s;
+    static const byte sizes[3] = { 10, 12, 14 };
+
+    for (i = r->R_top / WRITE_LINE_H; i <= r->R_bottom / WRITE_LINE_H; i++) {
+	y = i * WRITE_LINE_H;
+	para = i / WRITE_PARA;
+	line = i % WRITE_PARA;
+	s = writeText[i % 6];
+	if (line == WRITE_PARA - 1) {		/* rule between paragraphs */
+	    GrSetLineColor(gs, CF_INDEX, C_DARK_GRAY, 0, 0);
+	    GrDrawHLine(gs, 24, y + WRITE_LINE_H / 2, VIEW_W - 24);
+	    continue;
+	}
+	switch (para & 3) {
+	case 0:				/* left aligned, size changes */
+	    GrSetFont(gs, FID_DTC_URW_ROMAN, MakeWWFixed(sizes[para % 3]));
+	    GrSetTextStyle(gs, 0, TS_BOLD | TS_ITALIC | TS_UNDERLINE);
+	    GrDrawText(gs, 24, y, s, 0);
+	    break;
+	case 1:				/* styles change in the line */
+	    GrSetFont(gs, FID_DTC_URW_ROMAN, MakeWWFixed(12));
+	    x = 24;
+	    for (k = 0; k < 3; k++) {
+		GrSetTextStyle(gs, (k == 1) ? TS_BOLD :
+			       (k == 2) ? (TS_ITALIC | TS_UNDERLINE) : 0,
+			       TS_BOLD | TS_ITALIC | TS_UNDERLINE);
+		GrDrawText(gs, x, y, styleRuns[k], 0);
+		x += GrTextWidth(gs, styleRuns[k], 0);
+	    }
+	    break;
+	case 2:				/* centred, narrow margins */
+	    GrSetFont(gs, FID_DTC_URW_SANS, MakeWWFixed(11));
+	    GrSetTextStyle(gs, 0, TS_BOLD | TS_ITALIC | TS_UNDERLINE);
+	    w = GrTextWidth(gs, s, 0);
+	    GrDrawText(gs, (VIEW_W - w) / 2, y, s, 0);
+	    break;
+	case 3:				/* justified */
+	    GrSetFont(gs, FID_DTC_URW_SANS, MakeWWFixed(10));
+	    GrSetTextStyle(gs, 0, TS_BOLD | TS_ITALIC | TS_UNDERLINE);
+	    w = GrTextWidth(gs, s, 0);
+	    sp = CountSpaces(s);
+	    if (line < WRITE_PARA - 2 && sp && w < VIEW_W - 48) {
+		GrSetTextSpacePad(gs, ((dword)(VIEW_W - 48 - w) << 16) / sp);
+	    }
+	    GrDrawText(gs, 24, y, s, 0);
+	    GrSetTextSpacePad(gs, 0);
+	    break;
+	}
+    }
+}
+
+/* CAD drawing: a display list made from a fixed seed.  Only objects in
+ * the update region are drawn. */
+static void DrawCad(GStateHandle gs, const Rectangle *r)
+{
+    word k, kind;
+    sword x, y, w, h, l, t, rt, b;
+    static const byte layerColors[4] = { C_BLACK, C_BLUE, C_RED, C_GREEN };
+
+    seed = 7;
+    GrSetFont(gs, FID_DTC_URW_SANS, MakeWWFixed(10));
+    for (k = 0; k < CAD_OBJECTS; k++) {
+	kind = Rand(20);
+	x = Rand(CAD_DOC_W - 160) + 80; y = Rand(CAD_DOC_H - 160) + 80;
+	w = Rand(160) - 80;		 h = Rand(160) - 80;
+	if (kind >= 10) { w = (w < 0) ? -w : w; h = (h < 0) ? -h : h; w += 8; h += 8; }
+	l = (w < 0) ? x + w : x;  rt = (w < 0) ? x : x + w;
+	t = (h < 0) ? y + h : y;  b = (h < 0) ? y : y + h;
+	if (rt < r->R_left || l > r->R_right || b < r->R_top || t > r->R_bottom) {
+	    continue;
+	}
+	GrSetLineColor(gs, CF_INDEX, layerColors[k / 100], 0, 0);
+	if (kind < 10) {
+	    GrDrawLine(gs, x, y, x + w, y + h);
+	} else if (kind < 15) {
+	    GrDrawEllipse(gs, x, y, x + w, y + h);
+	} else if (kind == 15) {
+	    GrDrawArc(gs, x, y, x + w, y + h, 0, 180, ACT_OPEN);
+	} else if (kind == 16) {
+	    GrDrawRect(gs, x, y, x + w, y + h);
+	} else if (kind == 17) {
+	    GrSetAreaColor(gs, CF_INDEX, layerColors[k / 100], 0, 0);
+	    GrSetAreaMaskSys(gs, SDM_12_5);
+	    GrFillRect(gs, x, y, x + w, y + h);
+	    GrDrawRect(gs, x, y, x + w, y + h);
+	} else if (kind == 18) {
+	    GrSetAreaColor(gs, CF_INDEX, layerColors[k / 100], 0, 0);
+	    GrSetAreaMaskSys(gs, SDM_25);
+	    GrFillEllipse(gs, x, y, x + w, y + h);
+	    GrDrawEllipse(gs, x, y, x + w, y + h);
+	} else {
+	    GrSetTextColor(gs, CF_INDEX, layerColors[k / 100], 0, 0);
+	    GrDrawText(gs, x, y, "Part A-12", 0);
+	}
+    }
+    GrSetAreaMaskSys(gs, SDM_100);
+}
+
+#define CH_L	60
+#define CH_R	460
+#define CH_T	50
+#define CH_B	300
+#define CH_N	12
+
+/* Value of series s in month m for graph type g, 0 to 100 */
+static word ChartValue(word g, word s, word m)
+{
+    return (word)((m * (17 + s * 11) + g * 23 + s * 31) % 70 + 20 + s * 5) % 101;
+}
+
+/* Spreadsheet graph: line, area, stacked area or bar, as g changes. */
+static void DrawChart(GStateHandle gs, word g)
+{
+    word m, s, v;
+    sword x, y, x0, bw;
+    Point pts[CH_N + 2];
+    char buf[4];
+    static const char *const titles[4] = {
+	"Line graph: sales", "Area graph: sales",
+	"Stacked area graph: sales vs. costs", "Bar graph: sales"
+    };
+
+    GrSetFont(gs, FID_DTC_URW_ROMAN, MakeWWFixed(14));
+    GrSetTextStyle(gs, TS_BOLD, 0);
+    GrSetTextColor(gs, CF_INDEX, C_BLACK, 0, 0);
+    GrDrawText(gs, CH_L, 12, titles[g], 0);
+    GrSetTextStyle(gs, 0, TS_BOLD);
+
+    /* grid and axes */
+    GrSetLineColor(gs, CF_INDEX, C_LIGHT_GRAY, 0, 0);
+    for (v = 1; v <= 4; v++) {
+	y = CH_B - (CH_B - CH_T) * v / 4;
+	GrDrawHLine(gs, CH_L, y, CH_R);
+    }
+    GrSetLineColor(gs, CF_INDEX, C_BLACK, 0, 0);
+    GrDrawHLine(gs, CH_L, CH_B, CH_R);
+    GrDrawVLine(gs, CH_L, CH_T, CH_B);
+    GrSetFont(gs, FID_DTC_URW_SANS, MakeWWFixed(10));
+    for (m = 0; m < CH_N; m++) {
+	PutNum(buf, m + 1, 2)[0] = 0;
+	GrDrawText(gs, CH_L + 8 + m * (CH_R - CH_L) / CH_N, CH_B + 6, buf, 0);
+    }
+
+    for (s = 0; s < 2; s++) {
+	GrSetAreaColor(gs, CF_INDEX, chartColors[s], 0, 0);
+	GrSetLineColor(gs, CF_INDEX, chartColors[s], 0, 0);
+	for (m = 0; m < CH_N; m++) {
+	    v = ChartValue(g, s, m);
+	    if (g == 2) {		/* stacked percent */
+		v = (s == 0) ? v * 100 / (v + ChartValue(g, 1, m)) : 100;
+	    }
+	    pts[m].P_x = CH_L + 16 + m * (CH_R - CH_L - 32) / (CH_N - 1);
+	    pts[m].P_y = CH_B - (sword)((dword)(CH_B - CH_T) * v / 100);
+	}
+	switch (g) {
+	case 0:
+	    for (m = 1; m < CH_N; m++) {
+		GrDrawLine(gs, pts[m - 1].P_x, pts[m - 1].P_y,
+			   pts[m].P_x, pts[m].P_y);
+	    }
+	    break;
+	case 1:
+	case 2:
+	    pts[CH_N].P_x = pts[CH_N - 1].P_x;  pts[CH_N].P_y = CH_B;
+	    pts[CH_N + 1].P_x = pts[0].P_x;     pts[CH_N + 1].P_y = CH_B;
+	    if (g == 2 && s == 1) {
+		/* top part: draw it first would hide the other; the
+		 * second series fills from its line to the top */
+		pts[CH_N].P_y = pts[CH_N + 1].P_y = CH_T;
+	    }
+	    GrFillPolygon(gs, ODD_EVEN, pts, CH_N + 2);
+	    GrSetLineColor(gs, CF_INDEX, C_BLACK, 0, 0);
+	    GrDrawPolygon(gs, pts, CH_N + 2);
+	    break;
+	case 3:
+	    bw = (CH_R - CH_L) / CH_N / 3;
+	    for (m = 0; m < CH_N; m++) {
+		x0 = CH_L + 4 + m * (CH_R - CH_L) / CH_N + s * bw;
+		GrFillRect(gs, x0, pts[m].P_y, x0 + bw, CH_B);
+		GrSetLineColor(gs, CF_INDEX, C_BLACK, 0, 0);
+		GrDrawRect(gs, x0, pts[m].P_y, x0 + bw, CH_B);
+	    }
+	    break;
+	}
+	/* legend */
+	x = CH_L + s * 150;
+	GrFillRect(gs, x, CH_B + 26, x + 12, CH_B + 38);
+	GrDrawText(gs, x + 18, CH_B + 25, s ? "Costs" : "Sales", 0);
+    }
+}
+
+static void DrawCalc(GStateHandle gs, const Rectangle *r)
+{
+    sword c, row, c0, c1, r0, r1;
+    char buf[12], *p;
+
+    c0 = r->R_left / CALC_CELL_W;  c1 = r->R_right / CALC_CELL_W;
+    r0 = r->R_top / CALC_CELL_H;   r1 = r->R_bottom / CALC_CELL_H;
+    GrSetLineColor(gs, CF_INDEX, C_LIGHT_GRAY, 0, 0);
+    for (c = c0; c <= c1 + 1; c++) {
+	GrDrawVLine(gs, c * CALC_CELL_W, r->R_top, r->R_bottom);
+    }
+    for (row = r0; row <= r1 + 1; row++) {
+	GrDrawHLine(gs, r->R_left, row * CALC_CELL_H, r->R_right);
+    }
+    GrSetFont(gs, FID_DTC_URW_SANS, MakeWWFixed(10));
+    for (row = r0; row <= r1; row++) {
+	for (c = c0; c <= c1; c++) {
+	    p = PutHundredths(buf, ((dword)row * 3701 + (dword)c * 1013) % 100000L, 0);
+	    GrDrawText(gs, c * CALC_CELL_W + 4, row * CALC_CELL_H + 3,
+		       buf, p - buf);
+	}
+    }
+}
+
+static void Star(GStateHandle gs, sword x, sword y, sword rad, Boolean fill)
+{
+    Point pts[10];
+    word i;
+
+    for (i = 0; i < 10; i++) {
+	pts[i].P_x = x + starPts[i][0] * rad / 100;
+	pts[i].P_y = y + starPts[i][1] * rad / 100;
+    }
+    if (fill) {
+	GrFillPolygon(gs, ODD_EVEN, pts, 10);
+    } else {
+	GrDrawPolygon(gs, pts, 10);
+    }
+}
+
+/* One paint shape of kind k at x, y with size w, h */
+static void PaintShape(GStateHandle gs, word k, sword x, sword y, sword w, sword h,
+		       byte *bmp)
+{
+    switch (k) {
+    case 0:  GrDrawRect(gs, x, y, x + w, y + h); break;
+    case 1:  GrFillRect(gs, x, y, x + w, y + h); break;
+    case 2:  GrDrawEllipse(gs, x, y, x + w, y + h); break;
+    case 3:  GrFillEllipse(gs, x, y, x + w, y + h); break;
+    case 4:  Star(gs, x + w / 2, y + h / 2, w / 2, FALSE); break;
+    case 5:  Star(gs, x + w / 2, y + h / 2, w / 2, TRUE); break;
+    case 6:  GrDrawArc(gs, x, y, x + w, y + h, 30, 240, ACT_OPEN); break;
+    case 7:  GrDrawArc(gs, x, y, x + w, y + h, 30, 240, ACT_CHORD); break;
+    case 8:  GrFillArc(gs, x, y, x + w, y + h, 30, 240, ACT_CHORD); break;
+    case 9:  GrDrawArc(gs, x, y, x + w, y + h, 30, 300, ACT_PIE); break;
+    case 10: GrFillArc(gs, x, y, x + w, y + h, 30, 300, ACT_PIE); break;
+    case 11: GrDrawRoundRect(gs, x, y, x + w, y + h, 8); break;
+    case 12: GrFillRoundRect(gs, x, y, x + w, y + h, 8); break;
+    default:
+	if (bmp) GrDrawBitmap(gs, x, y, (Bitmap *)bmp, 0);
+	break;
+    }
+}
+
+/* Paint drawing session: a tool and colour change before each object */
+static void DrawPaint(GStateHandle gs)
+{
+    word k;
+    sword x, y, w, h;
+    byte *bmp = bmpBlock ? MemLock(bmpBlock) : 0;
+
+    seed = 3;
+    GrSetFont(gs, FID_DTC_URW_ROMAN, MakeWWFixed(18));
+    for (k = 0; k < PAINT_OBJECTS; k++) {
+	x = Rand(VIEW_W - 80); y = Rand(VIEW_H - 80);
+	w = 16 + Rand(64);     h = 16 + Rand(64);
+	GrSetAreaColor(gs, CF_INDEX, Rand(16), 0, 0);
+	GrSetLineColor(gs, CF_INDEX, Rand(16), 0, 0);
+	GrSetLineWidth(gs, MakeWWFixed(1 + Rand(3)));
+	if (k % 15 == 14) {
+	    GrSetTextColor(gs, CF_INDEX, Rand(16), 0, 0);
+	    GrDrawText(gs, x, y, "Paint", 0);
+	} else {
+	    PaintShape(gs, Rand(NUM_SHAPES), x, y, w, h, bmp);
+	}
+    }
+    GrSetLineWidth(gs, MakeWWFixed(1));
+    if (bmp) MemUnlock(bmpBlock);
+}
+
+/***********************************************************************
+ *		Application tests
+ ***********************************************************************/
+
+#pragma code_seg("GTRun_TEXT")
+
+/* Ask the view to send MSG_GT_ARM back when it has done all the
+ * messages before it. */
+static void SendArm(word hop)
+{
+    EventHandle ev = @record procOptr::MSG_GT_ARM(hop);
+    @send GTView::MSG_META_DISPATCH_EVENT(ev, 0);
+}
+
+static void StartPhase(void)
+{
+    const Phase *ph = &phases[phase];
+
+    scene = ph->scene;
+    benchState = BS_SETUP;
+    if (ph->setup) {
+	@send GTView::MSG_GEN_VIEW_SET_SCALE_FACTOR(0, 0, SVT_AROUND_UPPER_LEFT,
+						    0x10000L, 0x10000L);
+	switch (scene) {
+	case S_WRITE:
+	    @send GTView::MSG_GEN_VIEW_SET_DOC_BOUNDS(WRITE_DOC_H, VIEW_W, 0, 0);
+	    @send GTView::MSG_GEN_VIEW_SET_INCREMENT(WRITE_LINE_H, 16);
+	    break;
+	case S_CAD:
+	    @send GTView::MSG_GEN_VIEW_SET_DOC_BOUNDS(CAD_DOC_H, CAD_DOC_W, 0, 0);
+	    @send GTView::MSG_GEN_VIEW_SET_INCREMENT(32, 32);
+	    break;
+	case S_CALC:
+	    @send GTView::MSG_GEN_VIEW_SET_DOC_BOUNDS(CALC_DOC_H, CALC_DOC_W, 0, 0);
+	    @send GTView::MSG_GEN_VIEW_SET_INCREMENT(CALC_CELL_H, CALC_CELL_W);
+	    break;
+	default:
+	    @send GTView::MSG_GEN_VIEW_SET_DOC_BOUNDS(VIEW_H, VIEW_W, 0, 0);
+	    break;
+	}
+	@send GTView::MSG_GEN_VIEW_SET_ORIGIN(0, 0);
+    }
+    SendArm(0);
+}
+
+/* Paint shapes and brush strokes go directly into the window. */
+static void DrawDirect(void)
+{
+    GStateHandle gs = GrCreateState(benchWin);
+    byte *bmp;
+    word j;
+    sword x, y;
+
+    if (phases[phase].action == A_SHAPES) {
+	bmp = bmpBlock ? MemLock(bmpBlock) : 0;
+	seed = 11 + step;
+	for (j = 0; j < SHAPES_A_STEP; j++) {
+	    GrSetAreaColor(gs, CF_INDEX, 1 + j % 15, 0, 0);
+	    GrSetLineColor(gs, CF_INDEX, 1 + (j + 7) % 15, 0, 0);
+	    PaintShape(gs, step, Rand(VIEW_W - 72), Rand(VIEW_H - 72),
+		       24 + Rand(48), 24 + Rand(48), bmp);
+	}
+	if (bmp) MemUnlock(bmpBlock);
+    } else {
+	GrSetAreaColor(gs, CF_INDEX, 1 + step % 15, 0, 0);
+	for (j = 0; j < BRUSH_DABS; j++) {
+	    x = 20 + j * 5;
+	    y = 40 + (j * 7 + step * 30) % 260;
+	    GrFillEllipse(gs, x, y, x + 12, y + 12);
+	}
+    }
+    GrDestroyState(gs);
+    @send, forceQueue procOptr::MSG_GT_STEP_DONE();
+}
+
+static void DoAction(void)
+{
+    const Phase *ph = &phases[phase];
+
+    switch (ph->action) {
+    case A_REDRAW:	@send GTView::MSG_GEN_VIEW_REDRAW_CONTENT(); break;
+    case A_LINE_DOWN:	@send GTView::MSG_GEN_VIEW_SCROLL_DOWN(); break;
+    case A_LINE_UP:	@send GTView::MSG_GEN_VIEW_SCROLL_UP(); break;
+    case A_PAGE_DOWN:	@send GTView::MSG_GEN_VIEW_SCROLL_PAGE_DOWN(); break;
+    case A_PAGE_UP:	@send GTView::MSG_GEN_VIEW_SCROLL_PAGE_UP(); break;
+    case A_PAGE_RIGHT:	@send GTView::MSG_GEN_VIEW_SCROLL_PAGE_RIGHT(); break;
+    case A_DIAGONAL:
+	@send GTView::MSG_GEN_VIEW_SCROLL(CALC_CELL_H, CALC_CELL_W);
+	break;
+    case A_PAN:				/* right, down, left, up */
+	switch (step & 3) {
+	case 0: @send GTView::MSG_GEN_VIEW_SCROLL_PAGE_RIGHT(); break;
+	case 1: @send GTView::MSG_GEN_VIEW_SCROLL_PAGE_DOWN(); break;
+	case 2: @send GTView::MSG_GEN_VIEW_SCROLL_PAGE_LEFT(); break;
+	case 3: @send GTView::MSG_GEN_VIEW_SCROLL_PAGE_UP(); break;
+	}
+	break;
+    case A_ZOOM:
+	@send GTView::MSG_GEN_VIEW_SET_SCALE_FACTOR(0, 0, SVT_AROUND_UPPER_LEFT,
+						    ph->param, ph->param);
+	break;
+    default:
+	DrawDirect();
+	break;
+    }
+}
+
+static void InitBitmaps(void)
+{
+    byte *p;
+    Bitmap *b;
+    word i;
+
+    if (bmpBlock) return;
+    bmpBlock = MemAlloc(BMP8_BYTES + BMP1_BYTES, HF_SWAPABLE, 0);
+    if (!bmpBlock) return;
+    p = MemLock(bmpBlock);
+    b = (Bitmap *)p;
+    b->B_width = b->B_height = BMP8_SIZE;
+    b->B_compact = BMC_UNCOMPACTED;
+    b->B_type = BMF_8BIT;
+    for (i = 0; i < BMP8_SIZE * BMP8_SIZE; i++) {
+	p[sizeof(Bitmap) + i] = (byte)((i / BMP8_SIZE) ^ (i % BMP8_SIZE));
+    }
+    p += BMP8_BYTES;
+    b = (Bitmap *)p;
+    b->B_width = b->B_height = BMP1_SIZE;
+    b->B_compact = BMC_UNCOMPACTED;
+    b->B_type = BMF_MONO;
+    for (i = 0; i < BMP1_SIZE / 8 * BMP1_SIZE; i++) {
+	p[sizeof(Bitmap) + i] = (i & 4) ? 0x3c : 0xc3;
+    }
+    MemUnlock(bmpBlock);
+}
+
+static void NextPhase(void)
+{
+    if (++phase < NUM_PHASES) {
+	StartPhase();
+    } else {
+	benchState = BS_IDLE;
+	TimerStop(watchTimer, watchId);
+	@send, forceQueue procOptr::MSG_GT_PRIMITIVES();
+    }
+}
+
+static void StepDone(void)
+{
+    lastProgress = TimerGetCount();
+    if (benchState == BS_WARM) {
+	benchState = BS_RUN;
+	step = exposures = 0;
+	phaseStart = TimerGetCount();
+	DoAction();
+    } else if (benchState == BS_RUN) {
+	if (++step < phases[phase].steps) {
+	    DoAction();
+	    return;
+	}
+	phaseTicks[phase] = TimerGetCount() - phaseStart;
+	phaseExposures[phase] = exposures;
+	NextPhase();
+    }
+}
+
+/* A step that never ends (a scroll that cannot move gives no exposure)
+ * must not stop the run.  The phase is marked and the next one starts. */
+@method GTProcessClass, MSG_GT_WATCHDOG
+{
+    if (benchState == BS_IDLE ||
+	TimerGetCount() - lastProgress < WATCH_TICKS) {
+	return;
+    }
+    phaseTicks[phase] = 0;
+    phaseExposures[phase] = TIMED_OUT;
+    lastProgress = TimerGetCount();
+    NextPhase();
+}
+
+@method GTProcessClass, MSG_GT_RUN
+{
+    if (benchState != BS_IDLE) return;
+    benchWin = @call GTView::MSG_GEN_VIEW_GET_WINDOW();
+    if (!benchWin) return;
+    procOptr = oself;
+    GetDisplay();
+    InitBitmaps();
+    phase = 0;
+    lastProgress = TimerGetCount();
+    watchTimer = TimerStart(TIMER_EVENT_CONTINUAL, oself, 120,
+			    MSG_GT_WATCHDOG, 120, &watchId);
+    StartPhase();
+}
+
+/* The view has done the set-up.  Two hops, so that a message the view
+ * queues for itself on the way is done as well.  Then the scene is
+ * drawn once; the steps start after that drawing. */
+@method GTProcessClass, MSG_GT_ARM
+{
+    if (benchState != BS_SETUP) return;
+    if (hop == 0) {
+	SendArm(1);
+	return;
+    }
+    benchState = BS_WARM;
+    @send GTView::MSG_GEN_VIEW_REDRAW_CONTENT();
+}
+
+@method GTProcessClass, MSG_GT_STEP_DONE
+{
+    StepDone();
+}
+
+@method GTProcessClass, MSG_META_EXPOSED
+{
+    GStateHandle gs;
+    Rectangle r;
+
+    gs = GrCreateState(win);
+    GrBeginUpdate(gs);
+    GrGetMaskBounds(gs, &r);
+    switch (scene) {
+	case S_WRITE:	DrawWrite(gs, &r); break;
+	case S_CAD:	DrawCad(gs, &r); break;
+	case S_CHART:	DrawChart(gs, (benchState == BS_RUN ? step + 1 : 0) & 3);
+			break;
+	case S_CALC:	DrawCalc(gs, &r); break;
+	case S_PAINT:	DrawPaint(gs); break;
+	default:	DrawResults(gs, &r); break;
+    }
+    GrEndUpdate(gs);
+    GrDestroyState(gs);
+
+    if (benchState == BS_RUN) exposures++;
+    if (benchState == BS_WARM ||
+	(benchState == BS_RUN && phases[phase].action < A_SHAPES)) {
+	StepDone();
+    }
+}
+
+/***********************************************************************
+ *		Primitive tests
+ ***********************************************************************/
+
+/* Set the GState for test t. */
+static void Prep(GStateHandle gs, word t)
+{
+    GrSetMixMode(gs, (t == P_XOR100) ? MM_XOR : MM_COPY);
+    GrSetAreaMaskSys(gs, (t == P_PAT100) ? SDM_50 : SDM_100);
+    GrSetFont(gs, (t == P_TEXT24) ? FID_DTC_URW_ROMAN : FID_BERKELEY,
+	      MakeWWFixed((t == P_TEXT24) ? 24 : 10));
+}
+
+/* A position from 0 to range-1 that changes with each operation. */
+#define POS(i, st, range)	((sword)(((i) * (st)) % (range)))
+
+static void DoOp(GStateHandle gs, word t, word i, byte *bmp)
+{
+    sword x, y;
+    word c = (i & 15);
+
+    switch (t) {
+    case P_FILL16:
+	x = POS(i, 37, winW - 16); y = POS(i, 23, winH - 16);
+	GrSetAreaColor(gs, CF_INDEX, c, 0, 0);
+	GrFillRect(gs, x, y, x + 16, y + 16);
+	break;
+    case P_FILL100:
+    case P_PAT100:
+    case P_XOR100:
+	x = POS(i, 37, winW - 100); y = POS(i, 23, winH - 100);
+	GrSetAreaColor(gs, CF_INDEX, c, 0, 0);
+	GrFillRect(gs, x, y, x + 100, y + 100);
+	break;
+    case P_FILLVIEW:
+	GrSetAreaColor(gs, CF_INDEX, c, 0, 0);
+	GrFillRect(gs, 0, 0, winW, winH);
+	break;
+    case P_HLINE:
+	GrSetLineColor(gs, CF_INDEX, c, 0, 0);
+	GrDrawHLine(gs, 20, POS(i, 7, winH), 320);
+	break;
+    case P_VLINE:
+	GrSetLineColor(gs, CF_INDEX, c, 0, 0);
+	GrDrawVLine(gs, POS(i, 7, winW), 20, 320);
+	break;
+    case P_LINE:
+	x = POS(i, 7, winW - 200);
+	GrSetLineColor(gs, CF_INDEX, c, 0, 0);
+	GrDrawLine(gs, x, 0, x + 200, winH - 1);
+	break;
+    case P_TEXT10:
+	GrSetTextColor(gs, CF_INDEX, c, 0, 0);
+	GrDrawText(gs, POS(i, 11, 120), POS(i, 13, winH - 14), text10, 0);
+	break;
+    case P_TEXT24:
+	GrSetTextColor(gs, CF_INDEX, c, 0, 0);
+	GrDrawText(gs, POS(i, 11, 200), POS(i, 13, winH - 30), text24, 0);
+	break;
+    case P_BMP8:
+	if (bmp) GrDrawBitmap(gs, POS(i, 37, winW - BMP8_SIZE),
+			      POS(i, 23, winH - BMP8_SIZE), (Bitmap *)bmp, 0);
+	break;
+    case P_BMP1:
+	GrSetAreaColor(gs, CF_INDEX, c, 0, 0);
+	if (bmp) GrFillBitmap(gs, POS(i, 37, winW - BMP1_SIZE),
+			      POS(i, 23, winH - BMP1_SIZE),
+			      (Bitmap *)(bmp + BMP8_BYTES), 0);
+	break;
+    case P_BLT100:
+	GrBitBlt(gs, POS(i, 37, winW - 100), POS(i, 23, winH - 100),
+		 POS(i, 53, winW - 100), POS(i, 31, winH - 100),
+		 100, 100, BLTM_MOVE);
+	break;
+    case P_SCROLLV:
+	GrBitBlt(gs, 0, 8, 0, 0, winW, winH - 8, BLTM_MOVE);
+	break;
+    case P_SCROLLH:
+	GrBitBlt(gs, 8, 0, 0, 0, winW - 8, winH, BLTM_MOVE);
+	break;
+    }
+}
+
+/* After the application tests the view shows the paint scene at
+ * origin 0,0, so window coordinates are document coordinates. */
+@method GTProcessClass, MSG_GT_PRIMITIVES
+{
+    GStateHandle gs;
+    Rectangle wr;
+    word t;
+    dword n, start, ticks;
+    char buf[80], *p;
+    byte *bmp;
+
+    MakeReport();
+    WinGetWinScreenBounds(benchWin, &wr);
+    winW = wr.R_right - wr.R_left;
+    winH = wr.R_bottom - wr.R_top;
+    bmp = bmpBlock ? MemLock(bmpBlock) : 0;
+    gs = GrCreateState(benchWin);
+    for (t = 0; t < NUM_PRIMS; t++) {
+	Prep(gs, t);
+	n = 0;
+	start = TimerGetCount();
+	do {
+	    DoOp(gs, t, (word)n++, bmp);
+	    ticks = TimerGetCount() - start;
+	} while (ticks < PRIM_TICKS);
+	/* one tick is 1/60 s = 16667 us; the result is in 1/100 ms */
+	p = PutStr(buf, primNames[t]);
+	p = PutNum(p, n, 7);
+	p = PutStr(p, " ops ");
+	p = PutHundredths(p, ticks * 1667 / n, 6);
+	p = PutStr(p, " ms");
+	*p = 0;
+	AddLine(buf);
+    }
+    GrDestroyState(gs);
+    if (bmp) MemUnlock(bmpBlock);
+
+    WriteReport();
+    scene = S_RESULTS;
+    @send GTView::MSG_GEN_VIEW_SET_DOC_BOUNDS(4 + reportLines * REP_LINE_H + 8,
+					      VIEW_W, 0, 0);
+    @send GTView::MSG_GEN_VIEW_SET_ORIGIN(0, 0);
+    @send GTView::MSG_GEN_VIEW_REDRAW_CONTENT();
+    if (autoQuit) {
+	@send GTApp::MSG_META_QUIT();
+    }
+}
+
+@method GTProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
+{
+    Boolean on = FALSE;
+    word id;
+
+    @callsuper();
+    if (!InitFileReadBoolean("geotach", "autorun", &on) && on) {
+	autoQuit = TRUE;
+	TimerStart(TIMER_EVENT_ONE_SHOT, oself, AUTORUN_DELAY, MSG_GT_RUN,
+		   0, &id);
+    }
+}
