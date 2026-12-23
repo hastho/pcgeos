@@ -44,7 +44,7 @@ DESCRIPTION:
 	have had to reimplement: the hot spot arithmetic, the pointer nesting
 	count, and the XOR region that follows the pointer while an object is
 	dragged.  It also means that a card this driver does not recognise, or
-	screen0::s3HardwareCursor set to false, runs the VGA8 pointer exactly as
+	screen0::s3HardwareCursor not set to true, runs the VGA8 pointer as
 	VGA8 does.
 
 	A hardware cursor is composed while the screen is scanned, so it never

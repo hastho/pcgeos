@@ -1136,7 +1136,7 @@ PSEUDO CODE/STRATEGY:
 
 		s3CursorUsable is the one flag the pointer code tests.  It is
 		cleared before any test runs, and set only when the ini option
-		is on, the chip is a Trio64 with working locks, the chip is in
+		is true, the chip is a Trio64 or 86C928 with working locks, the chip is in
 		Enhanced mode, the memory reservation was made and the cursor
 		registers were programmed.  Anything less leaves the software
 		pointer in charge, which is the VGA8 behaviour.
@@ -1153,16 +1153,10 @@ PSEUDO CODE/STRATEGY:
 		drawn would take the RAM for nothing.  If a later check fails,
 		S3ReleaseEnhanced hands back what was taken.
 
-		s3AccelMode is not consulted here, and that is deliberate rather
-		than unfinished.  It is what geos.ini asked for; S3CAP_ENGINE is
-		what a check on the chip confirmed, and no code in this driver
-		sets it, so every fill and BitBLT is VidCom's whatever the ini
-		file says.  The day an engine path exists, it tests both, and
-		testing only the request would be the bug: on Basebox a chip
-		answers the identification registers as a Trio64, the lock keys
-		read back as written, and the x2E8H group reads as all ones
-		[BB], so a check cannot fail there and cannot be relied on
-		either.
+		s3AccelMode is not consulted here.  The cursor checks run only
+		when screen0::s3HardwareCursor is true (the default is false).
+		S3EngineSetup, called last, makes its own chip check and reads
+		s3AccelMode, so the engine does not depend on the cursor.
 
 		When the hardware cursor takes over, the software cursor is not
 		erased first.  VidSetVESA sets the VESA mode in the clearing

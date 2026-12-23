@@ -115,9 +115,11 @@ VidSetS3	proc	near
 
 	call	VidSetVESA
 
-	; --- screen0::s3HardwareCursor, on unless the ini file says otherwise.
+	; --- screen0::s3HardwareCursor, off unless the ini file says
+	; otherwise.  The 86C928 path programs a Bt485 RAMDAC, and a 928 card
+	; with a different RAMDAC would get a wrong pointer (s3.dox 7.7).
 
-	mov	ss:[s3IniCursor], 1
+	mov	ss:[s3IniCursor], 0
 	mov	cx, cs
 	mov	dx, offset s3HwCursorKey
 	mov	ds, cx
@@ -127,15 +129,17 @@ VidSetS3	proc	near
 	mov	ss:[s3IniCursor], al
 cursorDefault:
 
-	; --- screen0::s3Acceleration, software unless the ini file says
-	; otherwise.  Read as a boolean first, because true and false are how
-	; the key is written most of the time; a value that is not a boolean is
-	; then read as text, which is what makes "diagnostic" available.  What
+	; --- screen0::s3Acceleration, the engine unless the ini file says
+	; otherwise: the user chose the S3 driver for its engine, and the
+	; engine is used only if the chip passes the check in S3EngineSetup.
+	; Read as a boolean first, because true and false are how the key is
+	; written most of the time; a value that is not a boolean is then read
+	; as text, which is what makes "diagnostic" available.  A value the
+	; driver does not know selects software drawing, the safe end.  What
 	; comes out is a request, not a capability: see the acceleration policy
-	; block of s3Constant.def, and note that in Basebox no hardware check
-	; can fail, so nothing may infer a chip from a passing one [BB].
+	; block of s3Constant.def.
 
-	mov	ss:[s3AccelMode], S3ACCEL_SOFTWARE
+	mov	ss:[s3AccelMode], S3ACCEL_HARDWARE
 	mov	ss:[s3AccelOps], mask S3EO_FILL or mask S3EO_BLT or \
 				mask S3EO_LINE
 	mov	cx, cs
@@ -158,7 +162,7 @@ cursorDefault:
 	mov	di, offset s3IniValue
 	mov	bp, INITFILE_DOWNCASE_CHARS or S3_INI_VALUE_SIZE
 	call	InitFileReadString
-	jc	accelDefault
+	jc	accelDone		; no key: the default, the engine
 	cmp	es:[s3IniValue], 'd'	; "diagnostic"
 	je	accelDiagnostic
 	cmp	es:[s3IniValue], 'f'	; "fill": only fills on the engine
@@ -169,28 +173,28 @@ cursorDefault:
 	je	accelLine
 	cmp	es:[s3IniValue], 'e'	; "emulated", the spelling the Basebox
 	je	accelDiagnostic		; notes use for the same mode
-	jmp	accelDefault		; anything else is the safe end
+	jmp	accelSoftware		; anything else is the safe end
 
 accelDiagnostic:
 	mov	ss:[s3AccelMode], S3ACCEL_DIAGNOSTIC
-	jmp	accelDefault
+	jmp	accelDone
 
 accelFill:
 	mov	ss:[s3AccelOps], mask S3EO_FILL
-	jmp	accelHardware
+	jmp	accelDone
 accelBlt:
 	mov	ss:[s3AccelOps], mask S3EO_BLT
-	jmp	accelHardware
+	jmp	accelDone
 accelLine:
 	mov	ss:[s3AccelOps], mask S3EO_LINE
-	jmp	accelHardware
+	jmp	accelDone
 
 accelBoolean:
 	tst	al
-	jz	accelDefault	; a plain false is the default anyway
-accelHardware:
-	mov	ss:[s3AccelMode], S3ACCEL_HARDWARE
-accelDefault:
+	jnz	accelDone	; true: the default
+accelSoftware:
+	mov	ss:[s3AccelMode], S3ACCEL_SOFTWARE
+accelDone:
 
 	; --- the S3 hardware for the mode we now have
 

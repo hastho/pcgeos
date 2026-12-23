@@ -553,18 +553,18 @@ VESA_TOTAL_MEM		=	0x12	; TotalMemory field, in 64 KiB blocks
 ;
 ;	Both keys are in the "screen0" category, like screen0::bigMousePointer:
 ;
-;		screen0::s3HardwareCursor = true | false   (default true)
+;		screen0::s3HardwareCursor = true | false   (default false)
 ;		screen0::s3Acceleration = false | diagnostic | true
-;					   (default false)
+;					   (default true)
 ;
 ;	s3HardwareCursor is read as a boolean.  s3Acceleration is read as a
 ;	boolean first, so true, on and 1 all ask for the hardware and false, off
 ;	and 0 ask for software; a value the boolean reader refuses is then read
 ;	as a string, where "diagnostic" (or "emulated") selects the diagnostic
-;	mode.  Anything unrecognised is taken as the default, which is the safe
+;	mode.  Anything unrecognised selects software drawing, which is the safe
 ;	end.
 ;
-;	A missing key means the default, so an unedited geos.ini keeps the
+;	A missing key means the default, so a geos.ini without the keys gets the
 ;	behaviour described in Driver/Video/VGAlike/S3/s3.dox.  The key strings
 ;	themselves are in s3Admin.asm, next to the code that reads them, the
 ;	way vga8Admin.asm holds screen0::bigMousePointer.
@@ -587,26 +587,22 @@ S3_INI_VALUE_SIZE	=	16	; room for one ini string value
 ;	evidence and the policy has to be explicit.
 ;
 ;	S3ACCEL_SOFTWARE    every fill and BitBLT goes to VidCom.  This is the
-;	                        default, and it is what Basebox runs with.
-;	S3ACCEL_DIAGNOSTIC  reserved for the engine work: the accelerated path
-;	                        is taken where it is implemented, and reported,
-;	                        so that the two paths can be compared on the
-;	                        same screen.  Nothing is implemented, so today
-;	                        it behaves like S3ACCEL_SOFTWARE.
-;	S3ACCEL_HARDWARE    the engine may be used, but only once S3CAP_ENGINE
-;	                        is set, and no code sets it: DB014-B's command
-;	                        protocol has not been implemented and checked
-;	                        here, and neither the emulator available for
-;	                        development nor a card has been used to do so.
+;	                        safe end, for a value the driver does not know.
+;	S3ACCEL_DIAGNOSTIC  the engine check runs, but the engine draws
+;	                        nothing (s3.dox section 3).
+;	S3ACCEL_HARDWARE    the engine draws the operations in s3AccelOps,
+;	                        but only once S3EngineSetup has checked the
+;	                        engine on the chip and set S3CAP_ENGINE.
 ;
 ;	The hardware cursor is not acceleration: it is display hardware, it is
 ;	checked for by S3CheckChip and S3CheckEnhanced, and screen0::
 ;	s3HardwareCursor switches it.
 ;----------------------------------------------------------------------------
 
-S3ACCEL_SOFTWARE	=	0	; VidCom draws everything (the default)
+S3ACCEL_SOFTWARE	=	0	; VidCom draws everything
 S3ACCEL_DIAGNOSTIC	=	1	; report the paths that would accelerate
 S3ACCEL_HARDWARE	=	2	; allow the engine, if it passes its tests
+					; (the default)
 
 ; Which operations the engine may do in S3ACCEL_HARDWARE.  "true" allows
 ; all; "fill", "blt" and "line" allow one, to find which one is wrong on

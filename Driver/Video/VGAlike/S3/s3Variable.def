@@ -45,7 +45,8 @@ s3Status	S3Capability <>	; how far S3 initialisation got during the
 				; from s3Caps so that a later step can
 				; withdraw a capability without hiding which
 				; checks passed, which is what SWAT reads.
-s3IniCursor	byte	?	; screen0::s3HardwareCursor (0 = off)
+s3IniCursor	byte	?	; screen0::s3HardwareCursor (0 = off, the
+				;  default)
 s3AccelMode	byte	?	; screen0::s3Acceleration, as an S3ACCEL_ value:
 				;  what the ini file asks for.  It is a request,
 				;  not a capability: s3Caps says what the driver
@@ -104,7 +105,7 @@ s3ScratchHigh	word	?
 s3CursorUsable	byte	?	; nonzero: the hardware cursor is driving the
 				;  screen, so the software pointer stays idle.
 				;  Set only when S3CAP_CURSOR is set and
-				;  screen0::s3HardwareCursor is not false.
+				;  screen0::s3HardwareCursor is true.
 s3MapValid	byte	?	; nonzero: s3MapBuffer holds a real shape, so
 				;  S3Setup can reload it after a mode change
 s3MapDirty	byte	?	; nonzero: the pointer shape has changed since

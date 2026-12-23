@@ -317,7 +317,7 @@ static char *PutIni(char *p, const char *cat, const char *key)
     word size;
 
     if (InitFileReadStringBuffer(cat, key, buf, sizeof(buf), &size)) {
-	buf[0] = '-'; buf[1] = 0;
+	strcpy(buf, "default");		/* no key: the driver's default */
     }
     return PutStr(p, buf);
 }

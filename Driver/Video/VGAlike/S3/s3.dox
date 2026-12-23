@@ -191,22 +191,31 @@ For the error-checking target, which is what ~/pcgeos/bin/target starts:
 	# ~/gbuild.ec/localpc/ENSEMBLE/NETEC.INI, which GEOSEC.INI selects
 	# with ini = netec.ini
 	[screen 0]
-	device = VESA Compatible SuperVGA: 800x600 256-color
+	device = S3 Accelerated SuperVGA: 800x600 256-color
 	driver = s3ec.geo
 
 For the non-error-checking target (~/pcgeos/bin/target -n) the same two files
 are ~/gbuild/localpc/ENSEMBLE/SYSTEM/VIDEO/S3.GEO and NETEC.INI's plain build,
 with driver = s3.geo.
 
-The device string is the VGA8 one on purpose, so the same mode line works for
-both drivers, and switching between them is one line, the driver= key.
-Reverting is that one line back to what was there before, for example
-vga16ec.geo or vga8ec.geo.
+The driver has the modes of VGA8 (640x480, 800x600, 1024x768 and 1280x1024,
+256 colours), but under its own device names, "S3 Accelerated SuperVGA:
+800x600 256-color" and so on.  The device list in Preferences shows the
+devices of all video drivers, and the names show which driver a line selects.
+The names are in VGA8/vga8StringTab.asm, in an "ifdef S3_HW_POINTER" block.
+GEOS loads a driver only if it knows the device= name, so an old ini file
+with driver = s3.geo and a "VESA Compatible SuperVGA" device name does not
+start this driver any more; choose the S3 device again in Preferences, or
+change the device= line.
 
-To turn the S3 hardware off without changing the driver, add the ini key:
+Preferences tests the selected mode (VidTestDevice, the VESA test of VGA8) and
+refuses it if the card does not have it.  The driver itself never refuses an
+S3 feature with an error: if the chip fails a check, it draws in software.  If
+the screen is wrong with this driver, select the "VESA Compatible SuperVGA"
+device of the same resolution, which is the VGA8 driver.
 
-	[screen 0]
-	s3HardwareCursor = false
+Normally no key of this driver is needed in the ini file.  The defaults are
+the engine on and the hardware cursor off.
 
 All keys of this driver go into the [screen 0] section, next to driver=.
 This document writes them as screen0::key, because the driver asks for the
@@ -215,15 +224,16 @@ category "screen0".  GEOS ignores spaces and case in section names, so
 section: GEOS reads only the first section of a name, so either the keys
 or the driver= line are lost.
 
-With that key false, and s3Acceleration false, the driver never touches an S3
-register and behaves like VGA8.
+With s3HardwareCursor false and s3Acceleration false, the driver never
+touches an S3 register and behaves like VGA8.
 
 screen0::s3Acceleration selects the 2D engine.  The driver reads it as a
 boolean first, then as text:
 
-	false, off, 0, no key	software drawing (the default)
-	true, on, 1		the engine fills, copies and draws lines, if the
-				chip passes the check in S3EngineSetup
+	false, off, 0		software drawing
+	true, on, 1, no key	the engine fills, copies and draws lines, if the
+				chip passes the check in S3EngineSetup (the
+				default)
 	fill			only rectangle fills go to the engine
 	blt			only screen-to-screen copies go to the engine
 	line			only 1-pixel solid lines go to the engine
@@ -231,16 +241,18 @@ boolean first, then as text:
 
 "fill", "blt" and "line" are for fault finding on a new card: if the screen is wrong
 with "true", they tell which operation is wrong.  A value that the driver does
-not know is the default.  s3AccelMode keeps the request, s3AccelOps the allowed
+not know selects software drawing.  s3AccelMode keeps the request, s3AccelOps the allowed
 operations, and s3EngineUsable what the hooks actually give to the engine.
 s3EngineUsable is zero unless the chip check set S3CAP_ENGINE.  Section 8 has
 the details.
 
-The default, with neither key present, is: hardware cursor on if the chip is a
-Trio64 in Enhanced mode with memory to spare, acceleration off.
+The default, with neither key present, is: the engine on if the chip passes
+the check in S3EngineSetup, the hardware cursor off.  s3HardwareCursor = true
+turns the cursor on if the chip is a Trio64 or an 86C928 in Enhanced mode with
+memory to spare (sections 7 and 7.7).
 
-screen0::s3HardwareCursor = false does not stop the engine.  The engine has its
-own key and its own chip check.
+The two keys are independent.  The engine has its own key and its own chip
+check.
 
 
 ===============================================================================
@@ -602,7 +614,7 @@ After every mode change, VidSetS3 runs, and then S3Setup, in this order:
 	   then the two ini keys; then S3Setup.
 	1. s3CursorUsable = 0, s3Caps and s3Status cleared.
 	2. screen0::s3HardwareCursor was already read by VidSetS3.  If it is
-	   false, stop here: no S3 register is ever written.
+	   not true, go to S3EngineSetup: no cursor register is written.
 	3. S3CheckChip:
 		in  0x3D5 after out 0x3D4, CR38, CR39	keep for SWAT only
 		out CR38 = 0x48, out CR39 = 0xA0	(unlock.  0A0h rather
@@ -845,8 +857,8 @@ Checked on 2026-12-23:
 
 Not checked: an 86C928 without a Bt485 (S3CK_928), and 928 cards with other
 RAMDACs that use CR55 bits 5 and 3 (for example the TI 3020).  Such a card
-gets Bt485 register writes.  If its pointer is wrong, set
-screen0::s3HardwareCursor = false.
+gets Bt485 register writes.  That is why the hardware cursor is off by
+default: screen0::s3HardwareCursor = true switches it on.
 
 
 ===============================================================================
@@ -1437,10 +1449,11 @@ focus, so interactive testing has to leave the window alone between moves.
   - The engine does solid fills and screen copies only (section 8.3).
   - On a 86C911/924 the engine works only in modes with pitch 1024.  The
     Orchid 911 BIOS sets 800x600 with pitch 800, so it gets no engine there.
-  - The engine speed is not measured on real hardware yet.
-  - The Bt485 cursor is used on every 86C928 whose BIOS set CR55 bit 5 or 3.
-    On a card with a different RAMDAC the pointer can be wrong; the fix is
-    screen0::s3HardwareCursor = false (section 7.7).
+  - The engine speed is measured on one real card only, the SPEA Mercury
+    (section 8.7).
+  - The hardware cursor is off by default.  With s3HardwareCursor = true,
+    the Bt485 cursor is used on every 86C928 whose BIOS set CR55 bit 5 or 3;
+    on a card with a different RAMDAC the pointer can be wrong (section 7.7).
   - The cursor encoding is confirmed in Basebox, not on a Trio64.  Section 7.6
     names the constants and the one line each.
   - The video RAM size is taken from the VESA BIOS.  A BIOS that over-reports it
