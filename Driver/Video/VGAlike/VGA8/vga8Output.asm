@@ -609,6 +609,9 @@ MEM  <		segmov	ds, es						>
 
 		mov	ah, cs:[currentColor]
 
+NMEM <		cmp	cs:[modeRoutine], offset ModeCOPY		>
+NMEM <		LONG je	copyRect			; no mix: no reads	>
+
 		; check for one byte wide
 
 		tst	dx
@@ -730,6 +733,108 @@ null1:
 		inc	si			; next scan line
 		and	si, 0x7
 		jmp	lineLoop
+endif
+
+ifndef	IS_MEM
+		; GR_COPY through a draw mask: write the pixels that the mask
+		; selects and never read the screen.  The loop above reads
+		; each pixel for the mix routine, and a read of video memory
+		; is slow on the ISA bus; the patterned parts of the UI (the
+		; scroll bar trough, for one) are drawn here.  al holds the
+		; mask byte of the line, turned so that bit 7 is the first
+		; pixel; bl is the x position and 7.
+copyRect:
+		mov	bh, bl
+		clr	bl
+copyShift:
+		shl	bh, 1
+		jc	copyHaveShift
+		inc	bl
+		jmp	copyShift
+copyHaveShift:
+		tst	dx
+		jz	copyOneByte
+		inc	dx			; number of bytes
+		cmp	di, cs:[lastWinPtr]	; is it in the last line ?
+		jae	copyFirstPartial
+copyLineLoop:
+		mov	al, cs:[maskBuffer][si]
+		mov	cl, bl
+		rol	al, cl			; bit 7 = first pixel
+		mov	cx, dx
+		push	di
+copyPixel:
+		rol	al, 1
+		jnc	copySkip
+		mov	es:[di], ah
+copySkip:
+		inc	di
+		loop	copyPixel
+		pop	di
+		dec	bp			; fewer scans to do
+		jz	copyDone
+		inc	si			; next scan line of the mask
+		and	si, 0x7
+		NextScan di			; adjust ptr to next scan line
+		jc	copyLastWinLine
+		jmp	copyLineLoop
+copyDone:
+		jmp	done
+
+		; the first line is already a partial scan
+copyFirstPartial:
+		clc
+		call	SetNextWin
+
+		; the line is not totally in the window
+copyLastWinLine:
+		cmp	dx, cs:[pixelsLeft]	; if doing less, do normal
+		jb	copyLineLoop
+		mov	al, cs:[maskBuffer][si]
+		mov	cl, bl
+		rol	al, cl
+		mov	cx, cs:[pixelsLeft]	; #pixels left in window
+copyPix1:
+		rol	al, 1
+		jnc	copySkip1
+		mov	es:[di], ah
+copySkip1:
+		inc	di
+		loop	copyPix1
+		call	MidScanNextWin		; goto next window
+		mov	cx, dx			; setup remaining count
+		sub	cx, cs:[pixelsLeft]
+		jcxz	copyNull
+copyPix2:
+		rol	al, 1
+		jnc	copySkip2
+		mov	es:[di], ah
+copySkip2:
+		inc	di
+		loop	copyPix2
+copyNull:
+		dec	bp
+		jz	copyDone
+		FirstWinScan			; set di to start of next
+		inc	si			; next scan line of the mask
+		and	si, 0x7
+		jmp	copyLineLoop
+
+		; one byte wide
+copyOneByte:
+		mov	al, cs:[maskBuffer][si]
+		mov	cl, bl
+		rol	al, cl
+		test	al, 0x80
+		jz	copyOneSkip
+		mov	es:[di], ah
+copyOneSkip:
+		dec	bp
+		jz	copyDone
+		inc	si
+		and	si, 0x7
+		NextScan di			; always enough room for 1 pixel
+		jmp	copyOneByte
 endif
 		
 DrawSpecialRect	endp

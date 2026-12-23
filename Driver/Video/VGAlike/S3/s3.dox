@@ -950,6 +950,32 @@ Results (2026-12-23, 86Box 6.0):
     0.75 ms on the 386DX-25.  0.75 ms is now the cost of one graphics call
     on the 386, the same as a small fill.
 
+8.6 Patterns without reads (shared VGA8 code)
+
+A fill with a draw mask (an SDM pattern, or a masked window) goes through
+DrawSpecialRect, not DrawOptRect.  For each pixel it read video memory, gave
+the old and the new value to the mix routine, and wrote the result.  A read
+of video memory on the ISA bus is slow.  The Motif scroll bar trough is a 50%
+pattern, and the UI draws it again each time the view scrolls.  So each line
+scroll in GeoTach paid for a few thousand of these reads.
+
+With GR_COPY (modeRoutine = ModeCOPY) the old value has no effect where the
+mask bit is set, and the pixel stays as it is where the bit is clear.  So
+DrawSpecialRect now goes to copyRect: it only writes the pixels whose mask bit
+is set and does not read the screen.  The other mix modes use the old loop.
+It is the VGA8 code, so the plain VGA8 driver also gets the change.  The
+memory driver (IS_MEM) is not changed.
+
+Results (2026-12-23, 86Box 6.0, NC, 86C928 ISA, two runs each):
+
+  - the GeoTach check picture (with three pattern fills: wide, one pixel
+    wide, and one where the 64 KiB window changes in the middle of a line)
+    is equal to the screen of the old driver, apart from the clock;
+  - pattern 100x100: 19.4 ms to 4.8 ms;
+  - word line down: 26 ms to 15 ms; calc line down: 24 ms to 13 ms;
+  - word processing: 2.38 s to 1.79 s, spreadsheet: 3.55 s to 2.46 s,
+    overall RPM 11.5 to 14.4.
+
 ===============================================================================
 9. Test checklist
 ===============================================================================
