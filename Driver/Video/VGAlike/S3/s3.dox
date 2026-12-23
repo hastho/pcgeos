@@ -986,7 +986,61 @@ bytes of fixed memory for a case that the system rarely uses: the UI
 draws its XOR shapes as lines, and selections use GR_INVERT.  GR_INVERT
 maps each index through NOTtable (0x00-0x1F: XOR 0x0F, 0x20-0x27: XOR 7,
 0x28-0xFF: 0x127 - index), which no engine mix can do without knowing
-the old pixel.  So INVERT fills (37 ms for 100x100) stay with the CPU.
+the old pixel.  So INVERT fills stay with the CPU.
+
+The CPU loop for them is faster now: when the mask byte of a line is
+solid and the mode is GR_INVERT, DrawSpecialRect reads and writes a word
+at a time and maps both bytes with xlat through NOTtable, instead of a
+read, a call to ModeINVERT and a write per pixel (48 bytes).  Lines
+where the 64 KiB window changes keep the old loop.  Selections in text,
+spreadsheets and the file manager all use it.  INVERT 100x100: 37.0 ms
+to 17.9 ms (NC, 486), 24.4 ms on the 386; the screens are equal.
+
+8.7 Bank switches (shared VGA8 code)
+
+Each graphics call sets the 64 KiB window for its first pixel through
+the VESA window function (or INT 10h 4F05h), and nearly always to the
+position that is already set.  On the Mercury that function is the
+V7MERVBE TSR.  A region (a polygon, an ellipse, a fat line) is drawn
+span by span, and each span set the window again.
+
+VESASetBank (vga8Utils.asm) now keeps the position set last for each
+window (winBankSet) and skips the call when it is the same.  All nine
+places that called the window function call VESASetBank; VidSetVESA
+forgets the positions after each mode set, which also covers
+VidUnsuspend.  The driver is 76 bytes smaller, because the nine INT 10h
+fallbacks are one now.
+
+Results (2026-12-23, 86Box 6.0, NC; the screens with the check picture
+are equal at 800x600, 1024x768 and 1280x1024, apart from the clock):
+
+                              without cache    with cache
+  486, 86C928 ISA, 800x600:
+    word / CAD / calc / paint  1.65 5.66 2.31 4.13 s   1.56 5.23 2.08 3.38 s
+    2-pixel line                 10.5 ms             7.0 ms
+    filled ellipse                7.5 ms             5.4 ms
+    text 10 pt                    1.60 ms            1.31 ms
+  486, Mercury, 800x600:
+    word / CAD / calc / paint  1.66 5.73 2.33 4.08 s   1.56 5.26 2.06 3.46 s
+  386DX-25, Mercury, 800x600, two runs each:
+    overall RPM                  4.27, 4.25          4.72, 4.73
+  plain VGA8 driver, 486, 86C928 ISA, 800x600 (INVERT loop included):
+    word / CAD / calc / paint  22.7 7.63 28.3 4.85 s   22.0 6.33 26.8 3.80 s
+    overall RPM                  4.37                5.26
+
+At 1024x768 and 1280x1024 the times are the same as at 800x600 within
+2%: the GeoTach window has a fixed size, and the engine paths do not
+depend on the pitch.  With the engine off, word processing takes 22 s
+at both resolutions instead of 1.5 s (the scroll reads the screen).
+
+The threshold S3_ENGINE_MIN_PIXELS (64) may need a change on real
+hardware: with the cache, many short spans (brush strokes, 2-pixel
+lines) are about 2% faster on the CPU than through the engine in 86Box,
+which does not time the ISA bus.
+
+Measuring on the emulated 386: GeoTach's autorun waited 10 s, and the
+386 still starts the desktop then, so the first test (word) took 1-3 s
+too long.  [geotach] delay = 60 (harness: S3_DELAY=60) fixes that.
 
 ===============================================================================
 9. Test checklist

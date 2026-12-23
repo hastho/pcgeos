@@ -30,6 +30,59 @@ DESCRIPTION:
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		VESASetBank
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Set a VESA window to a position, unless it is there already.
+
+CALLED BY:	INTERNAL
+		SetVESAWin and the other window routines; SetWinPage
+		(vga8Raster.asm) from a movable resource, so this is far
+
+PASS:		bh	- 0
+		bl	- window (0 = A, 1 = B)
+		dx	- position in granularity units
+
+RETURN:		nothing
+
+DESTROYED:	ax, dx (as the VESA window function)
+
+PSEUDO CODE/STRATEGY:
+		Most graphics calls set the window for their first pixel,
+		and nearly always to the position it has already.  The
+		window function is BIOS code, on some cards a TSR, and
+		costs many port accesses, so the position set last is kept
+		for each window and the call is skipped when it is the same.
+		VidSetVESA forgets the positions after each mode set.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+VESASetBank	proc	far
+		push	bx
+		shl	bx, 1
+		cmp	cs:[winBankSet][bx], dx
+		je	same
+		mov	cs:[winBankSet][bx], dx
+		pop	bx
+		tst	cs:[modeInfo].VMI_winFunc.segment ; check for routine
+		jz	useInterrupt
+		call	cs:[modeInfo].VMI_winFunc	; set page
+		ret
+useInterrupt:
+		mov	ax, VESA_WINDOW_CONTROL or (VESA_BIOS_EXT shl 8)
+		int	VIDEO_BIOS
+		ret
+same:
+		pop	bx
+		ret
+VESASetBank	endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		SetVESAWin
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -84,9 +137,7 @@ havePage:
 		js	pageSet
 		clr	bh				; set window A
 		mov	bl, cs:[writeWindow]
-		tst	cs:[modeInfo].VMI_winFunc.segment ; check for routine
-		jz	useInterrupt
-		call	cs:[modeInfo].VMI_winFunc	; set page
+		call	VESASetBank			; set page
 
 		; now that the page is set, pre-compute some optimization
 		; variables, since we assume that we will be accessing other
@@ -137,10 +188,6 @@ k64:		push	ax
 		jmp	havePage
 
 		; there is no window function, so use the software interrupt
-useInterrupt:
-		mov	ax, VESA_WINDOW_CONTROL or (VESA_BIOS_EXT shl 8)
-		int	VIDEO_BIOS
-		jmp	pageSet
 
 SetVESAWin	endp
 
@@ -259,9 +306,7 @@ havePage:
 
 		clr	bh				; set mode
 		mov	bl, cs:[readWindow]		; set window A
-		tst	cs:[modeInfo].VMI_winFunc.segment ; check for routine
-		jz	useInterrupt
-		call	cs:[modeInfo].VMI_winFunc	; set page
+		call	VESASetBank			; set page
 
 		; now that the page is set, pre-compute some optimization
 		; variables, since we assume that we will be accessing other
@@ -312,10 +357,6 @@ k64:		push	ax
 		jmp	havePage
 
 		; there is no window function, so use the software interrupt
-useInterrupt:
-		mov	ax, VESA_WINDOW_CONTROL or (VESA_BIOS_EXT shl 8)
-		int	VIDEO_BIOS
-		jmp	pageSet
 
 SetVESAWinSrc	endp
 
@@ -364,9 +405,7 @@ nextPage:
 
 		clr	bh  				; set window A
 		mov	bl, cs:[writeWindow]
-		tst	cs:[modeInfo].VMI_winFunc.segment ; check for routine
-		jz	useInterrupt
-		call	cs:[modeInfo].VMI_winFunc	; set page
+		call	VESASetBank			; set page
 
 		; done setting new page.
 pageSet:
@@ -393,10 +432,6 @@ partialScan:
 		jmp	done
 
 		; no window function supplied, use BIOS
-useInterrupt:
-		mov	ax, VESA_WINDOW_CONTROL or (VESA_BIOS_EXT shl 8)
-		int	VIDEO_BIOS
-		jmp	pageSet
 
 SetNextWin	endp
 
@@ -444,9 +479,7 @@ nextPage:
 
 		clr	bh
 		mov	bl, cs:[readWindow]			; set window A
-		tst	cs:[modeInfo].VMI_winFunc.segment ; check for routine
-		jz	useInterrupt
-		call	cs:[modeInfo].VMI_winFunc	; set page
+		call	VESASetBank			; set page
 
 		; done setting new page.
 pageSet:		
@@ -473,10 +506,6 @@ partialScan:
 		jmp	done
 
 		; no window function supplied, use BIOS
-useInterrupt:
-		mov	ax, VESA_WINDOW_CONTROL or (VESA_BIOS_EXT shl 8)
-		int	VIDEO_BIOS
-		jmp	pageSet
 
 SetNextWinSrc	endp
 
@@ -513,9 +542,7 @@ MidScanNextWin	proc	far
 		js	pageSet
 		clr	bh				; set window A
 		mov	bl, cs:[writeWindow]
-		tst	cs:[modeInfo].VMI_winFunc.segment ; check for routine
-		jz	useInterrupt
-		call	cs:[modeInfo].VMI_winFunc	; set page
+		call	VESASetBank			; set page
 
 		; done setting new page.
 pageSet:		
@@ -528,10 +555,6 @@ pageSet:
 		ret
 
 		; no window function supplied, use BIOS
-useInterrupt:
-		mov	ax, VESA_WINDOW_CONTROL or (VESA_BIOS_EXT shl 8)
-		int	VIDEO_BIOS
-		jmp	pageSet
 
 MidScanNextWin	endp
 
@@ -569,9 +592,7 @@ MidScanNextWinSrc	proc	far
 
 		clr	bh				; set window A
 		mov	bl, cs:[readWindow]
-		tst	cs:[modeInfo].VMI_winFunc.segment ; check for routine
-		jz	useInterrupt
-		call	cs:[modeInfo].VMI_winFunc	; set page
+		call	VESASetBank			; set page
 
 		; done setting new page.
 pageSet:		
@@ -584,10 +605,6 @@ pageSet:
 		ret
 
 		; no window function supplied, use BIOS
-useInterrupt:
-		mov	ax, VESA_WINDOW_CONTROL or (VESA_BIOS_EXT shl 8)
-		int	VIDEO_BIOS
-		jmp	pageSet
 
 MidScanNextWinSrc	endp
 
@@ -635,9 +652,7 @@ SetPrevWin	proc	far
 
 		clr	bh
 		mov	bl, cs:[writeWindow]		; set window A
-		tst	cs:[modeInfo].VMI_winFunc.segment ; check for routine
-		jz	useInterrupt
-		call	cs:[modeInfo].VMI_winFunc	; set page
+		call	VESASetBank			; set page
 
 		; done setting new page.
 pageSet:
@@ -660,10 +675,6 @@ partialScan:
 		jmp	done
 
 		; no window function supplied, use BIOS
-useInterrupt:
-		mov	ax, VESA_WINDOW_CONTROL or (VESA_BIOS_EXT shl 8)
-		int	VIDEO_BIOS
-		jmp	pageSet
 SetPrevWin	endp
 
 
@@ -709,9 +720,7 @@ SetPrevWinSrc	proc	far
 		js	pageSet
 		clr	bh				; set window A
 		mov	bl, cs:[readWindow]
-		tst	cs:[modeInfo].VMI_winFunc.segment ; check for routine
-		jz	useInterrupt
-		call	cs:[modeInfo].VMI_winFunc	; set page
+		call	VESASetBank			; set page
 
 		; done setting new page.
 pageSet:		
@@ -734,10 +743,6 @@ partialScan:
 		jmp	done
 
 		; no window function supplied, use BIOS
-useInterrupt:
-		mov	ax, VESA_WINDOW_CONTROL or (VESA_BIOS_EXT shl 8)
-		int	VIDEO_BIOS
-		jmp	pageSet
 SetPrevWinSrc	endp
 
 

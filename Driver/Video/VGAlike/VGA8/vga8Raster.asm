@@ -640,16 +640,9 @@ SetWinPage	proc	near
                 or      dx, dx
                 js      done
 		clr	bh
-		tst	ss:[modeInfo].VMI_winFunc.segment ; check for routine
-		jz	useInterrupt
-		call	ss:[modeInfo].VMI_winFunc	; set page
+		call	VESASetBank			; set page
 done:		
 		ret
-
-useInterrupt:
-		mov	ax, VESA_WINDOW_CONTROL or (VESA_BIOS_EXT shl 8)
-		int	VIDEO_BIOS
-		jmp	done		
 SetWinPage	endp
 
 endif

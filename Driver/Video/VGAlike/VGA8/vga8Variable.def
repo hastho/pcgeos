@@ -34,6 +34,7 @@ writeSegment	word				; seg addr of write window
 readSegment	word				; seg addr of read window
 nextWinInc	word				; increment to set next window
 
+winBankSet	word	2 dup (?)		; position set in window A, B
 curWinPage	word				; current page, gran units
 curWinPageSrc	word				; current page, gran units
 pixelsLeft	word				; #pixels left in partial scan
