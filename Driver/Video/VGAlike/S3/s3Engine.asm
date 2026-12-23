@@ -792,8 +792,8 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		S3BltRect
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Copy a whole BitBLT with one engine command, if no line of
-		the destination needs clipping.
+SYNOPSIS:	Copy a whole BitBLT with one engine command, if the mask
+		region of the window is one rectangle.
 
 CALLED BY:	INTERNAL
 		VidBitBlt (vidcomRaster.asm, ifdef S3_ENGINE), from the
@@ -811,13 +811,12 @@ RETURN:		carry clear if the BitBLT is done, carry set if the caller
 DESTROYED:	nothing
 
 PSEUDO CODE/STRATEGY:
-		The test is the one of RectSetup for DrawSimpleRect: the clip
-		information of the top destination line must be valid for
-		the bottom line too, and simple (one rectangle), and it must
-		contain the left and right edges.  Then the clip region is a
-		rectangle that contains the whole destination.  Only the
-		destination is clipped; the source is read as it is, as
-		BltQuick does.
+		With WGF_MASK_SIMPLE the mask region is W_maskRect (as in
+		vidcomChars.asm).  The destination is clipped to it, and the
+		source moves by the same amount.  Only the destination is
+		clipped; the source is read as it is, as BltQuick does.  A
+		view scroll copies more lines than the window shows and
+		relies on this clipping.  Other mask regions go to BltQuick.
 
 		This also saves the buffer that BltQuickBuffer allocates and
 		frees for each BitBLT.
@@ -833,46 +832,55 @@ S3BltRect	proc	far
 		.enter
 		test	cs:[s3EngineUsable], mask S3EO_BLT
 		jz	software
-		mov	si, ss:[d_dx]			; width
-		tst	si
-		jle	software
-		mov	di, ss:[d_dy]			; height
-		tst	di
-		jle	software
-
-		mov	bx, ss:[d_y2]			; top destination line
-		cmp	bx, ds:[W_clipRect].R_bottom
-		jg	validate
-		cmp	bx, ds:[W_clipRect].R_top
-		jge	clipValid
-validate:
-		push	si, di
-		call	WinValClipLine
-		pop	si, di
-clipValid:
-		mov	ax, ss:[d_y2]
-		add	ax, di
-		dec	ax				; bottom destination line
-		cmp	ax, ds:[W_clipRect].R_bottom
-		jg	software
 		mov	al, ds:[W_grFlags]
-		test	al, mask WGF_CLIP_NULL
-		jnz	software
-		test	al, mask WGF_CLIP_SIMPLE
-		jz	software
-		mov	cx, ss:[d_x1]
-		cmp	cx, ds:[W_clipRect].R_left
-		jl	software
-		mov	ax, cx
-		add	ax, si
-		dec	ax				; right destination column
-		cmp	ax, ds:[W_clipRect].R_right
-		jg	software
-
+		and	al, mask WGF_MASK_SIMPLE or mask WGF_MASK_NULL
+		cmp	al, mask WGF_MASK_SIMPLE
+		jne	software			; not one rectangle
 		mov	ax, ss:[d_x1src]
 		mov	bx, ss:[d_y1]
+		mov	cx, ss:[d_x1]
 		mov	dx, ss:[d_y2]
+		mov	si, ss:[d_dx]			; width
+		mov	di, ss:[d_dy]			; height
+
+		mov	bp, ds:[W_maskRect].R_left	; columns left of the mask
+		sub	bp, cx
+		jle	leftDone
+		add	ax, bp
+		add	cx, bp
+		sub	si, bp
+leftDone:
+		mov	bp, ds:[W_maskRect].R_top	; lines above the mask
+		sub	bp, dx
+		jle	topDone
+		add	bx, bp
+		add	dx, bp
+		sub	di, bp
+topDone:
+		mov	bp, ds:[W_maskRect].R_right	; widest that fits
+		sub	bp, cx
+		inc	bp
+		cmp	si, bp
+		jle	rightDone
+		mov	si, bp
+rightDone:
+		mov	bp, ds:[W_maskRect].R_bottom	; highest that fits
+		sub	bp, dx
+		inc	bp
+		cmp	di, bp
+		jle	bottomDone
+		mov	di, bp
+bottomDone:
+		tst	si
+		jle	nothing
+		tst	di
+		jle	nothing
+		tst	ax				; source left of the screen
+		js	software
 		call	S3EngCopy			; carry from the engine
+		jmp	done
+nothing:
+		clc					; all of it is clipped
 		jmp	done
 software:
 		stc

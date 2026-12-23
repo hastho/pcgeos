@@ -855,13 +855,16 @@ can overlap a command.
   s3EngineUsable through ss.
 
   VidBitBlt (VidCom/vidcomRaster.asm), movable VideoBlt resource, before
-  BltQuickBuffer.  S3BltRect copies the whole BitBLT with one command if
-  no line of the destination needs clipping: the clip information of the
-  top destination line is valid down to the bottom line, is simple, and
-  contains the left and right edges (the test of RectSetup for
-  DrawSimpleRect).  Otherwise BltQuick runs as before and gives the lines
-  to BltSimpleLine.  The whole copy also saves the buffer that
-  BltQuickBuffer allocates and frees for each BitBLT.
+  BltQuickBuffer.  If the mask region of the window is one rectangle
+  (WGF_MASK_SIMPLE, W_maskRect), S3BltRect clips the destination to it,
+  moves the source by the same amount, and copies the rest with one
+  command.  A view scroll needs this clipping: the kernel copies more
+  lines than the window shows.  For other mask regions BltQuick runs as
+  before and gives the lines to BltSimpleLine.  The whole copy also saves
+  the buffer that BltQuickBuffer allocates and frees for each BitBLT.
+  Results (2026-12-23, NC, 86C928 ISA): word line down 15.0 ms to
+  11.7 ms, calc line down 14.2 ms to 10.8 ms, scroll primitive 4.2 ms to
+  1.3 ms; the screens are equal.
 
   VidDrawLine and VidPolyline (VidCom/vidcomLine.asm), movable VideoLine
   resource, after RectSetupFar.  S3DrawLine draws the whole line with one
@@ -975,6 +978,15 @@ Results (2026-12-23, 86Box 6.0, NC, 86C928 ISA, two runs each):
   - word line down: 26 ms to 15 ms; calc line down: 24 ms to 13 ms;
   - word processing: 2.38 s to 1.79 s, spreadsheet: 3.55 s to 2.46 s,
     overall RPM 11.5 to 14.4.
+
+Solid fills with the other mix modes (XOR, AND, OR, CLEAR, SET) through
+the engine were tried and removed again (2026-12-23).  They took 35 ms to
+0.17 ms for an XOR fill of 100x100, with equal screens, but cost 112
+bytes of fixed memory for a case that the system rarely uses: the UI
+draws its XOR shapes as lines, and selections use GR_INVERT.  GR_INVERT
+maps each index through NOTtable (0x00-0x1F: XOR 0x0F, 0x20-0x27: XOR 7,
+0x28-0xFF: 0x127 - index), which no engine mix can do without knowing
+the old pixel.  So INVERT fills (37 ms for 100x100) stay with the CPU.
 
 ===============================================================================
 9. Test checklist
