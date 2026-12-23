@@ -16,7 +16,10 @@
  *   4. Draw with the engine and read the pixels back through the VESA
  *      window: a solid rectangle fill, then a screen-to-screen BitBLT in
  *      each of the four directions (overlapping copies).
- *   5. Time the engine against the CPU for the same work.
+ *   5. Draw lines in all directions with the engine and compare each pixel
+ *      with the line that the GEOS driver (VidCom VidLineDDA) draws, once
+ *      for each of the two known error term rules.
+ *   6. Time the engine against the CPU for the same work.
  *
  * Everything is written to S3PROBE.TXT and to the screen after the text mode
  * is back.  Nothing is changed for good: the text mode is set again at the
@@ -49,6 +52,7 @@ typedef unsigned long  dword;
 #define CUR_X           0x86E8
 #define DESTY_AXSTP     0x8AE8
 #define DESTX_DIASTP    0x8EE8
+#define ERR_TERM        0x92E8
 #define MAJ_AXIS_PCNT   0x96E8
 #define GP_STAT         0x9AE8
 #define CMD             0x9AE8
@@ -69,6 +73,8 @@ typedef unsigned long  dword;
 #define GPBUSY          0x0200
 #define CMD_RECT        0x4000
 #define CMD_BITBLT      0xC000
+#define CMD_LINE        0x2000
+#define YMAJAXIS        0x0040
 #define INC_Y           0x0080
 #define INC_X           0x0020
 #define DRAW            0x0010
@@ -242,6 +248,80 @@ static void eng_copy(word sx, word sy, word dx, word dy, word w, word h)
     outpw(CMD, CMD_BITBLT | dir | DRAW | PLANAR | WRTDATA);
 }
 
+/*
+ * A line the way the PC/GEOS S3 driver draws it (S3EngLine): the major
+ * axis is x unless |dy| > |dx|, error term 2*minor - major, one less when
+ * the line runs back along the major axis.  Without its first pixel the
+ * first step is taken here and the engine starts at the second pixel.
+ * bias 0: the diagonal step on e >= 0 (data book); bias 1: on e >=
+ * MAJ_AXIS_PCNT (86Box), so the length is added to e.
+ */
+static void eng_line(int x1, int y1, int x2, int y2, int skip, int bias, byte c)
+{
+    word cmd = CMD_LINE | DRAW | PLANAR | WRTDATA;
+    int adx, ady, maj, min, back, e, k1, k2;
+
+    adx = x2 - x1; if (adx >= 0) cmd |= INC_X; else adx = -adx;
+    ady = y2 - y1; if (ady >= 0) cmd |= INC_Y; else ady = -ady;
+    if (adx >= ady) { maj = adx; min = ady; back = !(cmd & INC_X); }
+    else { maj = ady; min = adx; back = !(cmd & INC_Y); cmd |= YMAJAXIS; }
+    k1 = 2 * min; k2 = 2 * min - 2 * maj; e = k1 - maj - back;
+    if (skip) {
+        int sx = (cmd & INC_X) ? 1 : -1, sy = (cmd & INC_Y) ? 1 : -1;
+        if (!maj) return;
+        maj--;
+        if (cmd & YMAJAXIS) y1 += sy; else x1 += sx;
+        if (e >= 0) { if (cmd & YMAJAXIS) x1 += sx; else y1 += sy; e += k2; }
+        else e += k1;
+    }
+    if (bias) e += maj;
+    wait_queue(5);
+    outpw(CUR_X, x1);
+    outpw(CUR_Y, y1);
+    outpw(ERR_TERM, e);
+    outpw(DESTY_AXSTP, k1);
+    outpw(DESTX_DIASTP, k2);
+    wait_queue(4);
+    outpw(MAJ_AXIS_PCNT, maj);
+    outpw(FRGD_COLOR, c);
+    outpw(FRGD_MIX, FSS_FRGDCOL | MIX_SRC);
+    outpw(CMD, cmd);
+}
+
+/*
+ * The pixels of VidLineDDA (Driver/Video/VidCom/vidcomLine.asm), one by one:
+ * DDA_X steps diagonally on d >= 0 when it runs left to right and on d > 0
+ * when it runs right to left (the jl/jle switch); DDA_Y the same with y.
+ * Each pixel is marked in a w x h map with its origin at (ox, oy).
+ */
+static void ref_line(int x1, int y1, int x2, int y2, int skip,
+                     byte *map, int ox, int oy, int w)
+{
+    int sx = x2 >= x1 ? 1 : -1, sy = y2 >= y1 ? 1 : -1;
+    int adx = (x2 - x1) * sx, ady = (y2 - y1) * sy;
+    int x = x1, y = y1, d, first = 1;
+
+    if (adx >= ady) {
+        d = 2 * ady - adx;
+        for (;;) {
+            if (!(first && skip)) map[(y - oy) * w + (x - ox)] = 1;
+            first = 0;
+            if (x == x2) break;
+            if (sx > 0 ? d >= 0 : d > 0) { y += sy; d -= 2 * adx; }
+            x += sx; d += 2 * ady;
+        }
+    } else {
+        d = 2 * adx - ady;
+        for (;;) {
+            if (!(first && skip)) map[(y - oy) * w + (x - ox)] = 1;
+            first = 0;
+            if (y == y2) break;
+            if (sy > 0 ? d >= 0 : d > 0) { x += sx; d -= 2 * ady; }
+            y += sy; d += 2 * adx;
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ main */
 
 static word ticks(void) { return *(word far *) MK_FP(0x40, 0x6C); }
@@ -280,7 +360,7 @@ int main(int argc, char **argv)
         else mode = (word) strtoul(argv[i], NULL, 16);
     }
     logf = fopen("S3PROBE.TXT", "w");
-    say("S3PROBE 1.1  mode %03Xh%s%s\n", mode, force ? " /P" : "", keep ? " /N" : "");
+    say("S3PROBE 1.2  mode %03Xh%s%s\n", mode, force ? " /P" : "", keep ? " /N" : "");
 
     /* 1. identify */
     c38 = cr_in(0x38); c39 = cr_in(0x39);
@@ -422,7 +502,47 @@ int main(int argc, char **argv)
         }
     }
 
-    /* 5. speed: 256x256 fills and copies */
+    /* 5. lines from a centre to points around it, in every octant, with
+     *    the ties dx = dy, and each one with and without its first pixel;
+     *    once for each error term rule */
+    {
+        static const short v[] = { -50, -37, -20, -1, 0, 1, 20, 37, 50 };
+        static const char *rule[2] = { "e >= 0 (data book)", "e >= length (86Box)" };
+        static byte map[104 * 104];
+        int a, b, skip, bias, good = -1;
+        const int cx = 352, cy = 252, ox = 300, oy = 200, w = 104;
+
+        for (bias = 0; bias < 2; bias++) {
+            int bad_lines = 0, lines = 0;
+            word bad = 0;
+            for (a = 0; a < 9; a++) for (b = 0; b < 9; b++) for (skip = 0; skip < 2; skip++) {
+                int x, y, wrong = 0;
+                int x2 = cx + v[a], y2 = cy + v[b];
+
+                cpu_fill(ox, oy, w, w, 0);
+                memset(map, 0, sizeof(map));
+                ref_line(cx, cy, x2, y2, skip, map, ox, oy, w);
+                eng_line(cx, cy, x2, y2, skip, bias, 0x3C);
+                if (!wait_idle()) say("line     engine stays busy\n");
+                for (y = 0; y < w; y++) for (x = 0; x < w; x++)
+                    if ((*pix(ox + x, oy + y) == 0x3C) != map[y * w + x]) wrong++;
+                lines++;
+                if (wrong) {
+                    if (!bad_lines)
+                        say("line     %s: first wrong (%d,%d) to (%d,%d)%s, %d pixels\n",
+                            rule[bias], cx, cy, x2, y2, skip ? " without 1st" : "", wrong);
+                    bad_lines++; bad += wrong;
+                }
+            }
+            say("lines    %s: %s (%d of %d lines wrong, %u pixels)\n",
+                rule[bias], bad_lines ? "no" : "ok", bad_lines, lines, bad);
+            if (!bad_lines && good < 0) good = bias;
+        }
+        if (good < 0) { say("lines      FAIL: neither rule\n"); fails++; }
+        else say("lines      ok, the engine follows %s\n", rule[good]);
+    }
+
+    /* 6. speed: 256x256 fills and copies */
     if (!fails) {
         word w = 256, h = 256;
         dword cpu_f, eng_f, cpu_c, eng_c;
