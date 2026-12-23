@@ -409,9 +409,9 @@ object tree.
 
 GIV_NO_PREFERENCE  
 This specifies that there is no visual preference for this 
-Interaction. The specific UI will create the Interaction based on 
-hints, the types of children it contains, and its location in the 
-generic tree.
+Interaction. The current specific UIs always create a sub-group 
+for it, never a menu or a dialog box. If you need one of these, 
+set the visibility explicitly.
 
 You may also retrieve or set the visibility of any Interaction at run-time. To 
 retrieve the **GenInteractionVisibility** stored in *GII_visibility*, send the 
@@ -1285,9 +1285,9 @@ purpose.
 
 These hints only affect the behavior of properties dialog boxes (GIV_DIALOG). 
 Therefore, if an Interaction is a GIV_POPUP or GIV_SUB_GROUP, these hints 
-will have no effect. If the Interaction is a GIV_CONTROL_GROUP or 
-GIV_NO_PREFERENCE, these hints may force the object to appear as a dialog 
-box.
+will have no effect. The same is true for GIV_NO_PREFERENCE, which becomes a 
+sub-group. A GIV_CONTROL_GROUP uses these hints only if it appears as a dialog 
+box, that is, if it is within a menu.
 
 HINT_INTERACTION_COMPLEX_PROPERTIES indicates that the properties 
 dialog box contains complex properties and therefore a means to reset the 
@@ -2688,8 +2688,8 @@ GIT_PROPERTIES), then unblocks and returns a
 **UserDoDialog()** value if needed.
 
 IC_INTERACTION_COMPLETE - This command dismisses, depending on dialog context, the 
-dialog box and unblocks and returns a **UserDoDialog()** value 
-if needed.
+dialog box. It does not unblock **UserDoDialog()**; another 
+**InteractionCommand** must do this.
 
 All other **InteractionCommands** will just unblock and return a 
 **UserDoDialog()** value if needed.

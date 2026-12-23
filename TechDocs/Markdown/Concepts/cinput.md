@@ -1725,10 +1725,10 @@ grab the model exclusive. Remember that just because an object is a valid
 node does not mean it can exhibit the behavior of the Model hierarchy; you 
 must subclass most objects for this to occur.
 
-For objects within a model level, the model will be granted first to any object 
-with HINT_DEFAULT_MODEL in its instance data. If no object has this hint 
-at a particular model level, then the model will be granted to the first 
-modelable object at that level.
+HINT_DEFAULT_MODEL is defined, but the system does not use it, and no object 
+gets the model only because it is the first one at its level. The document 
+control objects grab the model themselves. Any other object must request it 
+with MSG_META_GRAB_MODEL_EXCL.
 
 The easiest way to deliver a message to an object in the active Model 
 hierarchy is to use MSG_META_SEND_CLASSED_EVENT with the 
