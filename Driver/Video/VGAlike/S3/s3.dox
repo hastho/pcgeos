@@ -203,7 +203,14 @@ vga16ec.geo or vga8ec.geo.
 To turn the S3 hardware off without changing the driver, add the ini key:
 
 	[screen 0]
-	screen0::s3HardwareCursor = false
+	s3HardwareCursor = false
+
+All keys of this driver go into the [screen 0] section, next to driver=.
+This document writes them as screen0::key, because the driver asks for the
+category "screen0".  GEOS ignores spaces and case in section names, so
+"screen0" is the [screen 0] section.  Do not make a separate [screen0]
+section: GEOS reads only the first section of a name, so either the keys
+or the driver= line are lost.
 
 With that key false, and s3Acceleration false, the driver never touches an S3
 register and behaves like VGA8.
@@ -1037,6 +1044,21 @@ The threshold S3_ENGINE_MIN_PIXELS (64) may need a change on real
 hardware: with the cache, many short spans (brush strokes, 2-pixel
 lines) are about 2% faster on the CPU than through the engine in 86Box,
 which does not time the ISA bus.
+
+Real hardware (2026-12-23): UHER 386DX-25, IIT 3C87, 8 MB, SPEA Mercury
+(86C928, 2 MB, ISA, BIOS 4.x + V7MERVBE), 1024x768x256, NC system.
+Seconds per test (word / CAD / spreadsheet / paint), RPM against C8:
+
+  VGA8, before these changes    23.20 41.28 34.55 33.11   RPM 2.17
+  VGA8, with 8.6 and 8.7        21.23 33.03 29.76 23.80   RPM 2.62
+  S3, s3Acceleration false      21.25 32.88 29.81 23.70   RPM 2.62
+  S3, s3Acceleration true        6.45 31.40 10.21 22.18   RPM 5.59
+
+One line scroll in the word test: 396 ms in software, 50 ms with the
+engine; a spreadsheet graph: 318 ms to 76 ms.  The check picture,
+read through a VGA2USB grabber, shows no difference between VGA8 and
+S3 with the engine.  The gain of the bank cache is larger on the real
+386 (+21% with VGA8) than in 86Box (+11%).
 
 Measuring on the emulated 386: GeoTach's autorun waited 10 s, and the
 386 still starts the desktop then, so the first test (word) took 1-3 s

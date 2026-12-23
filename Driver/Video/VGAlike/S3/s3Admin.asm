@@ -35,11 +35,12 @@ DESCRIPTION:
 	only after the chip has been identified.
 
 	Both ini keys are in the "screen0" category, next to the
-	bigMousePointer key that VidSetVESA reads.  A missing key means the
-	default.  screen0::s3Acceleration is stored as s3AccelMode, a request
-	that the 2D engine code will consult when there is one; no version of
-	this driver has accelerated drawing, so today it changes nothing you
-	can see.  See the acceleration policy block of s3Constant.def and s3.dox.
+	bigMousePointer key that VidSetVESA reads.  GEOS ignores spaces
+	in category names, so that is the [screen 0] section with the
+	driver= key; a separate [screen0] section is not read.  A missing
+	key means the default.  screen0::s3Acceleration is stored as
+	s3AccelMode, which selects the engine operations.  See the
+	acceleration policy block of s3Constant.def and s3.dox.
 
 	This file is in the VideoMisc resource, like vga8Admin.asm.  Fixed code
 	is reached with a far call, and driver variables are reached through ss,
