@@ -162,7 +162,7 @@ static const Phase phases[] = {
 enum { BS_IDLE, BS_SETUP, BS_WARM, BS_RUN };
 
 enum {
-    P_FILL16, P_FILL100, P_FILLVIEW, P_PAT100, P_XOR100,
+    P_FILL16, P_FILL100, P_FILLVIEW, P_PAT100, P_XOR100, P_INV100,
     P_HLINE, P_VLINE, P_LINE, P_TEXT10, P_TEXT24,
     P_BMP8, P_BMP1, P_BLT100, P_SCROLLV, P_SCROLLH,
     P_NOP, P_FATLINE, P_ELLIPSE, P_FELLIPSE, P_PELLIPSE, P_STAR, P_TEXT15,
@@ -171,7 +171,8 @@ enum {
 
 static const char *const primNames[NUM_PRIMS] = {
     "fill 16x16      ", "fill 100x100    ", "fill window     ",
-    "pattern 100x100 ", "xor 100x100     ", "hline 300       ",
+    "pattern 100x100 ", "xor 100x100     ", "invert 100x100  ",
+    "hline 300       ",
     "vline 300       ", "line diagonal   ", "text 10pt       ",
     "text 24pt       ", "bitmap 8bit 48  ", "bitmap mono 32  ",
     "copy 100x100    ", "scroll vertical ", "scroll horiz.   ",
@@ -899,6 +900,25 @@ static void DrawCheck(GStateHandle gs)
     GrSetMixMode(gs, MM_XOR);
     GrDrawLine(gs, 370, 340, 470, 290);
     GrSetMixMode(gs, MM_COPY);
+    /* solid fills with each mix mode over the fan; the 4x4 one is
+     * smaller than the engine limit for copies */
+    {
+	static const struct { byte mode, colour; sword x, y; } mixFill[] = {
+	    { MM_XOR, C_LIGHT_GREEN, 20, 20 }, { MM_AND, C_LIGHT_CYAN, 90, 20 },
+	    { MM_OR, C_RED, 150, 20 },	     { MM_CLEAR, C_BLUE, 20, 70 },
+	    { MM_SET, C_BLUE, 90, 70 },	     { MM_INVERT, C_BLUE, 150, 70 },
+	    { MM_NOP, C_BLUE, 20, 120 },     { MM_XOR, C_YELLOW, 90, 120 },
+	};
+	for (i = 0; i < sizeof(mixFill) / sizeof(mixFill[0]); i++) {
+	    GrSetAreaColor(gs, CF_INDEX, mixFill[i].colour, 0, 0);
+	    GrSetMixMode(gs, mixFill[i].mode);
+	    GrFillRect(gs, mixFill[i].x, mixFill[i].y, mixFill[i].x + 50,
+		       mixFill[i].y + 40);
+	}
+	GrSetMixMode(gs, MM_XOR);
+	GrFillRect(gs, 160, 130, 164, 134);
+	GrSetMixMode(gs, MM_COPY);
+    }
     /* pattern fills: wide, one pixel wide, and one over a line where
      * the 64 KiB window changes (screen 480,409 at 800x600) */
     GrSetAreaColor(gs, CF_INDEX, C_BLUE, 0, 0);
@@ -1195,7 +1215,8 @@ static void Prep(GStateHandle gs, word t)
 	GrApplyScale(gs, MakeWWFixed(1.5), MakeWWFixed(1.5));
     }
     GrSetLineWidth(gs, MakeWWFixed((t == P_FATLINE) ? 2 : 1));
-    GrSetMixMode(gs, (t == P_XOR100) ? MM_XOR : MM_COPY);
+    GrSetMixMode(gs, (t == P_XOR100) ? MM_XOR :
+		 (t == P_INV100) ? MM_INVERT : MM_COPY);
     GrSetAreaMaskSys(gs, (t == P_PAT100) ? SDM_50 :
 		     (t == P_PELLIPSE) ? SDM_25 : SDM_100);
     GrSetFont(gs, (t == P_TEXT24) ? FID_DTC_URW_ROMAN : FID_BERKELEY,
@@ -1219,6 +1240,7 @@ static void DoOp(GStateHandle gs, word t, word i, byte *bmp)
     case P_FILL100:
     case P_PAT100:
     case P_XOR100:
+    case P_INV100:
 	x = POS(i, 37, winW - 100); y = POS(i, 23, winH - 100);
 	GrSetAreaColor(gs, CF_INDEX, c, 0, 0);
 	GrFillRect(gs, x, y, x + 100, y + 100);
@@ -1258,16 +1280,19 @@ static void DoOp(GStateHandle gs, word t, word i, byte *bmp)
 			      POS(i, 23, winH - BMP1_SIZE),
 			      (Bitmap *)(bmp + BMP8_BYTES), 0);
 	break;
+    /* BLTM_COPY: BLTM_MOVE invalidates the source area, and the window
+     * then clips all later drawing away, because this loop does not
+     * handle the exposure. */
     case P_BLT100:
 	GrBitBlt(gs, POS(i, 37, winW - 100), POS(i, 23, winH - 100),
 		 POS(i, 53, winW - 100), POS(i, 31, winH - 100),
-		 100, 100, BLTM_MOVE);
+		 100, 100, BLTM_COPY);
 	break;
     case P_SCROLLV:
-	GrBitBlt(gs, 0, 8, 0, 0, winW, winH - 8, BLTM_MOVE);
+	GrBitBlt(gs, 0, 8, 0, 0, winW, winH - 8, BLTM_COPY);
 	break;
     case P_SCROLLH:
-	GrBitBlt(gs, 8, 0, 0, 0, winW - 8, winH, BLTM_MOVE);
+	GrBitBlt(gs, 8, 0, 0, 0, winW - 8, winH, BLTM_COPY);
 	break;
     case P_NOP:
 	GrSetAreaColor(gs, CF_INDEX, c, 0, 0);
