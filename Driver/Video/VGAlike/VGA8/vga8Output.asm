@@ -628,6 +628,10 @@ lineLoop:
 		push	di			; save pointer
 		mov	cx, dx			; setup count
 		mov	bh, bl			; reload tester
+		cmp	{byte} cs:[maskBuffer][si], 0xff
+		jne	pixelLoop		; this line has a pattern
+		cmp	cs:[modeRoutine], offset ModeINVERT
+		je	invertLine		; selections: a word at a time
 pixelLoop:
 		test	cs:[maskBuffer][si], bh	; skip this pixel ?
 		jz	pixelDone
@@ -640,6 +644,7 @@ pixelDone:
 		jc	reloadTester
 haveTester:
 		loop	pixelLoop
+scanDone:
 		pop	di			; restore scan pointer
 		dec	bp			; fewer scans to do
 		jz	done
@@ -659,6 +664,31 @@ done:
 reloadTester:
 		mov	bh, 80h
 		jmp	haveTester
+
+		; GR_INVERT with a solid mask byte: read and write a word at
+		; a time, which halves the bus cycles of a 16-bit card, and
+		; map both bytes through NOTtable without a call per pixel.
+		; cx = bytes in the line, all in the current window.
+invertLine:
+		push	bx
+		mov	bx, offset NOTtable
+		shr	cx, 1
+		jnc	invertWords
+		mov	al, ds:[di]
+		xlat	cs:[bx]
+		stosb
+		jcxz	invertDone
+invertWords:
+		mov	ax, ds:[di]
+		xlat	cs:[bx]
+		xchg	al, ah
+		xlat	cs:[bx]
+		xchg	al, ah
+		stosw
+		loop	invertWords
+invertDone:
+		pop	bx
+		jmp	scanDone
 
 oneByteWide:
 		mov	si, cx			; mask index in si
