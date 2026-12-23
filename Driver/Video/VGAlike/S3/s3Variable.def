@@ -137,5 +137,8 @@ s3EngSaved40	byte	?	; CR40 before S3EngineSetup
 s3EngSaved50	byte	?	; CR50 before S3EngineSetup
 s3EngPitch	word	?	; engine and display pitch, pixels = bytes
 s3EngLastLine	word	?	; last line of video RAM the engine can reach
+s3EngLineBias	byte	?	; nonzero: the line engine takes the diagonal
+				;  step on error term >= length, not >= 0
+				;  (86Box); S3DrawLine adds the length
 
 s3MapBuffer	byte	S3_CURSOR_MAP_SIZE dup (?)

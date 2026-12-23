@@ -335,6 +335,11 @@ readBad:
 		jne	relock
 		mov	al, cs:[s3AccelOps]
 		mov	cs:[s3EngineUsable], al
+		test	al, mask S3EO_LINE
+		jz	relock
+		call	S3EngLineTest
+		jnc	relock
+		andnf	cs:[s3EngineUsable], not mask S3EO_LINE
 		jmp	relock
 
 refuse:
@@ -781,5 +786,345 @@ S3BltLine	proc	far
 		.leave
 		ret
 S3BltLine	endp
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		S3EngLineTest
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Find out when the line engine takes the diagonal step.
+
+CALLED BY:	INTERNAL
+		S3EngineSetup
+
+PASS:		the engine set up and idle; cs:[s3EngLastLine]
+
+RETURN:		carry clear and cs:[s3EngLineBias] set if the line engine
+		draws one of the two known ways, carry set if it does not
+
+DESTROYED:	nothing
+
+PSEUDO CODE/STRATEGY:
+		The data book takes the diagonal step when the error term is
+		0 or more [DS].  86Box takes it when the error term is the
+		line length (MAJ_AXIS_PCNT) or more (vid_s3.c, vid_8514a.c).
+		The two give different pixels for the same registers.
+
+		Only the last line of video RAM is certain to be invisible.
+		So the test line runs from (96, L-1) to (98, L), with the
+		top of the clip rectangle at L, which leaves only its pixels
+		on line L.  Error term 2 * 1 - 2 = 0:
+		-   data book: (97, L-1) is skipped, (97, L) and (98, L) set;
+		-   86Box:     (97, L-1) (clipped) and (98, L) set.
+		(96, L) is never drawn and keeps the colour of the fill.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+S3EngLineTest	proc	near
+		uses	ax, bx, cx, dx, si, di, ds
+		.enter
+		mov	ax, S3_PROBE_LINE_X
+		mov	bx, cs:[s3EngLastLine]
+		mov	cx, 8
+		mov	dx, 1
+		mov	si, S3_PROBE_COLOR1
+		call	S3EngFill
+		jc	done
+
+		mov	dx, S3_ADDR_MULTIFUNC	; S3EngFill left it idle
+		mov	ax, cs:[s3EngLastLine]
+		ornf	ax, S3_MF_SCISSORS_T
+		out	dx, ax
+		mov	cs:[s3EngLineBias], 0
+		mov	cx, S3_PROBE_LINE_X
+		mov	dx, cs:[s3EngLastLine]
+		mov	di, dx
+		dec	dx
+		mov	si, S3_PROBE_LINE_X + 2
+		mov	ax, S3_PROBE_COLOR2 shl 8	; draw the first pixel
+		call	S3EngLine
+		pushf
+		mov	dx, S3_ADDR_MULTIFUNC	; S3EngLine left it idle
+		mov	ax, S3_MF_SCISSORS_T
+		out	dx, ax
+		popf
+		jc	done
+
+		mov	ax, cs:[s3EngLastLine]
+		mov	dx, S3_PROBE_LINE_X
+		CalcScanLineSrc	ax, dx, ds	; ds:ax -> (96, L)
+		mov	si, ax
+		cmp	{byte} ds:[si], S3_PROBE_COLOR1
+		jne	bad
+		cmp	{byte} ds:[si+2], S3_PROBE_COLOR2
+		jne	bad
+		mov	al, ds:[si+1]
+		cmp	al, S3_PROBE_COLOR2
+		je	good				; the data book
+		cmp	al, S3_PROBE_COLOR1
+		jne	bad
+		mov	cs:[s3EngLineBias], 1		; 86Box
+good:
+		clc
+		jmp	done
+bad:
+		stc
+done:
+		.leave
+		ret
+S3EngLineTest	endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		S3EngLine
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Draw a solid line with one engine command, with the pixels
+		that VidLineDDA sets.
+
+CALLED BY:	INTERNAL
+		S3DrawLine, S3EngLineTest
+
+PASS:		cx, dx		- first end point
+		si, di		- last end point
+		al		- 1 to leave out the first pixel, 0 to draw it
+		ah		- colour
+		cs:[s3EngLineBias]
+
+RETURN:		carry set if the engine failed
+
+DESTROYED:	nothing
+
+PSEUDO CODE/STRATEGY:
+		The pixels must be those of VidLineDDA:
+		-   the major axis is x, unless |dy| > |dx| (DDA_X wins a tie);
+		-   error term e = 2 * minor - major, one less when the line
+		    runs backwards along the major axis: DDA_X and DDA_Y then
+		    take the diagonal step on "> 0" instead of ">= 0";
+		-   axial step 2 * minor, diagonal step 2 * (minor - major);
+		-   the diagonal step on e >= 0 [DS].
+		To leave out the first pixel, this routine takes the first
+		step itself and starts the engine at the second pixel.  So it
+		needs no LASTPIX, which 86Box does not have.
+		With s3EngLineBias the engine takes the diagonal step on e >=
+		MAJ_AXIS_PCNT, so the routine adds MAJ_AXIS_PCNT to e.
+
+		Ten register writes: the first five when the engine is idle,
+		the last four when four FIFO entries are free (the 86C911 has
+		eight).  The routine waits for the engine before it returns.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+	; One step along x (cx) or y (dx), in the direction of the command.
+S3LineStep	macro	reg, incBit
+		local	forward
+		inc	reg
+		test	ss:[lineCmd], incBit
+		jnz	forward
+		sub	reg, 2
+forward:
+endm
+
+S3EngLine	proc	near
+		uses	ax, bx, cx, dx, si, di
+lineCmd		local	word
+lineColor	local	byte
+lineSkip	local	byte
+		.enter
+		mov	ss:[lineColor], ah
+		mov	ss:[lineSkip], al
+		mov	ss:[lineCmd], S3_CMD_LINE_BASE
+
+		mov	ax, si
+		sub	ax, cx			; ax = |x2 - x1|
+		jns	xForward
+		neg	ax
+		jmp	haveX
+xForward:
+		ornf	ss:[lineCmd], S3_CMD_INC_X
+haveX:
+		mov	bx, di
+		sub	bx, dx			; bx = |y2 - y1|
+		jns	yForward
+		neg	bx
+		jmp	haveY
+yForward:
+		ornf	ss:[lineCmd], S3_CMD_INC_Y
+haveY:
+		clr	si			; si = 1: the major axis runs back
+		cmp	ax, bx
+		jae	xMajor
+		xchg	ax, bx
+		ornf	ss:[lineCmd], S3_CMD_YMAJAXIS
+		test	ss:[lineCmd], S3_CMD_INC_Y
+		jnz	haveDir
+		inc	si
+		jmp	haveDir
+xMajor:
+		test	ss:[lineCmd], S3_CMD_INC_X
+		jnz	haveDir
+		inc	si
+haveDir:
+		; ax = major, bx = minor
+
+		shl	bx, 1			; bx = axial step
+		mov	di, bx
+		sub	di, ax
+		sub	di, si			; di = error term
+		mov	si, bx
+		sub	si, ax
+		sub	si, ax			; si = diagonal step
+
+		tst	ss:[lineSkip]
+		jz	haveStart
+		tst	ax			; a single pixel, left out
+		LONG jz	done			; (carry clear from tst)
+		dec	ax
+
+		; the first step: the major axis, then the minor axis if the
+		; error term is 0 or more
+
+		test	ss:[lineCmd], S3_CMD_YMAJAXIS
+		jnz	firstY
+		S3LineStep	cx, S3_CMD_INC_X
+		tst	di
+		js	firstAxial
+		S3LineStep	dx, S3_CMD_INC_Y
+		jmp	firstDiag
+firstY:
+		S3LineStep	dx, S3_CMD_INC_Y
+		tst	di
+		js	firstAxial
+		S3LineStep	cx, S3_CMD_INC_X
+firstDiag:
+		add	di, si
+		jmp	haveStart
+firstAxial:
+		add	di, bx
+haveStart:
+		tst	cs:[s3EngLineBias]
+		jz	haveErr
+		add	di, ax
+haveErr:
+		push	ax			; major = pixels - 1
+		push	dx
+		push	cx
+		call	S3EngWait
+		pop	ax
+		pop	cx
+		jc	popMajor
+		mov	dx, S3_ADDR_CUR_X
+		out	dx, ax
+		mov	dx, S3_ADDR_CUR_Y
+		mov	ax, cx
+		out	dx, ax
+		mov	dx, S3_ADDR_ERR_TERM
+		mov	ax, di
+		out	dx, ax
+		mov	dx, S3_ADDR_AXSTP
+		mov	ax, bx
+		out	dx, ax
+		mov	dx, S3_ADDR_DIASTP
+		mov	ax, si
+		out	dx, ax
+
+		mov	dx, S3_ADDR_GE_CMD	; wait for 4 free FIFO entries
+		mov	cx, 0xffff
+fifo:
+		in	ax, dx
+		test	ax, GE_FIFO_4_FREE
+		loopnz	fifo
+
+		pop	ax
+		mov	dx, S3_ADDR_MAJ_AXIS_PCNT
+		out	dx, ax
+		mov	dx, S3_ADDR_FRGD_COLOR
+		mov	al, ss:[lineColor]
+		clr	ah
+		out	dx, ax
+		mov	dx, S3_ADDR_FRGD_MIX
+		mov	ax, S3_FSS_FRGDCOL or S3_MIX_SRC
+		out	dx, ax
+		mov	dx, S3_ADDR_GE_CMD
+		mov	ax, ss:[lineCmd]
+		out	dx, ax
+		call	S3EngWait		; carry from the engine
+		jmp	done
+popMajor:
+		pop	ax
+		stc
+done:
+		.leave
+		ret
+S3EngLine	endp
+
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		S3DrawLine
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Draw a whole solid 1-pixel line with the engine, if it can.
+
+CALLED BY:	INTERNAL
+		VidDrawLine and VidPolyline (vidcomLine.asm, ifdef
+		S3_ENGINE), from the movable VideoLine resource, so this
+		routine is far
+
+PASS:		ss:[lineX1], ss:[lineY1] - first end point (screen)
+		ss:[lineX2], ss:[lineY2] - last end point (screen)
+		al		- 1 to leave out the first pixel, 0 to draw it
+		si		- rectangle routine that RectSetup returned
+
+RETURN:		carry clear if the line is drawn, carry set if the caller
+		must draw it with VidLineDDA
+
+DESTROYED:	nothing
+
+PSEUDO CODE/STRATEGY:
+		Only a line that RectSetup found totally inside the clip
+		rectangle (DrawSimpleRect), drawn with a solid colour in copy
+		mode (DrawOptRect, no dither).  Everything else goes back to
+		the DDA, which clips each run.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+S3DrawLine	proc	far
+		uses	ax, cx, dx, si, di
+		.enter
+		test	cs:[s3EngineUsable], mask S3EO_LINE
+		jz	software
+		cmp	si, offset DrawSimpleRect	; clipped: the DDA
+		jne	software
+		cmp	cs:[rectRoutine], DRAW_OPT_RECT	; mask or mix mode
+		jne	software
+		test	cs:[driverState], mask VS_DITHER
+		jnz	software
+		tst	cs:[curWinPage]
+		js	software
+		mov	ah, cs:[currentColor]
+		mov	cx, ss:[lineX1]
+		mov	dx, ss:[lineY1]
+		mov	si, ss:[lineX2]
+		mov	di, ss:[lineY2]
+		call	S3EngLine		; carry from the engine
+		jmp	done
+software:
+		stc
+done:
+		.leave
+		ret
+S3DrawLine	endp
 
 idata	ends

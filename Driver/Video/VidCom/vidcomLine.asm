@@ -457,6 +457,14 @@ VDL_noSwitchY:
 		
 		call	RectSetupFar		;returns routine to use in si
 		jc	VDL_allDone
+ifdef	S3_ENGINE
+		; The S3 engine draws a solid unclipped line in one command.
+		; Carry set: the DDA draws it.
+
+		clr	al			; draw the first pixel
+		call	S3DrawLine
+		jnc	VDL_allDone
+endif
 		mov	dx, cs
 		mov	cx, offset DrawRectDDA ; dx:si -> routine to call
 		clr	al			; draw first pixel
@@ -615,7 +623,7 @@ VP_pointBuf equ (this word) + 1
 loadNextCoord:
 		lodsw				; get next point
 		cmp	ax, SEPARATOR		; is it a separator ? 
-		je	foundSeparator
+		LONG je	foundSeparator
 		mov	cx, ax			; save X2
 		xchg	ax, ss:[lineX2]		;  no, set up as 2nd point
 		mov	ss:[lineX1], ax		; old X2 becomes new X1
@@ -657,11 +665,27 @@ VP_incHeight equ (this byte) + 2
 		mov	si, offset GS_lineAttr	; use line attributes
 		call	RectSetupFar		;returns routine to use in si
 		jc	nextLine
+ifdef	S3_ENGINE
+		; The S3 engine draws a segment of a 1-pixel pen that needs
+		; no clipping in one command.  Carry set: the DDA draws it.
+
+		tst	cs:[VP_incWidth]
+		jnz	polySoftware
+		tst	cs:[VP_incHeight]
+		jnz	polySoftware
+		mov	al, cs:[VDL_skip1st]
+		call	S3DrawLine
+		jnc	polyDrawn
+polySoftware:
+endif
 		mov	dx, cs
 		mov	cx, offset PolyRectDDA  ; dx:cx -> routine to call
 VDL_skip1st equ (this byte) + 1
 		mov	al, 12h			; 1 to skip first pixel in line
 		call	VidLineDDA		; do it
+ifdef	S3_ENGINE
+polyDrawn:
+endif
 		mov	cs:VDL_skip1st, 1	; skip 1st pixel on next line
 nextLine:
 		pop	es			; pushed by RectSetup

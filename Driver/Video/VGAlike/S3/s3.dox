@@ -212,13 +212,14 @@ screen0::s3Acceleration selects the 2D engine.  The driver reads it as a
 boolean first, then as text:
 
 	false, off, 0, no key	software drawing (the default)
-	true, on, 1		the engine fills and copies, if the chip passes
-				the check in S3EngineSetup
+	true, on, 1		the engine fills, copies and draws lines, if the
+				chip passes the check in S3EngineSetup
 	fill			only rectangle fills go to the engine
 	blt			only screen-to-screen copies go to the engine
+	line			only 1-pixel solid lines go to the engine
 	diagnostic		the check runs, but the engine draws nothing
 
-"fill" and "blt" are for fault finding on a new card: if the screen is wrong
+"fill", "blt" and "line" are for fault finding on a new card: if the screen is wrong
 with "true", they tell which operation is wrong.  A value that the driver does
 not know is the default.  s3AccelMode keeps the request, s3AccelOps the allowed
 operations, and s3EngineUsable what the hooks actually give to the engine.
@@ -822,6 +823,9 @@ s3AccelMode is S3ACCEL_HARDWARE or S3ACCEL_DIAGNOSTIC.  Then:
      byte must be as expected.
   8. If all steps pass, S3CAP_ENGINE is set.  s3EngineUsable gets
      s3AccelOps only for S3ACCEL_HARDWARE.
+  9. If lines are allowed, S3EngLineTest finds the error term rule of the
+     line engine (section 8.5).  If the chip follows neither known rule,
+     S3EO_LINE is cleared and lines stay in software.
 
 If a step fails, S3EngineRelease gives back CR50, CR40 and ADVFUNC_CNTL.
 S3ReleaseChip calls it before each mode change.
@@ -850,8 +854,12 @@ can overlap a command.
   because VideoBlt cannot make a near call to dgroup, and the hook reads
   s3EngineUsable through ss.
 
+  VidDrawLine and VidPolyline (VidCom/vidcomLine.asm), movable VideoLine
+  resource, after RectSetupFar.  S3DrawLine draws the whole line with one
+  engine command, see section 8.5.
+
 Everything else stays in software: patterns, dithers, mix modes other than
-GR_COPY, masks, bitmaps (PutBits), text and lines.
+GR_COPY, masks, bitmaps (PutBits), text, wide lines and clipped lines.
 
 8.4 What the tests showed (2026-12-22, 86Box 6.0)
 
@@ -879,6 +887,59 @@ The first GEOS test found a fault that the DOS probe could not find:
 S3DrawOptRect overwrote x with the colour, so every fill started at x = 0.
 The splash screen showed it at once.  With s3Acceleration = fill and = blt the
 fault was isolated in one run each.
+
+8.5 Lines
+
+VidDrawLine draws one line, VidPolyline the segments of polylines, polygons,
+ellipses, arcs and rounded rectangles.  After RectSetupFar both call
+S3DrawLine.  It draws the line with the engine only if all of these are true:
+
+  - S3EO_LINE is in s3EngineUsable;
+  - RectSetup returned DrawSimpleRect: the bounding box is totally inside
+    the clip region, so no pixel needs clipping;
+  - rectRoutine is DRAW_OPT_RECT (solid colour, GR_COPY, full mask) and
+    VS_DITHER is clear;
+  - for VidPolyline, the pen is 1 pixel (VP_incWidth = VP_incHeight = 0).
+
+In all other cases it returns carry set, and VidLineDDA draws the line as
+before.  Lines wider than one pixel after the transformation never get here:
+the kernel draws them as polygons (CheckThinLine, graphicsLine.asm).  So a
+1-point line at a zoom factor of 150% or more is a polygon, not a line.
+
+S3EngLine sets the same pixels as VidLineDDA:
+
+  - the major axis is x, unless |dy| > |dx|;
+  - axial step 2 * minor, diagonal step 2 * (minor - major), error term
+    2 * minor - major;
+  - the error term is one less when the line runs backwards along the major
+    axis, because DDA_X and DDA_Y then take the diagonal step on "> 0"
+    instead of ">= 0";
+  - without its first pixel (VidPolyline, all segments after the first),
+    S3EngLine takes the first step itself and starts the engine at the
+    second pixel.  It needs no LASTPIX.
+
+The data book takes the diagonal step when the error term is 0 or more [DS].
+86Box takes it when the error term is MAJ_AXIS_PCNT or more (vid_s3.c,
+vid_8514a.c), and ignores LASTPIX.  S3EngLineTest draws one line with the
+scissors at the last line of video RAM, so that only line L is drawn:
+(96, L-1) to (98, L), error term 0.  The data book sets (97, L), 86Box does
+not.  With the 86Box rule, s3EngLineBias is set and S3EngLine adds
+MAJ_AXIS_PCNT to the error term.  The data book also gives MAJ_AXIS_PCNT as
+"MAX - 1"; XFree86 and 86Box draw MAJ_AXIS_PCNT + 1 pixels, and so does this
+driver.  Real hardware must confirm both points: S3PROBE tests 162 lines
+with each rule and prints which rule the chip follows.
+
+Results (2026-12-23, 86Box 6.0):
+
+  - S3PROBE on the 86C928: all 162 lines match VidLineDDA pixel for pixel
+    with the 86Box rule.
+  - GeoTach with [geotach] check = true draws a fixed test picture after the
+    run (fan in all octants, short and clipped lines, polyline, polygon,
+    rectangles, ellipses, arcs, a wide and an XOR line).  The screens with
+    s3Acceleration = fill (software lines) and = true are equal.
+  - Diagonal line: 7.22 ms to 0.84 ms on the 486DX2-66, 24.7 ms to
+    0.75 ms on the 386DX-25.  0.75 ms is now the cost of one graphics call
+    on the 386, the same as a small fill.
 
 ===============================================================================
 9. Test checklist

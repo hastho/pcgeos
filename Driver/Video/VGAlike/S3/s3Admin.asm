@@ -135,7 +135,8 @@ cursorDefault:
 	; can fail, so nothing may infer a chip from a passing one [BB].
 
 	mov	ss:[s3AccelMode], S3ACCEL_SOFTWARE
-	mov	ss:[s3AccelOps], mask S3EO_FILL or mask S3EO_BLT
+	mov	ss:[s3AccelOps], mask S3EO_FILL or mask S3EO_BLT or \
+				mask S3EO_LINE
 	mov	cx, cs
 	mov	dx, offset s3AccelKey
 	mov	ds, cx
@@ -163,6 +164,8 @@ cursorDefault:
 	je	accelFill
 	cmp	es:[s3IniValue], 'b'	; "blt": only BitBLTs on the engine
 	je	accelBlt
+	cmp	es:[s3IniValue], 'l'	; "line": only lines on the engine
+	je	accelLine
 	cmp	es:[s3IniValue], 'e'	; "emulated", the spelling the Basebox
 	je	accelDiagnostic		; notes use for the same mode
 	jmp	accelDefault		; anything else is the safe end
@@ -176,6 +179,9 @@ accelFill:
 	jmp	accelHardware
 accelBlt:
 	mov	ss:[s3AccelOps], mask S3EO_BLT
+	jmp	accelHardware
+accelLine:
+	mov	ss:[s3AccelOps], mask S3EO_LINE
 	jmp	accelHardware
 
 accelBoolean:

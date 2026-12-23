@@ -52,7 +52,7 @@ include vga8Constant.def
 ;----------------------------------------------------------------------------
 
 S3_HW_POINTER		=	TRUE	; the driver owns the cursor hardware
-S3_ENGINE		=	TRUE	; the 2D engine draws fills and BitBLTs
+S3_ENGINE		=	TRUE	; the 2D engine draws fills, BitBLTs, lines
 
 ;----------------------------------------------------------------------------
 ;	VGA CRTC register access
@@ -550,9 +550,11 @@ S3ACCEL_DIAGNOSTIC	=	1	; report the paths that would accelerate
 S3ACCEL_HARDWARE	=	2	; allow the engine, if it passes its tests
 
 ; Which operations the engine may do in S3ACCEL_HARDWARE.  "true" allows
-; both; "fill" and "blt" allow one, to find which one is wrong on a card.
+; all; "fill", "blt" and "line" allow one, to find which one is wrong on
+; a card.
 S3EngineOps		record
-    :6,
+    :5,
+    S3EO_LINE:1,		; solid 1-pixel line (VidDrawLine, VidPolyline)
     S3EO_BLT:1,			; screen-to-screen BitBLT (BltSimpleLine)
     S3EO_FILL:1,		; solid rectangle fill (DrawOptRect)
 S3EngineOps		end
@@ -602,7 +604,11 @@ S3_ADDR_CUR_Y		=	0x82E8	; current Y, source Y of a BitBLT
 S3_ADDR_CUR_X		=	0x86E8	; current X, source X of a BitBLT
 S3_ADDR_DESTY		=	0x8AE8	; destination Y of a BitBLT
 S3_ADDR_DESTX		=	0x8EE8	; destination X of a BitBLT
-S3_ADDR_MAJ_AXIS_PCNT	=	0x96E8	; width - 1
+S3_ADDR_MAJ_AXIS_PCNT	=	0x96E8	; width - 1; a line: pixels - 1
+S3_ADDR_AXSTP		=	0x8AE8	; a line: axial step, 2 * minor (DESTY)
+S3_ADDR_DIASTP		=	0x8EE8	; a line: diagonal step, 2 * (minor -
+					; major) (DESTX)
+S3_ADDR_ERR_TERM	=	0x92E8	; a line: error term, 2 * minor - major
 S3_ADDR_FRGD_COLOR	=	0xA6E8	; foreground colour
 S3_ADDR_WRT_MASK	=	0xAAE8	; plane write mask
 S3_ADDR_RD_MASK		=	0xAEE8	; plane read mask
@@ -625,6 +631,9 @@ S3_MIX_SRC		=	0x0007	; mix: new = source
 
 S3_CMD_RECT		=	0x4000	; command: rectangle
 S3_CMD_BITBLT		=	0xC000	; command: BitBLT
+S3_CMD_LINE		=	0x2000	; command: Bresenham line
+S3_CMD_YMAJAXIS		=	0x0040	; a line: y is the major axis
+S3_CMD_LASTPIX		=	0x0004	; a line: leave out the last pixel
 S3_CMD_INC_Y		=	0x0080	; Y increases
 S3_CMD_INC_X		=	0x0020	; X increases
 S3_CMD_DRAW		=	0x0010	; draw (write pixels)
@@ -634,6 +643,12 @@ S3_CMD_RECT_FILL	=	S3_CMD_RECT or S3_CMD_INC_Y or S3_CMD_INC_X or \
 				S3_CMD_DRAW or S3_CMD_PLANAR or S3_CMD_WRTDATA
 S3_CMD_BITBLT_BASE	=	S3_CMD_BITBLT or S3_CMD_DRAW or S3_CMD_PLANAR or \
 				S3_CMD_WRTDATA
+S3_CMD_LINE_BASE	=	S3_CMD_LINE or S3_CMD_DRAW or S3_CMD_PLANAR or \
+				S3_CMD_WRTDATA
+
+; GP_STAT bits 7-0 show the used FIFO entries: bit (8 - n) clear means
+; n entries are free (XFree86 WaitQueue).  The 86C911 has 8 entries.
+GE_FIFO_4_FREE		=	0x0010
 
 ; Engine families: they differ in the set-up only (s3Engine.asm header)
 S3FAM_911		=	1	; 86C911, 86C911A, 86C924 (CR30 8xh)
@@ -643,5 +658,6 @@ S3FAM_LATER		=	4	; 864, 964, 868, 968, Trio (CR30 Cxh-Exh)
 
 S3_PROBE_COLOR1		=	0x5A	; colours of the engine probe
 S3_PROBE_COLOR2		=	0xA5
+S3_PROBE_LINE_X		=	96	; the line test: (96,L-1) to (98,L)
 S3_ENGINE_MIN_PIXELS	=	64	; smaller fills stay with the CPU
 S3_WAIT_LOOPS_HIGH	=	16	; S3EngWait: 16 * 65536 status reads
