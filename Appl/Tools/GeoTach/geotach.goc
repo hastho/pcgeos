@@ -42,6 +42,11 @@
  *	INI file:
  *	    [geotach]
  *	    autorun = true	run once after the start, then quit
+ *	    only = n		run only application test n (1 word,
+ *				2 CAD, 3 spreadsheet, 4 paint) and no
+ *				primitives, for a profile
+ *	    repeat = n		run the application tests n times; the
+ *				report has the last run
  *	    check = true	after the run, stay and draw a fixed test
  *				picture: lines, outlines, polylines.  Two
  *				drivers must give the same pixels.
@@ -160,6 +165,7 @@ enum {
     P_FILL16, P_FILL100, P_FILLVIEW, P_PAT100, P_XOR100,
     P_HLINE, P_VLINE, P_LINE, P_TEXT10, P_TEXT24,
     P_BMP8, P_BMP1, P_BLT100, P_SCROLLV, P_SCROLLH,
+    P_NOP, P_FATLINE, P_ELLIPSE, P_FELLIPSE, P_PELLIPSE, P_STAR, P_TEXT15,
     NUM_PRIMS
 };
 
@@ -168,7 +174,10 @@ static const char *const primNames[NUM_PRIMS] = {
     "pattern 100x100 ", "xor 100x100     ", "hline 300       ",
     "vline 300       ", "line diagonal   ", "text 10pt       ",
     "text 24pt       ", "bitmap 8bit 48  ", "bitmap mono 32  ",
-    "copy 100x100    ", "scroll vertical ", "scroll horiz.   "
+    "copy 100x100    ", "scroll vertical ", "scroll horiz.   ",
+    "set colour only ", "line 2 pixels   ", "ellipse 100x80  ",
+    "fill ellipse    ", "pattern ellipse ", "fill star 100   ",
+    "text 10pt x1.5  "
 };
 
 static const char text10[] = "The quick brown fox jumps over the lazy dog.";
@@ -207,6 +216,8 @@ static byte scene = S_RESULTS;
 static byte benchState = BS_IDLE;
 static word phase, step, exposures;
 static dword phaseStart;
+static word onlyTest;		/* [geotach] only: 0 all, else test + 1 */
+static word repeatLeft;		/* [geotach] repeat: runs still to do */
 static dword phaseTicks[NUM_PHASES];
 static word phaseExposures[NUM_PHASES];
 static WindowHandle benchWin;
@@ -888,6 +899,23 @@ static void DrawCheck(GStateHandle gs)
     GrSetMixMode(gs, MM_XOR);
     GrDrawLine(gs, 370, 340, 470, 290);
     GrSetMixMode(gs, MM_COPY);
+    /* pattern fills: wide, one pixel wide, and one over a line where
+     * the 64 KiB window changes (screen 480,409 at 800x600) */
+    GrSetAreaColor(gs, CF_INDEX, C_BLUE, 0, 0);
+    GrSetAreaMaskSys(gs, SDM_50);
+    GrFillRect(gs, 440, 180, 476, 296);
+    GrSetAreaMaskSys(gs, SDM_12_5);
+    GrFillRect(gs, 10, 250, 120, 300);
+    GrSetAreaMaskSys(gs, SDM_25);
+    GrFillRect(gs, 125, 250, 126, 300);
+    GrSetAreaMaskSys(gs, SDM_100);
+    /* overlapping copies in the four directions, and one copy that
+     * leaves the window (BLTM_COPY: no new exposure) */
+    GrBitBlt(gs, 20, 20, 26, 23, 60, 40, BLTM_COPY);
+    GrBitBlt(gs, 140, 30, 133, 25, 60, 40, BLTM_COPY);
+    GrBitBlt(gs, 30, 150, 37, 144, 60, 40, BLTM_COPY);
+    GrBitBlt(gs, 150, 150, 144, 157, 60, 40, BLTM_COPY);
+    GrBitBlt(gs, 250, 20, 440, 300, 80, 50, BLTM_COPY);
 }
 
 /***********************************************************************
@@ -1025,9 +1053,25 @@ static void InitBitmaps(void)
     MemUnlock(bmpBlock);
 }
 
+/* Skip the phases of the tests that [geotach] only leaves out. */
+static void SkipPhases(void)
+{
+    while (onlyTest && phase < NUM_PHASES &&
+	   phases[phase].test != onlyTest - 1) {
+	phase++;
+    }
+}
+
 static void NextPhase(void)
 {
-    if (++phase < NUM_PHASES) {
+    phase++;
+    SkipPhases();
+    if (phase >= NUM_PHASES && repeatLeft > 1) {
+	repeatLeft--;
+	phase = 0;
+	SkipPhases();
+    }
+    if (phase < NUM_PHASES) {
 	StartPhase();
     } else {
 	benchState = BS_IDLE;
@@ -1077,7 +1121,15 @@ static void StepDone(void)
     procOptr = oself;
     GetDisplay();
     InitBitmaps();
+    if (InitFileReadInteger("geotach", "only", &onlyTest) ||
+	onlyTest > NUM_APP_TESTS) {
+	onlyTest = 0;
+    }
+    if (InitFileReadInteger("geotach", "repeat", &repeatLeft)) {
+	repeatLeft = 1;
+    }
     phase = 0;
+    SkipPhases();
     lastProgress = TimerGetCount();
     watchTimer = TimerStart(TIMER_EVENT_CONTINUAL, oself, 120,
 			    MSG_GT_WATCHDOG, 120, &watchId);
@@ -1138,8 +1190,14 @@ static void StepDone(void)
 /* Set the GState for test t. */
 static void Prep(GStateHandle gs, word t)
 {
+    GrSetNullTransform(gs);
+    if (t == P_TEXT15) {
+	GrApplyScale(gs, MakeWWFixed(1.5), MakeWWFixed(1.5));
+    }
+    GrSetLineWidth(gs, MakeWWFixed((t == P_FATLINE) ? 2 : 1));
     GrSetMixMode(gs, (t == P_XOR100) ? MM_XOR : MM_COPY);
-    GrSetAreaMaskSys(gs, (t == P_PAT100) ? SDM_50 : SDM_100);
+    GrSetAreaMaskSys(gs, (t == P_PAT100) ? SDM_50 :
+		     (t == P_PELLIPSE) ? SDM_25 : SDM_100);
     GrSetFont(gs, (t == P_TEXT24) ? FID_DTC_URW_ROMAN : FID_BERKELEY,
 	      MakeWWFixed((t == P_TEXT24) ? 24 : 10));
 }
@@ -1211,6 +1269,34 @@ static void DoOp(GStateHandle gs, word t, word i, byte *bmp)
     case P_SCROLLH:
 	GrBitBlt(gs, 8, 0, 0, 0, winW - 8, winH, BLTM_MOVE);
 	break;
+    case P_NOP:
+	GrSetAreaColor(gs, CF_INDEX, c, 0, 0);
+	break;
+    case P_FATLINE:
+	x = POS(i, 7, winW - 200);
+	GrSetLineColor(gs, CF_INDEX, c, 0, 0);
+	GrDrawLine(gs, x, 0, x + 200, winH - 1);
+	break;
+    case P_ELLIPSE:
+	x = POS(i, 37, winW - 100); y = POS(i, 23, winH - 80);
+	GrSetLineColor(gs, CF_INDEX, c, 0, 0);
+	GrDrawEllipse(gs, x, y, x + 100, y + 80);
+	break;
+    case P_FELLIPSE:
+    case P_PELLIPSE:
+	x = POS(i, 37, winW - 100); y = POS(i, 23, winH - 80);
+	GrSetAreaColor(gs, CF_INDEX, c, 0, 0);
+	GrFillEllipse(gs, x, y, x + 100, y + 80);
+	break;
+    case P_STAR:
+	x = POS(i, 37, winW - 100); y = POS(i, 23, winH - 100);
+	GrSetAreaColor(gs, CF_INDEX, c, 0, 0);
+	Star(gs, x + 50, y + 50, 50, TRUE);
+	break;
+    case P_TEXT15:
+	GrSetTextColor(gs, CF_INDEX, c, 0, 0);
+	GrDrawText(gs, POS(i, 11, 80), POS(i, 13, winH * 2 / 3 - 14), text10, 0);
+	break;
     }
 }
 
@@ -1232,7 +1318,7 @@ static void DoOp(GStateHandle gs, word t, word i, byte *bmp)
     winH = wr.R_bottom - wr.R_top;
     bmp = bmpBlock ? MemLock(bmpBlock) : 0;
     gs = GrCreateState(benchWin);
-    for (t = 0; t < NUM_PRIMS; t++) {
+    for (t = 0; t < (onlyTest ? 0 : NUM_PRIMS); t++) {
 	Prep(gs, t);
 	n = 0;
 	start = TimerGetCount();
