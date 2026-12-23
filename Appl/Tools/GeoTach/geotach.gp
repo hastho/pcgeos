@@ -23,3 +23,11 @@ library	ansic		# 32-bit division and multiplication helpers
 
 resource AppResource ui-object
 resource Interface   ui-object
+resource GTLCMonikerResource lmem read-only shared
+resource GTLMMonikerResource lmem read-only shared
+resource GTSCMonikerResource lmem read-only shared
+resource GTSMMonikerResource lmem read-only shared
+resource GTYCMonikerResource lmem read-only shared
+resource GTYMMonikerResource lmem read-only shared
+resource GTArtResource lmem read-only shared
+resource GTStartStrings lmem read-only shared
