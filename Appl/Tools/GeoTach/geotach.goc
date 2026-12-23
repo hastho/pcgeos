@@ -42,6 +42,9 @@
  *	INI file:
  *	    [geotach]
  *	    autorun = true	run once after the start, then quit
+ *	    delay = s		wait s seconds before the autorun (default
+ *				10); a slow machine needs longer to
+ *				start the desktop
  *	    only = n		run only application test n (1 word,
  *				2 CAD, 3 spreadsheet, 4 paint) and no
  *				primitives, for a profile
@@ -1387,12 +1390,16 @@ static void DoOp(GStateHandle gs, word t, word i, byte *bmp)
 @method GTProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
 {
     Boolean on = FALSE;
-    word id;
+    word id, delay;
 
     @callsuper();
     if (!InitFileReadBoolean("geotach", "autorun", &on) && on) {
 	autoQuit = TRUE;
-	TimerStart(TIMER_EVENT_ONE_SHOT, oself, AUTORUN_DELAY, MSG_GT_RUN,
+	if (InitFileReadInteger("geotach", "delay", &delay) || !delay ||
+	    delay > 600) {
+	    delay = AUTORUN_DELAY / 60;
+	}
+	TimerStart(TIMER_EVENT_ONE_SHOT, oself, delay * 60, MSG_GT_RUN,
 		   0, &id);
     }
 }
