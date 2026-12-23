@@ -551,9 +551,10 @@ that the generic object should choose either a text moniker or an iconic
 moniker if there exists a choice within the object's moniker list. Currently, 
 these hints are not implemented.
 
-HINT_DEFAULT_FOCUS, HINT_DEFAULT_TARGET, and 
-HINT_DEFAULT_MODEL specify that the generic object is the default focus, 
-target, or model node at this level in the application. 
+HINT_DEFAULT_FOCUS and HINT_DEFAULT_TARGET specify that the generic 
+object is the default focus or target node at this level in the application. 
+HINT_DEFAULT_MODEL is defined, but the system does not use it; use 
+MSG_META_GRAB_MODEL_EXCL instead. 
 HINT_PRESERVE_FOCUS and HINT_DO_NOT_PRESERVE_FOCUS affect how 
 the focus node changes after an object's activation. For a complete discussion 
 of the focus and target hierarchies, see "Input," Chapter 11 of the Concepts 
