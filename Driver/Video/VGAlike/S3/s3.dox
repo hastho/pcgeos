@@ -854,6 +854,15 @@ can overlap a command.
   because VideoBlt cannot make a near call to dgroup, and the hook reads
   s3EngineUsable through ss.
 
+  VidBitBlt (VidCom/vidcomRaster.asm), movable VideoBlt resource, before
+  BltQuickBuffer.  S3BltRect copies the whole BitBLT with one command if
+  no line of the destination needs clipping: the clip information of the
+  top destination line is valid down to the bottom line, is simple, and
+  contains the left and right edges (the test of RectSetup for
+  DrawSimpleRect).  Otherwise BltQuick runs as before and gives the lines
+  to BltSimpleLine.  The whole copy also saves the buffer that
+  BltQuickBuffer allocates and frees for each BitBLT.
+
   VidDrawLine and VidPolyline (VidCom/vidcomLine.asm), movable VideoLine
   resource, after RectSetupFar.  S3DrawLine draws the whole line with one
   engine command, see section 8.5.

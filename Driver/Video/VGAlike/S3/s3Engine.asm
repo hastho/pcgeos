@@ -787,6 +787,100 @@ S3BltLine	proc	far
 		ret
 S3BltLine	endp
 
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		S3BltRect
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Copy a whole BitBLT with one engine command, if no line of
+		the destination needs clipping.
+
+CALLED BY:	INTERNAL
+		VidBitBlt (vidcomRaster.asm, ifdef S3_ENGINE), from the
+		movable VideoBlt resource, so this routine is far
+
+PASS:		ds		- Window
+		ss:[d_x1src], ss:[d_y1]	- source left, top
+		ss:[d_x1], ss:[d_y2]	- destination left, top
+		ss:[d_dx], ss:[d_dy]	- width, height
+
+RETURN:		carry clear if the BitBLT is done, carry set if the caller
+		must do it with BltQuick (which may still give the lines to
+		the engine one by one)
+
+DESTROYED:	nothing
+
+PSEUDO CODE/STRATEGY:
+		The test is the one of RectSetup for DrawSimpleRect: the clip
+		information of the top destination line must be valid for
+		the bottom line too, and simple (one rectangle), and it must
+		contain the left and right edges.  Then the clip region is a
+		rectangle that contains the whole destination.  Only the
+		destination is clipped; the source is read as it is, as
+		BltQuick does.
+
+		This also saves the buffer that BltQuickBuffer allocates and
+		frees for each BitBLT.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+S3BltRect	proc	far
+		uses	ax, bx, cx, dx, si, di, bp
+		.enter
+		test	cs:[s3EngineUsable], mask S3EO_BLT
+		jz	software
+		mov	si, ss:[d_dx]			; width
+		tst	si
+		jle	software
+		mov	di, ss:[d_dy]			; height
+		tst	di
+		jle	software
+
+		mov	bx, ss:[d_y2]			; top destination line
+		cmp	bx, ds:[W_clipRect].R_bottom
+		jg	validate
+		cmp	bx, ds:[W_clipRect].R_top
+		jge	clipValid
+validate:
+		push	si, di
+		call	WinValClipLine
+		pop	si, di
+clipValid:
+		mov	ax, ss:[d_y2]
+		add	ax, di
+		dec	ax				; bottom destination line
+		cmp	ax, ds:[W_clipRect].R_bottom
+		jg	software
+		mov	al, ds:[W_grFlags]
+		test	al, mask WGF_CLIP_NULL
+		jnz	software
+		test	al, mask WGF_CLIP_SIMPLE
+		jz	software
+		mov	cx, ss:[d_x1]
+		cmp	cx, ds:[W_clipRect].R_left
+		jl	software
+		mov	ax, cx
+		add	ax, si
+		dec	ax				; right destination column
+		cmp	ax, ds:[W_clipRect].R_right
+		jg	software
+
+		mov	ax, ss:[d_x1src]
+		mov	bx, ss:[d_y1]
+		mov	dx, ss:[d_y2]
+		call	S3EngCopy			; carry from the engine
+		jmp	done
+software:
+		stc
+done:
+		.leave
+		ret
+S3BltRect	endp
+
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		S3EngLineTest
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
