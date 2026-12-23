@@ -391,7 +391,7 @@ S3CheckChip	proc	near
 		uses	ax, bx, cx, dx
 		.enter
 
-		andnf	cs:[s3Caps], not (mask S3CAP_TRIO64 or mask S3CAP_REGS)
+		andnf	cs:[s3Caps], not (mask S3CAP_CHIP or mask S3CAP_REGS)
 
 		; --- save the lock state, then release it: CR30 cannot be read
 		; legitimately until it is
@@ -414,9 +414,26 @@ S3CheckChip	proc	near
 		mov	cl, al
 		andnf	cl, S3_ID_REV_FAMILY_MASK
 		cmp	cl, S3_ID_REV_FAMILY_TRIO	; Trio32 or Trio64 ?
+		je	trioFamily
+		cmp	cl, S3_ID_REV_FAMILY_928	; 86C928 ?
+		je	is928
+		cmp	cl, S3_ID_REV_FAMILY_928PCI
 		jne	relock
 
+		; --- the 86C928 has no CR2E.  With a Bt485 RAMDAC in pixel
+		; multiplexing the BIOS lets the RAMDAC draw the cursor, and
+		; the S3 cursor is not shown: use the RAMDAC cursor then.
+is928:
+		mov	al, S3CR_VID_DAC_CTRL
+		call	S3ReadCR
+		mov	cs:[s3CursorKind], S3CK_928
+		test	al, S3CR55_DAC_CURSOR
+		jz	chipFound
+		mov	cs:[s3CursorKind], S3CK_BT485
+		jmp	chipFound
+
 		; --- the chip test
+trioFamily:
 
 		mov	al, S3CR_CHIP_ID	; CR2E
 		call	S3ReadCR
@@ -431,9 +448,11 @@ S3CheckChip	proc	near
 		mov	al, S3CR_CHIP_REV	; CR2F, kept for SWAT
 		call	S3ReadCR
 		mov	cs:[s3IdRev], al
+		mov	cs:[s3CursorKind], S3CK_TRIO64
 
-		ornf	cs:[s3Caps], mask S3CAP_TRIO64
-		ornf	cs:[s3Status], mask S3CAP_TRIO64
+chipFound:
+		ornf	cs:[s3Caps], mask S3CAP_CHIP
+		ornf	cs:[s3Status], mask S3CAP_CHIP
 
 		; --- do the two locks answer as S3 locks do ?  Significant bits
 		; of the key patterns only, because the rest of both keys is
@@ -470,7 +489,7 @@ SYNOPSIS:	Put the chip into Enhanced mode, which is the only mode in which
 CALLED BY:	INTERNAL
 		S3Setup
 
-PASS:		nothing.  S3CAP_TRIO64 and S3CAP_REGS must both be set, so the
+PASS:		nothing.  S3CAP_CHIP and S3CAP_REGS must both be set, so the
 		locks are known to answer.
 
 RETURN:		nothing
@@ -830,6 +849,22 @@ S3ProgramCursor	proc	near
 
 		call	S3UnlockRegs
 
+		cmp	cs:[s3CursorKind], S3CK_BT485
+		jne	s3Cursor
+		call	S3BtProgram
+		jmp	programDone
+s3Cursor:
+		; --- the 86C928 takes the two colours in CR0E and CR0F.
+		cmp	cs:[s3CursorKind], S3CK_TRIO64
+		je	trioColours
+		mov	al, S3CR_CURSOR_FG_OLD
+		mov	ah, S3_CURSOR_FG_COLOR
+		call	S3WriteCR
+		mov	al, S3CR_CURSOR_BG_OLD
+		mov	ah, S3_CURSOR_BG_COLOR
+		call	S3WriteCR
+		jmp	coloursSet
+
 		; --- Read CR45 for its side effect: "The stack pointers are
 		; reset to 0 by reading the Hardware Graphics Cursor Mode
 		; register (CR45)" [DS], and CR4A and CR4B share one pointer
@@ -841,6 +876,7 @@ S3ProgramCursor	proc	near
 		; mode bit this driver sets itself or a reserved bit, and a
 		; reserved bit reads undefined [DS].
 
+trioColours:
 		mov	al, S3CR_CURSOR_CFG
 		call	S3ReadCR
 
@@ -872,9 +908,15 @@ pushBg:
 		; = undefined)" [DS], so they are written 0 rather than put
 		; back as read.
 
+coloursSet:
 		mov	al, S3CR_VID_DAC_CTRL
 		call	S3ReadCR
-		and	al, S3CR55_KEEP
+		mov	ah, S3CR55_KEEP
+		cmp	cs:[s3CursorKind], S3CK_TRIO64
+		je	keepBits
+		mov	ah, not S3_CURSOR_X11_BIT	; 928: only bit 4 changes
+keepBits:
+		and	al, ah
 		if	S3_CURSOR_USE_X11
 			or	al, S3_CURSOR_X11_BIT
 		endif
@@ -909,7 +951,7 @@ pushBg:
 		mov	al, S3CR_CURSOR_ADDR	; of the address, so bh needs
 		call	S3WriteCR	; no masking: s3MapUnit is below
 					; 0x1000 by S3CheckMemory
-
+programDone:
 		call	S3RelockRegs
 
 		; --- force the next update to write every cursor register.
@@ -967,9 +1009,18 @@ S3HideCursor	proc	near
 		.enter
 
 		call	S3UnlockRegs
+		cmp	cs:[s3CursorKind], S3CK_BT485
+		jne	s3Cursor
+		push	bx
+		mov	bl, BT_MODE_OFF
+		call	S3BtSetMode
+		pop	bx
+		jmp	relock
+s3Cursor:
 		clr	ah			; every field of CR45 clear
 		mov	al, S3CR_CURSOR_CFG
 		call	S3WriteCR
+relock:
 		call	S3RelockRegs
 
 		mov	cs:[s3LastEnable], 0
@@ -1028,6 +1079,12 @@ S3LoadMap	proc	near
 		uses	ax, bx, cx, dx, si, di, ds, es
 		.enter
 
+		cmp	cs:[s3CursorKind], S3CK_BT485
+		jne	s3Map
+		call	S3BtLoadMap
+		clc
+		jmp	done
+s3Map:
 		mov	ax, cs:[s3MapAddrLow]
 		mov	dx, cs:[s3MapAddrHigh]
 		mov	bx, cs:[modeInfo].VMI_scanSize
@@ -1146,7 +1203,7 @@ S3Setup		proc	far
 		; programmed into registers nobody listens to must not be
 		; reported as usable.
 
-		test	cs:[s3Caps], mask S3CAP_TRIO64
+		test	cs:[s3Caps], mask S3CAP_CHIP
 		jz	done
 		test	cs:[s3Caps], mask S3CAP_REGS
 		jz	done
@@ -1280,5 +1337,233 @@ done:
 		.leave
 		ret
 S3ReleaseChip	endp
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		S3BtGroup
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Select a group of four Bt485 registers through CR55 bits 1-0.
+
+CALLED BY:	INTERNAL
+
+PASS:		bl	- BT_GROUP_*
+		the S3 registers unlocked
+
+RETURN:		nothing
+
+DESTROYED:	ax, dx
+
+PSEUDO CODE/STRATEGY:
+		Read-modify-write, so the BIOS bits 5 and 3 of CR55 stay.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+S3BtGroup	proc	near
+		mov	al, S3CR_VID_DAC_CTRL
+		call	S3ReadCR
+		andnf	al, 0xFC
+		or	al, bl
+		mov	ah, al
+		mov	al, S3CR_VID_DAC_CTRL
+		call	S3WriteCR
+		ret
+S3BtGroup	endp
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		S3BtSetMode
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Switch the Bt485 cursor on or off.
+
+CALLED BY:	INTERNAL
+
+PASS:		bl	- BT_MODE_OFF or BT_MODE_WINDOWS
+		the S3 registers unlocked
+
+RETURN:		group 0 selected
+
+DESTROYED:	ax, dx
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+S3BtSetMode	proc	near
+		push	bx
+		mov	bh, bl
+		mov	bl, BT_GROUP_COMMAND
+		call	S3BtGroup
+		mov	dx, BT_PORT_RS1		; command register 2
+		in	al, dx
+		andnf	al, not BT_CMD2_MODE_MASK
+		or	al, bh
+		out	dx, al
+		mov	bl, BT_GROUP_PALETTE
+		call	S3BtGroup
+		pop	bx
+		ret
+S3BtSetMode	endp
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		S3BtProgram
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Set up the Bt485 cursor: off, 64 x 64, colours black and white,
+		and the RAMDAC as the cursor source.
+
+CALLED BY:	INTERNAL
+		S3ProgramCursor
+
+PASS:		the S3 registers unlocked
+
+RETURN:		group 0 selected
+
+DESTROYED:	ax, bx, dx
+
+PSEUDO CODE/STRATEGY:
+		The sequence is the one of XFree86 s3BtCursor.c.  Command
+		register 3 is reached through the status register, after
+		command register 0 bit 7 and write address 1.  It is changed
+		by read-modify-write, because bit 3 is the clock doubler of the
+		mode the BIOS set.
+
+		The colours go to cursor colour 1 and 2.  0FFh is white with
+		an 8-bit and with a 6-bit DAC, which uses bits 5-0.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+S3BtProgram	proc	near
+		uses	cx
+		.enter
+
+		mov	bl, BT_MODE_OFF
+		call	S3BtSetMode
+
+		; --- the RAMDAC draws the cursor: CR55 and CR45 bit 5.
+
+		mov	al, S3CR_VID_DAC_CTRL
+		call	S3ReadCR
+		or	al, S3CR45_DAC_CURSOR
+		mov	ah, al
+		mov	al, S3CR_VID_DAC_CTRL
+		call	S3WriteCR
+		mov	al, S3CR_CURSOR_CFG
+		call	S3ReadCR
+		or	al, S3CR45_DAC_CURSOR
+		mov	ah, al
+		mov	al, S3CR_CURSOR_CFG
+		call	S3WriteCR
+
+		; --- colour 1 black, colour 2 white.
+
+		mov	bl, BT_GROUP_CURSOR_COLOUR
+		call	S3BtGroup
+		mov	dx, BT_PORT_RS0		; cursor colour address
+		mov	al, 1
+		out	dx, al
+		inc	dx			; cursor colour data
+		clr	al
+		mov	cx, 3
+black:
+		out	dx, al
+		loop	black
+		mov	al, 0xFF
+		mov	cx, 3
+white:
+		out	dx, al
+		loop	white
+
+		; --- command register 3: 64 x 64, cursor RAM address bits 0.
+
+		mov	dx, BT_PORT_RS2		; command register 0
+		in	al, dx
+		or	al, BT_CMD0_CMD3
+		out	dx, al
+		mov	bl, BT_GROUP_PALETTE
+		call	S3BtGroup
+		mov	dx, BT_PORT_RS0
+		mov	al, BT_CMD3_ADDRESS
+		out	dx, al
+		mov	bl, BT_GROUP_COMMAND
+		call	S3BtGroup
+		mov	dx, BT_PORT_RS2		; command register 3
+		in	al, dx
+		andnf	al, 0xF8
+		or	al, BT_CMD3_64
+		out	dx, al
+
+		mov	bl, BT_GROUP_PALETTE
+		call	S3BtGroup
+
+		.leave
+		ret
+S3BtProgram	endp
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		S3BtLoadMap
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Copy the cursor map into the cursor RAM of the Bt485.
+
+CALLED BY:	INTERNAL
+		S3LoadMap
+
+PASS:		cs:[s3MapBuffer] - the map, groups of A word, B word
+
+RETURN:		nothing
+
+DESTROYED:	ax, bx, cx, dx, si
+
+PSEUDO CODE/STRATEGY:
+		Plane 0 gets the B (XOR) bytes and plane 1 the A (AND) bytes,
+		in the order of the map: 64 rows of eight bytes each.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+S3BtLoadMap	proc	near
+		call	S3UnlockRegs
+		mov	bl, BT_GROUP_PALETTE
+		call	S3BtGroup
+		mov	dx, BT_PORT_RS0		; cursor RAM address 0
+		clr	al
+		out	dx, al
+		mov	bl, BT_GROUP_COMMAND
+		call	S3BtGroup
+		mov	dx, BT_PORT_RS3		; cursor RAM data
+		mov	si, offset s3MapBuffer + 2
+		call	S3BtPlane
+		mov	si, offset s3MapBuffer
+		call	S3BtPlane
+		mov	bl, BT_GROUP_PALETTE
+		call	S3BtGroup
+		call	S3RelockRegs
+		ret
+S3BtLoadMap	endp
+
+S3BtPlane	proc	near
+		mov	cx, S3_CURSOR_MAP_SIZE/4
+plane:
+		mov	al, cs:[si]
+		out	dx, al
+		mov	al, cs:[si+1]
+		out	dx, al
+		add	si, 4
+		loop	plane
+		ret
+S3BtPlane	endp
 
 idata	ends

@@ -26,14 +26,17 @@ DESCRIPTION:
 ===============================================================================
 
 The S3 driver renders 8-bit VESA modes exactly the way the VGA8 driver does,
-and adds the S3 Trio64 (86C764) hardware cursor on top of that.  Everything the
+and adds the S3 hardware cursor on top of that: the Trio64 (86C764) and
+86C928 cursor, or the cursor of the Bt485 RAMDAC on an 86C928 card
+(section 7.7).  Everything the
 hardware does not cover, every card the driver does not recognise, and every
 feature that has not been checked, stays on the existing VGA8 software paths.
 
 Scope, deliberately:
 
 	In scope now
-	  - S3 Trio64 (86C764) hardware cursor, 64 x 64 two-plane pattern,
+	  - S3 Trio64 (86C764) and 86C928 hardware cursor, and the Bt485
+	    RAMDAC cursor on 86C928 cards, 64 x 64 two-plane pattern,
 	    clipping at the top and left screen edges.
 	  - Video RAM reservation for the cursor map and for a later engine
 	    scratch area, placed past the displayed screen.
@@ -783,6 +786,69 @@ each of them says what would settle it:
 	  it: it only ever places the origin inside the screen.
 
 
+7.7 The 86C928, and the Bt485 RAMDAC cursor
+--------------------------------------------------------------------------------
+
+S3CheckChip sets s3CursorKind:
+
+	S3CK_TRIO64	CR30 and CR2E say Trio64.  Sections 7.1 to 7.6.
+	S3CK_928	CR30 is 9xh or Bxh (86C928), and CR55 bits 5 and 3 are
+			clear.  The S3 cursor as on the Trio64, but the colours
+			go in CR0E and CR0F (foreground, background), because the
+			928 has no CR4A/CR4B stacks (XFree86 3.3.6 s3Cursor.c).
+			On the 928, CR55 bits 1-0 select the RAMDAC register
+			group, so the driver changes only bit 4 of CR55.
+	S3CK_BT485	CR30 is 9xh or Bxh, and CR55 bit 5 or 3 is set.  The
+			BIOS has given the cursor to the RAMDAC.
+
+Why the Bt485 cursor: when a Bt485 multiplexes pixels (CR55 bit 3), the S3
+cursor cannot be used, and XFree86 always uses the Bt485 cursor then (s3.c).
+The SPEA Mercury BIOS sets CR55 = 28h and CR45 = 20h in the 1024x768 mode.
+
+The Bt485 has 16 registers in four groups of four.  CR55 bits 1-0 select the
+group, and the ports 3C8, 3C9, 3C6 and 3C7 select the register in the group.
+The driver selects group 0, the palette, again before it returns.  The
+procedures are in s3HW.asm:
+
+	S3BtProgram	cursor off, CR55 and CR45 bit 5 on, cursor colour 1 =
+			black and colour 2 = white, command register 3 (through
+			command register 0 bit 7 and write address 1): 64 x 64
+			cursor and cursor RAM address bits 0.
+	S3BtLoadMap	write address 0, then 512 bytes of plane 0 and 512 bytes
+			of plane 1 to the cursor RAM data port (group 2, 3C7).
+			Plane 0 is the B (XOR) bits of s3MapBuffer, plane 1 the
+			A (AND) bits, so the map of section 7.1 is used without
+			a second buffer.
+	S3BtSetMode	command register 2 bits 1-0: 0 off, 2 PM/Windows.
+	S3BtSetPointer	(s3Pointer.asm) the position, group 3.  The Bt485
+			position is the lower right corner of the 64 x 64 cursor,
+			so the driver writes the left edge + 64 and the top
+			edge + 64.  It undoes the clipping of section 7.4:
+			origin - pattern offset + 64, which is never negative,
+			and the Bt485 clips the cursor at the screen edges.
+
+The PM/Windows mode decodes a pixel (plane 1, plane 0) as 00 colour 1, 01
+colour 2, 10 transparent and 11 inverted.  That is the A/B table of section
+7.2, so the mapping from the PC/GEOS pointer is the same.
+
+Checked on 2026-12-23:
+  - 86Box, 86C928 ISA with the SPEA Mercury BIOS (Bt485): s3CursorKind = 2.
+    The desktop is pixel-identical with the software pointer.
+  - The real SPEA Mercury (386DX-25, 1024x768): the pointer is correct, also
+    at the top left corner (the full arrow) and the bottom right corner (only
+    the hot spot pixel, the rest is clipped).  The GeoTach check picture is
+    pixel-identical.  GeoTach times: word 6.41 s, CAD 31.26 s, calc 10.30 s,
+    paint 23.25 s, RPM 5.56 (software pointer: 6.45, 31.40, 10.21, 22.18,
+    5.59).  GeoTach does not move the pointer, so the hardware pointer cannot
+    show a gain there.  The gain is that GEOS does not hide and draw the
+    pointer when it draws under it.
+
+Not checked: an 86C928 without a Bt485 (S3CK_928), and 928 cards with other
+RAMDACs that use CR55 bits 5 and 3 (for example the TI 3020).  Such a card
+gets Bt485 register writes.  If its pointer is wrong, set
+screen0::s3HardwareCursor = false.
+
+
 ===============================================================================
 8. The 2D engine
 ===============================================================================
@@ -1372,6 +1438,9 @@ focus, so interactive testing has to leave the window alone between moves.
   - On a 86C911/924 the engine works only in modes with pitch 1024.  The
     Orchid 911 BIOS sets 800x600 with pitch 800, so it gets no engine there.
   - The engine speed is not measured on real hardware yet.
+  - The Bt485 cursor is used on every 86C928 whose BIOS set CR55 bit 5 or 3.
+    On a card with a different RAMDAC the pointer can be wrong; the fix is
+    screen0::s3HardwareCursor = false (section 7.7).
   - The cursor encoding is confirmed in Basebox, not on a Trio64.  Section 7.6
     names the constants and the one line each.
   - The video RAM size is taken from the VESA BIOS.  A BIOS that over-reports it

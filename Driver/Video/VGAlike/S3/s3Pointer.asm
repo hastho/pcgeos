@@ -637,6 +637,17 @@ S3PtrUpdateVisible	proc	near
 		cmp	al, cs:[s3LastEnable]
 		je	done
 
+		cmp	cs:[s3CursorKind], S3CK_BT485
+		jne	s3Cursor
+btPointer:
+		call	S3BtSetPointer
+		mov	cs:[s3LastOriginX], bx
+		mov	cs:[s3LastOriginY], dx
+		mov	cs:[s3LastPatX], cl
+		mov	cs:[s3LastPatY], ch
+		mov	cs:[s3LastEnable], al
+		jmp	done
+s3Cursor:
 		; --- Only the visibility changed.  CR45 is not part of the
 		; position latch, so showing or hiding the pointer leaves the
 		; position registers alone and commits nothing.
@@ -667,6 +678,8 @@ S3PtrUpdateVisible	proc	near
 		; dx.
 
 movePointer:
+		cmp	cs:[s3CursorKind], S3CK_BT485
+		je	btPointer
 		push	ax			; wanted enable
 		push	dx			; wanted origin Y, twice
 		push	dx
@@ -715,5 +728,79 @@ done:
 		.leave
 		ret
 S3PtrUpdateVisible	endp
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		S3BtSetPointer
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Move the Bt485 cursor and switch it on or off.
+
+CALLED BY:	INTERNAL
+		S3PtrUpdateVisible
+
+PASS:		bx, dx	- origin X and Y of the S3 cursor
+		cl, ch	- pattern X and Y offsets of the S3 cursor
+		al	- 1 to show the cursor, 0 to hide it
+
+RETURN:		nothing
+
+DESTROYED:	nothing
+
+PSEUDO CODE/STRATEGY:
+		The S3 origin is clipped at the left and top edge, and the
+		pattern offsets say by how much.  The Bt485 needs no clipping:
+		its position is the lower right corner, the left edge plus 64
+		and the top plus 64, so a cursor partly off the screen still
+		has a position of 0 or more.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+S3BtSetPointer	proc	near
+		uses	ax, bx, cx, dx, si, di
+		.enter
+
+		push	ax			; the enable
+		mov	si, bx			; left edge + 64
+		mov	al, cl
+		clr	ah
+		sub	si, ax
+		add	si, BT_CURSOR_SIZE
+		mov	di, dx			; top + 64
+		mov	al, ch
+		sub	di, ax
+		add	di, BT_CURSOR_SIZE
+
+		call	S3UnlockRegs
+		mov	bl, BT_GROUP_POSITION
+		call	S3BtGroup
+		mov	dx, BT_PORT_RS0		; X low, then X high
+		mov	ax, si
+		out	dx, al
+		inc	dx
+		mov	al, ah
+		out	dx, al
+		mov	dx, BT_PORT_RS2		; Y low, then Y high
+		mov	ax, di
+		out	dx, al
+		inc	dx
+		mov	al, ah
+		out	dx, al
+
+		pop	ax
+		mov	bl, BT_MODE_OFF
+		tst	al
+		jz	setMode
+		mov	bl, BT_MODE_WINDOWS
+setMode:
+		call	S3BtSetMode		; selects group 0 again
+		call	S3RelockRegs
+
+		.leave
+		ret
+S3BtSetPointer	endp
 
 idata	ends

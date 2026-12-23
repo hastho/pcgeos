@@ -99,6 +99,10 @@ S3CR_CURSOR_Y		=	0x48	; cursor Y origin, high byte
 S3CR_CURSOR_Y_LO	=	0x49	; cursor Y origin, low byte
 S3CR_CURSOR_FG		=	0x4A	; cursor foreground colour stack
 S3CR_CURSOR_BG		=	0x4B	; cursor background colour stack
+S3CR_CURSOR_FG_OLD	=	0x0E	; before the Trio, the cursor colours at
+S3CR_CURSOR_BG_OLD	=	0x0F	; 8 bpp: CR0E and CR0F, the VGA text
+					; cursor location registers (XFree86
+					; 3.3.6 s3Cursor.c, 86Box vid_s3.c)
 S3CR_CURSOR_ADDR	=	0x4C	; cursor map start address, bits 11-8 of
 					; the 1 KiB unit number in bits 3-0; bits
 					; 7-4 are the reserved top of the pair and
@@ -142,6 +146,54 @@ S3_ID_REV_FAMILY_MASK	=	0xF0	; the chip ID field of CR30; bits 3-0
 S3_ID_REV_FAMILY_TRIO	=	0xE0	; CR30 chip ID field, Trio32/Trio64.
 					; The data book tests (CR30 and 0F0h)
 					; against 0E0h [DS]
+S3_ID_REV_FAMILY_928	=	0x90	; CR30 chip ID field, 86C928 (ISA,
+S3_ID_REV_FAMILY_928PCI	=	0xB0	; VLB) and 86C928 PCI (XFree86 regs3.h)
+
+; Which cursor the driver programs.
+S3CK_TRIO64		=	0	; S3 cursor, colours in the CR4A/CR4B stacks
+S3CK_928		=	1	; S3 cursor, colours in CR0E and CR0F
+S3CK_BT485		=	2	; the cursor of a Bt485 RAMDAC (86C928 with
+					; CR55 bit 5 or 3 set by the BIOS)
+
+;----------------------------------------------------------------------------
+;	The Bt485 RAMDAC cursor (XFree86 3.3.6 s3BtCursor.c and s3Bt485.h,
+;	86Box vid_ramdac_bt48x.c)
+;
+;	The 16 RAMDAC registers are four groups of four.  CR55 bits 1-0
+;	select the group, and the four ports below select the register in
+;	the group.  Group 0 is the VGA palette, so the driver always selects
+;	group 0 again when it is done.
+;
+;	The cursor is 64 x 64 pixels in two planes of 512 bytes, plane 0
+;	first.  In the PM/Windows mode a pixel is plane 1 and plane 0:
+;	00 colour 1, 01 colour 2, 10 transparent, 11 inverted.  That is the
+;	AND (plane 1) and XOR (plane 0) form of the S3 map.  The position is
+;	the lower right corner: the left edge plus 64, the top plus 64.
+;----------------------------------------------------------------------------
+
+BT_PORT_RS0		=	0x3C8	; register 0 of a group
+BT_PORT_RS1		=	0x3C9	; register 1
+BT_PORT_RS2		=	0x3C6	; register 2
+BT_PORT_RS3		=	0x3C7	; register 3
+
+BT_GROUP_PALETTE	=	0	; 3C8 write address, for cursor RAM too
+BT_GROUP_CURSOR_COLOUR	=	1	; 3C8 colour address, 3C9 colour data,
+					; 3C6 command register 0
+BT_GROUP_COMMAND	=	2	; 3C9 command register 2, 3C6 status or
+					; command register 3, 3C7 cursor RAM
+BT_GROUP_POSITION	=	3	; 3C8/3C9 X low/high, 3C6/3C7 Y low/high
+
+BT_CMD0_CMD3		=	0x80	; command register 0: register 3 is
+					; reached through the status register
+BT_CMD3_ADDRESS		=	1	; write address that selects register 3
+BT_CMD3_64		=	0x04	; command register 3: 64 x 64 cursor;
+					; bits 1-0 are cursor RAM address bits
+BT_CMD2_MODE_MASK	=	0x03	; command register 2: cursor mode
+BT_MODE_OFF		=	0
+BT_MODE_WINDOWS		=	2	; PM/Windows: colours, transparent, invert
+BT_CURSOR_SIZE		=	64	; added to the position of the corner
+S3CR45_DAC_CURSOR	=	0x20	; CR45 and CR55 bit 5: the RAMDAC draws
+					; the cursor (XFree86 s3BtCursorOn)
 
 ;----------------------------------------------------------------------------
 ;	Register locks
@@ -413,6 +465,13 @@ GE_BUSY			=	0x0200
 S3_CURSOR_X11_BIT	=	0x10
 S3CR55_KEEP		=	0x84	; CR55 bits 7 and 2, the only two a
 					; read-modify-write of CR55 preserves
+
+; On the 86C928 CR55 is not the Trio register.  Bits 1-0 select the RAMDAC
+; register, and with a Bt485 RAMDAC bits 5 and 3 make the RAMDAC draw the
+; cursor (86Box vid_s3.c).  XFree86 must use the RAMDAC cursor when the RAMDAC
+; multiplexes pixels (s3.c).  So on the 928 the driver changes only bit 4,
+; and it uses the Bt485 cursor (S3CK_BT485) when the BIOS set bit 5 or 3.
+S3CR55_DAC_CURSOR	=	0x28
 S3_CURSOR_USE_X11	=	FALSE	; use the MS-Windows form
 
 ; The code for each PC/GEOS (mask, image) pair.  The VGA8 pointer buffers hold one
@@ -569,7 +628,7 @@ S3EngineOps		end
 ;----------------------------------------------------------------------------
 
 S3Capability		record
-    S3CAP_TRIO64:1,		; CR2E and CR30 said Trio64
+    S3CAP_CHIP:1,		; CR30 (and CR2E) said Trio64 or 86C928
     S3CAP_REGS:1,		; the register locks answered as S3 locks do
     S3CAP_ENHANCED:1,		; Enhanced mode is on, so CR45 can do anything
     S3CAP_MEMORY:1,		; the reserved video RAM blocks fit

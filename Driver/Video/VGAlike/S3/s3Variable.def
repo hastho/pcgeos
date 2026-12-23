@@ -63,6 +63,7 @@ s3IdExt		byte	?	; CR2D
 s3IdChip	byte	?	; CR2E
 s3IdRev		byte	?	; CR2F
 s3IdRev2	byte	?	; CR30
+s3CursorKind	byte	?	; S3CK_TRIO64 or S3CK_928, set by S3CheckChip
 
 ; Register locks as they were found, kept for SWAT only.  They are not written
 ; back: CR30 and higher cannot be read until the chip is unlocked [DS], so a
