@@ -13,6 +13,7 @@ ROUTINES:
 	----			 -----------
 EXT	DrawArcEllipseLow	 Draw an arc or an ellipse
 EXT	FillArcEllipseLow	 Fill an arc or an ellipse
+	DrawFatEllipseRing	 Draw a wide ellipse outline as one region
 
 	SetupEllipseLow		 Setup prior to CalcEllipse for ellipses
 	SetupEllipseLineLow	 Same as above, but uses line, not area, attrs	
@@ -110,10 +111,18 @@ DrawArcEllipseLow	proc	near
 	call	di				; call setup routine
 	test	di, mask CEF_COLINEAR		; check for colinear points
 	jnz	handleColinear
+
+	; A whole ellipse with a wide solid line is one region: a ring
+	;
+	mov	si, bp				; parameters => SS:SI
+	cmp	di, CET_ELLIPSE
+	jne	points
+	call	DrawFatEllipseRing
+	jc	done				; if drawn, done
 		
 	; Generate the points in an ellipse or arc
 	;
-	mov	si, bp				; parameters => SS:SI
+points:
 	call	CalcEllipse			; calculate point buffer
 	tst	bx				; see if for real
 	jz	done				; if trivially rejected, done
@@ -150,6 +159,205 @@ handleColinear:
 	call	DrawLineLow
 	jmp	done
 DrawArcEllipseLow	endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		DrawFatEllipseRing
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Draw the outline of a whole ellipse with a wide line as
+		one region: the ellipse that is larger by half the line
+		width, less the ellipse that is smaller by half the line
+		width.
+
+CALLED BY:	DrawArcEllipseLow
+
+PASS:		DS	= GState segment
+		ES	= Window segment
+		(AX,BX)	= (Left, top) of ellipse bounding box
+		(CX,DX)	= (Right, bottom) of ellipse bounding box
+		SS:SI	= Parameters for CalcEllipse
+
+RETURN:		Carry	= Set if drawn
+			  Clear if not (thin or dashed line, rotation,
+			  outside the window): use the polyline
+
+DESTROYED:	Nothing
+
+PSEUDO CODE/STRATEGY:
+		The fat line code draws each piece of a polyline as a
+		polygon of its own, and each polygon is a region of its
+		own: for an ellipse that is a few hundred regions, each
+		with two blocks to allocate and free.  This is one.
+
+		The region holds the pixels of the outer ellipse but not
+		those of the inner one.  So for a line w pixels wide the
+		outer ellipse is high = w/2 pixels larger and the inner
+		one low = w-high pixels smaller.
+
+KNOWN BUGS/SIDE EFFECTS/IDEAS:
+		Joins and caps do not matter for a closed smooth curve.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/24/26	Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+
+FAT_RING_FLAGS	equ	CET_ELLIPSE or \
+			(CET_DONT_TRANSFORM shl offset CEF_TRANSFORM)
+
+DrawFatEllipseRing	proc	near
+		uses	ax, bx, cx, dx, si, di, ds, es
+params		local	word
+highW		local	word
+lowW		local	word
+outerH		local	hptr
+outerN		local	word
+innerH		local	hptr
+innerN		local	word
+regH		local	hptr
+		.enter
+
+		mov	ss:[params], si
+		cmp	ds:[GS_lineStyle], LS_SOLID
+		LONG jne notDrawn			; dashes
+		tst	ds:[GS_window]
+		LONG jz	notDrawn
+		test	es:[W_curTMatrix].TM_flags, TM_ROTATED
+		LONG jnz notDrawn
+		push	ax, dx
+		movwwf	dxax, ds:[GS_lineWidth]
+		call	ScaleScalar			; width in pixels => AX
+		mov	di, ax
+		pop	ax, dx
+		cmp	di, 1
+		LONG jbe notDrawn			; a thin line
+		mov	ss:[lowW], di			; w
+		shr	di, 1
+		mov	ss:[highW], di			; high = w / 2
+		sub	ss:[lowW], di			; low = w - high
+
+		; The bounds in device coordinates
+		;
+		call	GrTransCoord2Far
+		LONG jc	notDrawn			; if overflow
+		cmp	ax, cx
+		jle	xOK
+		xchg	ax, cx
+xOK:
+		cmp	bx, dx
+		jle	yOK
+		xchg	bx, dx
+yOK:
+		; The inner ellipse, if there is a hole
+		;
+		clr	ss:[innerH]
+		push	ax, bx, cx, dx
+		mov	di, ss:[lowW]
+		add	ax, di
+		add	bx, di
+		sub	cx, di
+		sub	dx, di
+		mov	di, cx
+		sub	di, ax
+		cmp	di, 2
+		jl	noInner
+		mov	di, dx
+		sub	di, bx
+		cmp	di, 2
+		jl	noInner
+		mov	di, FAT_RING_FLAGS
+		mov	si, ss:[params]
+		call	CalcEllipse
+		mov	ss:[innerH], bx
+		mov	ss:[innerN], cx
+noInner:
+		pop	ax, bx, cx, dx
+
+		; The outer ellipse
+		;
+		mov	di, ss:[highW]
+		sub	ax, di
+		sub	bx, di
+		add	cx, di
+		add	dx, di
+		mov	di, FAT_RING_FLAGS
+		mov	si, ss:[params]
+		call	CalcEllipse			; (ax, dx) = min, max y
+		tst	bx
+		LONG jz	freeInnerNotDrawn		; let the old code decide
+		mov	ss:[outerH], bx
+		mov	ss:[outerN], cx
+		cmp	cx, 2
+		jbe	freeOuter			; too few points
+
+		; One region of both: the odd/even rule makes the ring
+		;
+		push	es				; Window
+		push	ds				; GState
+		push	bp
+		mov	bp, ax				; minimum y, DX = maximum
+		mov	cx, (4 shl 8) or RFR_ODD_EVEN	; 4 on/off points a line
+		clr	di
+		call	GrRegionPathInit		; RegionPath => ES
+		pop	bp
+		mov	bx, ss:[outerH]
+		call	MemLock
+		mov	ds, ax
+		clr	di
+		mov	cx, ss:[outerN]
+		call	GrRegionPathAddPolygon		; ES may move
+		mov	bx, ss:[innerH]
+		tst	bx
+		jz	clean
+		cmp	ss:[innerN], 2
+		jbe	clean
+		call	MemLock
+		mov	ds, ax
+		clr	di
+		mov	cx, ss:[innerN]
+		call	GrRegionPathAddPolygon
+clean:
+		call	GrRegionPathClean
+		mov	ax, es:[RP_handle]
+		mov	ss:[regH], ax
+		mov	dx, es
+		mov	cx, RP_bounds			; Region => DX:CX
+		pop	ds				; GState
+		pop	es				; Window
+		mov	si, offset GS_lineAttr
+		clr	ax				; no X offset
+		clr	bx				; no Y offset
+		mov	di, DR_VID_REGION
+		push	bp
+		call	es:[W_driverStrategy]
+		pop	bp
+		mov	bx, ss:[regH]
+		call	MemFree
+freeOuter:
+		mov	bx, ss:[outerH]
+		call	MemFree
+		mov	bx, ss:[innerH]
+		tst	bx
+		jz	drawn
+		call	MemFree
+drawn:
+		stc
+		jmp	exit
+
+freeInnerNotDrawn:
+		mov	bx, ss:[innerH]
+		tst	bx
+		jz	notDrawn
+		call	MemFree
+notDrawn:
+		clc
+exit:
+		.leave
+		ret
+DrawFatEllipseRing	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
