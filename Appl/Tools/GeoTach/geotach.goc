@@ -178,6 +178,7 @@ enum {
     P_HLINE, P_VLINE, P_LINE, P_TEXT10, P_TEXT24,
     P_BMP8, P_BMP1, P_BLT100, P_SCROLLV, P_SCROLLH,
     P_NOP, P_FATLINE, P_ELLIPSE, P_FELLIPSE, P_PELLIPSE, P_STAR, P_TEXT15,
+    P_FATELL,
     NUM_PRIMS
 };
 
@@ -190,7 +191,7 @@ static const char *const primNames[NUM_PRIMS] = {
     "copy 100x100    ", "scroll vertical ", "scroll horiz.   ",
     "set colour only ", "line 2 pixels   ", "ellipse 100x80  ",
     "fill ellipse    ", "pattern ellipse ", "fill star 100   ",
-    "text 10pt x1.5  "
+    "text 10pt x1.5  ", "ellipse 2 pixels"
 };
 
 static const char text10[] = "The quick brown fox jumps over the lazy dog.";
@@ -246,6 +247,12 @@ static byte sizeSel;			/* 0 automatic, else size + 1 */
 static byte testSize;			/* the size in use, 0 = A */
 static sword viewW = VIEW_W, viewH = VIEW_H;
 static WWFixedAsDWord viewScale = 0x10000L;
+static WWFixedAsDWord lineScale = 0x10000L;	/* 1 / viewScale */
+
+/* A line width for the application tests: divided by the view scale,
+ * so that a 1-point line stays one pixel wide at every test size, as at
+ * size A (the kernel draws wider lines as polygons). */
+#define LineW(n)	GrMulWWFixed(MakeWWFixed(n), lineScale)
 static word bitsPerPixel;
 static word reportLines;
 #define NO_RESULT	0xffffffffUL
@@ -502,6 +509,7 @@ static void ApplySize(void)
     viewW = sizeW[testSize];
     viewH = sizeH[testSize];
     viewScale = ((dword)viewW << 16) / VIEW_W;
+    lineScale = ((dword)VIEW_W << 16) / viewW;
     @call GTView::MSG_GEN_SET_FIXED_SIZE(VUM_NOW, 0, SST_PIXELS | viewH,
 					 SST_PIXELS | viewW);
     @call GTPrimary::MSG_GEN_RESET_TO_INITIAL_SIZE(VUM_NOW);
@@ -995,7 +1003,7 @@ static void DrawPaint(GStateHandle gs)
 	w = 16 + Rand(64);     h = 16 + Rand(64);
 	GrSetAreaColor(gs, CF_INDEX, Rand(16), 0, 0);
 	GrSetLineColor(gs, CF_INDEX, Rand(16), 0, 0);
-	GrSetLineWidth(gs, MakeWWFixed(1 + Rand(3)));
+	GrSetLineWidth(gs, LineW(1 + Rand(3)));
 	if (k % 15 == 14) {
 	    GrSetTextColor(gs, CF_INDEX, Rand(16), 0, 0);
 	    GrDrawText(gs, x, y, "Paint", 0);
@@ -1003,7 +1011,7 @@ static void DrawPaint(GStateHandle gs)
 	    PaintShape(gs, Rand(NUM_SHAPES), x, y, w, h, bmp);
 	}
     }
-    GrSetLineWidth(gs, MakeWWFixed(1));
+    GrSetLineWidth(gs, LineW(1));
     if (bmp) MemUnlock(bmpBlock);
 }
 
@@ -1158,6 +1166,8 @@ static void DrawDirect(void)
     byte *bmp;
     word j;
     sword x, y;
+
+    GrSetLineWidth(gs, LineW(1));
 
     if (phases[phase].action == A_SHAPES) {
 	bmp = bmpBlock ? MemLock(bmpBlock) : 0;
@@ -1360,6 +1370,9 @@ static void StepDone(void)
     gs = GrCreateState(win);
     GrBeginUpdate(gs);
     GrGetMaskBounds(gs, &r);
+    if (scene >= S_WRITE && scene != S_CHECK) {
+	GrSetLineWidth(gs, LineW(1));	/* the view is scaled */
+    }
     switch (scene) {
 	case S_WRITE:	DrawWrite(gs, &r); break;
 	case S_CAD:	DrawCad(gs, &r); break;
@@ -1392,7 +1405,7 @@ static void Prep(GStateHandle gs, word t)
     if (t == P_TEXT15) {
 	GrApplyScale(gs, MakeWWFixed(1.5), MakeWWFixed(1.5));
     }
-    GrSetLineWidth(gs, MakeWWFixed((t == P_FATLINE) ? 2 : 1));
+    GrSetLineWidth(gs, MakeWWFixed((t == P_FATLINE || t == P_FATELL) ? 2 : 1));
     GrSetMixMode(gs, (t == P_XOR100) ? MM_XOR :
 		 (t == P_INV100) ? MM_INVERT : MM_COPY);
     GrSetAreaMaskSys(gs, (t == P_PAT100) ? SDM_50 :
@@ -1481,6 +1494,7 @@ static void DoOp(GStateHandle gs, word t, word i, byte *bmp)
 	GrDrawLine(gs, x, 0, x + 200, winH - 1);
 	break;
     case P_ELLIPSE:
+    case P_FATELL:
 	x = POS(i, 37, winW - 100); y = POS(i, 23, winH - 80);
 	GrSetLineColor(gs, CF_INDEX, c, 0, 0);
 	GrDrawEllipse(gs, x, y, x + 100, y + 80);
