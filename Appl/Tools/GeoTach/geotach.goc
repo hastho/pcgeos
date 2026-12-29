@@ -232,6 +232,8 @@ static word phase, step, exposures;
 static dword phaseStart;
 static word onlyTest;		/* [geotach] only: 0 all, else test + 1 */
 static word repeatLeft;		/* [geotach] repeat: runs still to do */
+static Boolean check2;		/* [geotach] check2: second check picture */
+static const char kernText[] = "AVAWAY To Ty Wa Yo LT P. F, r. Av";
 static dword phaseTicks[NUM_PHASES];
 static word phaseExposures[NUM_PHASES];
 static WindowHandle benchWin;
@@ -1017,6 +1019,120 @@ static void DrawPaint(GStateHandle gs)
 
 /* Check picture: every kind of line a driver can draw on its own, so that
  * a screen of one driver can be compared with a screen of another. */
+/* The second check picture: text, mono bitmaps, patterns with mix modes
+ * and wide shapes, the parts that the kernel and the colour expansion of
+ * the engine draw.  [geotach] check2 = true selects it. */
+static const struct { Bitmap b; byte d[2 * 20]; } checkMono = {
+    { 16, 20, BMC_UNCOMPACTED, BMF_MONO },
+    { 0xff, 0xff, 0x80, 0x01, 0xbf, 0xfd, 0xa0, 0x05, 0xaf, 0xf5,
+      0xa8, 0x15, 0xab, 0xd5, 0xaa, 0x55, 0xaa, 0x55, 0xab, 0xd5,
+      0xa8, 0x15, 0xaf, 0xf5, 0xa0, 0x05, 0xbf, 0xfd, 0x80, 0x01,
+      0xff, 0xff, 0x55, 0x55, 0xaa, 0xaa, 0x0f, 0xf0, 0xf0, 0x0f }
+};
+
+static void DrawCheck2(GStateHandle gs)
+{
+    static const Point concave[] = {
+	{ 330, 250 }, { 400, 260 }, { 350, 280 }, { 410, 320 }, { 320, 330 },
+	{ 340, 290 }
+    };
+    static const Point zig[] = {
+	{ 250, 150 }, { 280, 190 }, { 300, 152 }, { 330, 200 }, { 360, 150 }
+    };
+    static const byte sizes[] = { 8, 10, 12, 14, 18, 24, 36 };
+    static const byte masks[] = { SDM_12_5, SDM_25, SDM_50, SDM_75 };
+    static const byte mixes[] = { MM_COPY, MM_XOR, MM_OR, MM_AND };
+    sword i, x;
+
+    GrSetAreaColor(gs, CF_INDEX, C_WHITE, 0, 0);
+    GrFillRect(gs, 0, 0, VIEW_W, VIEW_H);
+    /* text: sizes, styles, colours, clipped at the left and the top */
+    for (i = 0; i < sizeof(sizes); i++) {
+	GrSetFont(gs, (i & 1) ? FID_DTC_URW_SANS : FID_DTC_URW_ROMAN,
+		  MakeWWFixed(sizes[i]));
+	GrSetTextStyle(gs, (i == 2) ? TS_BOLD : (i == 3) ? TS_ITALIC :
+		       (i == 4) ? TS_UNDERLINE : 0,
+		       TS_BOLD | TS_ITALIC | TS_UNDERLINE);
+	GrSetTextColor(gs, CF_INDEX, (i == 0) ? C_BLACK : 1 + i, 0, 0);
+	GrDrawText(gs, (i == 1) ? -5 : 4, (i == 0) ? -4 : 4 + i * 14 + i * i,
+		   "Agy Wq 0123 Ellipse", 0);
+    }
+    GrSetTextStyle(gs, 0, TS_BOLD | TS_ITALIC | TS_UNDERLINE);
+    GrSetFont(gs, FID_DTC_URW_SANS, MakeWWFixed(10));
+    GrSetTextColor(gs, CF_INDEX, C_RED, 0, 0);
+    GrSetTextSpacePad(gs, MakeWWFixed(2.5));
+    GrDrawText(gs, 250, 4, "padded text a b c", 0);
+    GrSetTextSpacePad(gs, 0);
+    GrSetMixMode(gs, MM_XOR);
+    GrDrawText(gs, 250, 18, "xor text", 0);
+    GrSetMixMode(gs, MM_COPY);
+    GrDrawText(gs, 470, 30, "right edge", 0);
+    /* scaled text: the complex transformation path */
+    GrSaveState(gs);
+    GrApplyScale(gs, MakeWWFixed(1.5), MakeWWFixed(1.5));
+    GrSetTextColor(gs, CF_INDEX, C_BLUE, 0, 0);
+    GrDrawText(gs, 160, 190, "Scaled 1.5", 0);
+    GrSetMixMode(gs, MM_XOR);
+    GrDrawText(gs, 160, 202, "Scaled XOR", 0);
+    GrRestoreState(gs);
+    /* kerning pairs (URW Sans has a pair table), with a bar as long
+     * as GrTextWidth measures the string */
+    GrSetMixMode(gs, MM_COPY);
+    GrSetTextColor(gs, CF_INDEX, C_BLACK, 0, 0);
+    GrSetAreaColor(gs, CF_INDEX, C_RED, 0, 0);
+    GrSetFont(gs, FID_DTC_URW_SANS, MakeWWFixed(12));
+    GrDrawText(gs, 4, 168, kernText, 0);
+    GrFillRect(gs, 4, 184, 4 + GrTextWidth(gs, kernText, 0), 186);
+    GrSaveState(gs);
+    GrApplyTranslation(gs, MakeWWFixed(250), MakeWWFixed(108));
+    GrApplyScale(gs, MakeWWFixed(1.3), MakeWWFixed(1.3));
+    GrSetFont(gs, FID_DTC_URW_SANS, MakeWWFixed(9));
+    GrDrawText(gs, 0, 0, "AVA To Wa Yo LT P.", 0);
+    GrRestoreState(gs);
+    /* mono bitmaps, one leaving the bottom */
+    for (i = 0; i < 4; i++) {
+	GrSetAreaColor(gs, CF_INDEX, 1 + i * 3, 0, 0);
+	GrFillBitmap(gs, 250 + i * 21 + i, 40 + i, (Bitmap *)&checkMono, 0);
+    }
+    GrFillBitmap(gs, 340, 350, (Bitmap *)&checkMono, 0);
+    /* patterns with mix modes, wide and narrow */
+    for (i = 0; i < 4; i++) {
+	GrSetAreaColor(gs, CF_INDEX, C_BLUE + i, 0, 0);
+	GrSetAreaMaskSys(gs, masks[i]);
+	GrSetMixMode(gs, mixes[i]);
+	GrFillRect(gs, 340 + i * 33, 40, 371 + i * 33 + i, 110);
+	GrFillRect(gs, 250 + i * 7, 70, 252 + i * 7, 140);
+    }
+    GrSetMixMode(gs, MM_COPY);
+    GrSetAreaMaskSys(gs, SDM_100);
+    /* wide lines in all directions, a wide polyline, rectangle and arc */
+    for (i = 0; i < 8; i++) {
+	GrSetLineColor(gs, CF_INDEX, 1 + i, 0, 0);
+	GrSetLineWidth(gs, MakeWWFixed(2 + (i & 3)));
+	x = 30 + i * 26;
+	GrDrawLine(gs, x, 200, x + ((i & 1) ? 20 : -15), (i & 2) ? 280 : 210);
+    }
+    GrSetLineWidth(gs, MakeWWFixed(3));
+    GrSetLineColor(gs, CF_INDEX, C_DARK_GRAY, 0, 0);
+    GrDrawPolyline(gs, zig, sizeof(zig) / sizeof(zig[0]));
+    GrDrawRect(gs, 380, 130, 460, 180);
+    GrDrawArc(gs, 380, 190, 460, 240, 20, 200, ACT_OPEN);
+    GrSetLineWidth(gs, MakeWWFixed(1));
+    /* ellipses: thin, small, filled, and filled polygons */
+    for (i = 0; i < 4; i++) {
+	GrSetLineColor(gs, CF_INDEX, 9 + i, 0, 0);
+	GrDrawEllipse(gs, 20 + i * 50, 290 - i * 3, 20 + i * 50 + 5 + i * 13,
+		      300 + i * 15);
+	GrSetAreaColor(gs, CF_INDEX, 1 + i, 0, 0);
+	GrFillEllipse(gs, 20 + i * 50, 330, 30 + i * 60, 340 + i * 5);
+    }
+    GrSetAreaColor(gs, CF_INDEX, C_GREEN, 0, 0);
+    GrFillPolygon(gs, ODD_EVEN, concave, sizeof(concave) / sizeof(concave[0]));
+    GrSetAreaColor(gs, CF_INDEX, C_BROWN, 0, 0);
+    GrFillArc(gs, 420, 250, 470, 300, 45, 300, ACT_PIE);
+    GrFillRoundRect(gs, 250, 290, 310, 340, 12);
+}
+
 static void DrawCheck(GStateHandle gs)
 {
     static const Point zig[] = {
@@ -1380,7 +1496,8 @@ static void StepDone(void)
 			break;
 	case S_CALC:	DrawCalc(gs, &r); break;
 	case S_PAINT:	DrawPaint(gs); break;
-	case S_CHECK:	DrawCheck(gs); break;
+	case S_CHECK:	if (check2) DrawCheck2(gs); else DrawCheck(gs);
+			break;
 	case S_RESULTS:	DrawResults(gs, &r); break;
 	default:	DrawStart(gs); break;
     }
@@ -1583,6 +1700,9 @@ static void ShowScene(byte s)
     @send GTSizeMenu::MSG_GEN_SET_ENABLED(VUM_NOW);
     if (InitFileReadBoolean("geotach", "check", &check) || !check) {
 	check = FALSE;
+    }
+    if (!InitFileReadBoolean("geotach", "check2", &check2) && check2) {
+	check = TRUE;
     }
     if (check) {
 	scene = S_CHECK;
