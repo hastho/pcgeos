@@ -15,9 +15,6 @@ ROUTINES:
 	M64Release		give the register window back before a mode
 				change and at exit
 	M64Identify		find the Mach64 and its I/O registers
-	AccPtrShapeChanged	hardware cursor stubs: the Mach64 driver keeps
-	AccPtrHwDraw		 the VGA8 software pointer
-	AccPtrHwErase
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -322,9 +319,12 @@ SYNOPSIS:	Set the Mach64 up for the mode that VidSetVESA has just set.
 CALLED BY:	EXTERNAL
 		VidSetAcc
 
-PASS:		cs:[m64AccelMode], cs:[m64AccelOps] from the ini file
+PASS:		cs:[m64AccelMode], cs:[m64AccelOps], cs:[m64IniCursor]
+			  from the ini file
 
 RETURN:		cs:[accEngineUsable] - what the engine may draw
+		cs:[accCursorUsable] - set if the hardware cursor draws
+			  the pointer
 
 DESTROYED:	nothing
 
@@ -332,10 +332,16 @@ DESTROYED:	nothing
 M64Setup	proc	far
 		clr	cs:[accEngineUsable]
 		clr	cs:[accCursorUsable]
+		tst	cs:[m64IniCursor]	; the cursor needs M64Identify too
+		jnz	identify
 		cmp	cs:[m64AccelMode], M64ACCEL_SOFTWARE
 		je	done
+identify:
 		call	M64Identify
 		jc	done
+		call	M64PtrSetup		; through I/O: no window needed
+		cmp	cs:[m64AccelMode], M64ACCEL_SOFTWARE
+		je	done
 		call	M64OpenRegs
 		jc	done
 		call	M64EngineSetup
@@ -350,8 +356,8 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		M64Release
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Stop using the engine and close the register window, before
-		a mode change and at exit.
+SYNOPSIS:	Stop using the engine and the hardware cursor and close the
+		register window, before a mode change and at exit.
 
 CALLED BY:	EXTERNAL
 		VidSetAcc, VidExit (AccExitHook)
@@ -364,6 +370,10 @@ DESTROYED:	nothing
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 M64Release	proc	far
+		tst	cs:[accCursorUsable]	; the cursor off: it would stay
+		jz	engine			;  on in text mode
+		call	M64PtrOff
+engine:
 		tst	cs:[accEngineUsable]
 		jz	close
 		call	M64EngWaitIdle
@@ -380,24 +390,5 @@ AccExitRelease	proc	near
 		ret
 AccExitRelease	endp
 
-COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		AccPtrShapeChanged, AccPtrHwDraw, AccPtrHwErase
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-
-SYNOPSIS:	The hardware cursor layer that vga8Pointer.asm calls when
-		accCursorUsable is set.  The Mach64 driver never sets it.
-
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-AccPtrShapeChanged	proc	near
-		ret
-AccPtrShapeChanged	endp
-
-AccPtrHwDraw	proc	near
-		ret
-AccPtrHwDraw	endp
-
-AccPtrHwErase	proc	near
-		ret
-AccPtrHwErase	endp
 
 .186

@@ -41,7 +41,19 @@ m64CfgCntl	word	?	; CONFIG_CNTL bits 15-0 before the driver
 m64Gr06		byte	?	; GR06 before the driver
 
 accEngineUsable	AccEngineOps <>	; operations the hooks give to the engine
-accCursorUsable	byte	?	; the hardware cursor: not yet on the Mach64
+accCursorUsable	byte	?	; nonzero: the hardware cursor draws the pointer
+m64IniCursor	byte	?	; screen0::atiHardwareCursor (default off)
+m64MapPage	word	?	; 64 KiB page of the cursor map
+m64MapOffset	word	?	; and its offset in that page
+m64CurOffLow	word	?	; CUR_OFFSET of the map, bits 15-0
+m64CurOffHigh	word	?	;  and 31-16
+m64MapValid	byte	?	; nonzero: the application has set a shape
+m64MapDirty	byte	?	; nonzero: the map in video RAM is out of date
+m64Hidden	byte	?	; nonzero: EraseCursor hid the pointer
+m64LastX	word	?	; the cursor registers last written
+m64LastY	word	?
+m64LastSkip	word	?	; columns skipped (low), lines skipped (high)
+m64LastEnable	byte	?	; 1 shown, 0 off, 0FFh unknown
 m64Pitch	word	?	; bytes in a line
 m64LastLine	word	?	; last line of video RAM the engine may use
 m64LineBatch	byte	?	; nonzero: AccPolyline draws a batch of lines

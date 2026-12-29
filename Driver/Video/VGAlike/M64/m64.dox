@@ -27,7 +27,8 @@ window, as with VGA8.  The engine draws:
 	(AccDrawSpecialRect)
 	lines of monochrome bitmaps (AccMonoScan)
 
-The driver has no hardware cursor; the VGA8 software pointer stays.
+On the chips with an internal RAMDAC the driver can use the hardware cursor
+(section 6.2); the default is the VGA8 software pointer.
 
 Chips: every chip with the Mach64 engine and a VESA BIOS: Mach64 GX, CX, CT,
 ET, VT, GT (3D Rage), Rage II, Rage Pro, Rage LT, Rage XL/XC.  The engine
@@ -44,8 +45,12 @@ In GEOS.INI:
 	driver = m64.geo
 	device = ATI Mach64 Accelerated SuperVGA: 1024x768 256-color
 
-	[screen0]
 	atiAcceleration = true
+	atiHardwareCursor = true
+
+Put the keys in the [screen 0] section.  The driver reads them as
+screen0::..., but GEOS compares category names without spaces, so a
+separate [screen0] section after [screen 0] is never read.
 
 atiAcceleration (default true):
 
@@ -56,6 +61,9 @@ atiAcceleration (default true):
 			which one is wrong on a card
 
 The engine is used only if the check in M64EngineSetup passes (section 4).
+
+atiHardwareCursor (default false): true lets the chip draw the pointer
+(section 6.2).
 
 
 ===============================================================================
@@ -242,10 +250,61 @@ compare with the 256-colour ones.
 
 
 ===============================================================================
+6.2 The hardware cursor (m64Pointer.asm)
+===============================================================================
+
+M64 and M6416 use the Mach64 hardware cursor when atiHardwareCursor is
+true, linked to the pointer code by AccPtrShapeChanged, AccPtrHwDraw and
+AccPtrHwErase, as in S3 and M32.  No real Mach64 has run it yet, so it is
+off by default.
+
+- Chips: CT, ET, VT, GT and later, which have the RAMDAC on the chip.  The
+  GX and CX (CONFIG_CHIP_ID 00D7h, 0057h) have an external RAMDAC (ATI68860
+  and others) with the cursor colours in the RAMDAC; they keep the software
+  pointer.
+- The map is 64 x 64 pixels, 2 bits a pixel, 16 bytes a line: 00 colour 0,
+  01 colour 1, 10 transparent, 11 the screen inverted, the first pixel of a
+  word in bits 1-0 [XF mach64curs.c, 86Box].  The shape starts at column 0.
+- The map is the first KiB after the screen.  M64PtrSetup checks that it
+  and two lines after it are in video RAM, so it stays clear of the last
+  line, where the engine tests.  It is written through the VESA window.
+- The registers are written through I/O (sparse index / block offset):
+  CUR_CLR0 0Bh/60h, CUR_CLR1 0Ch/64h, CUR_OFFSET 0Dh/68h (map address / 8),
+  CUR_HORZ_VERT_POSN 0Eh/6Ch, CUR_HORZ_VERT_OFF 0Fh/70h, GEN_TEST_CNTL
+  19h/D0h (bit 7 shows the cursor; the other bits drive the EEPROM and are
+  written back as read).  So the cursor does not need the register window.
+- Colours: R, G, B in bits 31-8 and the palette index in bits 7-0 [XF]:
+  black 00000000h, white FFFFFF0Fh (index 0Fh is white in the PC/GEOS
+  palette).
+- Left of the screen, the horizontal offset skips map columns; above the
+  screen, CUR_OFFSET moves down by whole lines (2 units a line) and the
+  vertical offset shows as many lines fewer [XF].
+- M64Release switches the cursor off before a mode change and at exit, so
+  it does not stay on in text mode.
+
+A test build with a red colour 1 showed a red pointer on the 86Box CT in
+256 and 64K colours: the hardware draws it.
+
+86Box, GeoTach, EC system, overall RPM, check picture the same as without
+the cursor except the clock:
+
+	card, mode			cursor off	cursor on
+	CT, 1024x768 64K colours	102.29		104.50, 101.78
+	CT, 1024x768 256 colours	39.65 (6)	36.17
+	GX, 640x480 256 colours		9.35 (6)	9.61 (software pointer)
+
+The differences are the run-to-run variance of "word processing" (2.15
+to 2.98 s on the CT in 64K colours, with or without the cursor).  The
+pointer at the left and top edges is not tested: the test set-up cannot
+move the mouse of 86Box.
+
+
+===============================================================================
 7. Open points
 ===============================================================================
 
-- The hardware cursor (CUR_* registers).
+- The hardware cursor on a real card, and at the left and top edges.
+- The hardware cursor on the GX and CX (cursor colours in the RAMDAC).
 - Bank switching through MEM_VGA_WP_SEL/RP_SEL directly, instead of the
   VESA BIOS call in VESASetBank.
 - Real hardware: tested in 86Box only.

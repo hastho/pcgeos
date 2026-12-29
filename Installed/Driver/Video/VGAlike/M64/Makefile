@@ -6,7 +6,7 @@
 GEODE           = m64
 ASM_TO_OBJS     = m64Manager.asm
 UI_TO_RDFS      =
-SRCS            = m64Admin.asm m64Manager.asm m64HW.asm m64Engine.asm\
+SRCS            = m64Admin.asm m64Manager.asm m64HW.asm m64Engine.asm m64Pointer.asm\
                   vga8DevInfo.asm vidcomTables.asm vga8Tables.asm\
                   vga8StringTab.asm vidcomEntry.asm vidcomOutput.asm\
                   vidcomChars.asm vidcomFont.asm vga8Under.asm\

@@ -68,7 +68,8 @@ ATI_BIOS_GET_IO		=	0xA012	; INT 10h: dx = I/O base, cx = 1 for
 ;	Sparse I/O (Mach64 GX, CX and ISA/VLB cards): the register with
 ;	index i is at base + (i shl 10), base 2ECh, 1CCh or 1C8h.  Block I/O
 ;	(CT and later): at base + byte offset [XF].  The driver uses I/O for
-;	these two registers only; all others go through the register window.
+;	these registers and the cursor registers; all others go through the
+;	register window.
 ;----------------------------------------------------------------------------
 
 M64_SIO_SCRATCH_REG0	=	0x10	; sparse index
@@ -77,6 +78,30 @@ M64_SIO_CONFIG_CHIP_ID	=	0x1B
 M64_BIO_SCRATCH_REG0	=	0x80	; block byte offset
 M64_BIO_CONFIG_CHIP_ID	=	0xE0
 M64_BIO_CONFIG_CNTL	=	0xDC
+
+; The hardware cursor [XF mach64curs.c, regmach64.h; 86Box vid_ati_mach64.c]
+M64_SIO_CUR_CLR0	=	0x0B	; colour 0: R, G, B in bits 31-8, index
+M64_SIO_CUR_CLR1	=	0x0C	; colour 1
+M64_SIO_CUR_OFFSET	=	0x0D	; map address / 8
+M64_SIO_CUR_HORZ_VERT_POSN =	0x0E	; y in bits 26-16, x in bits 10-0
+M64_SIO_CUR_HORZ_VERT_OFF =	0x0F	; lines skipped (21-16), columns (5-0)
+M64_SIO_GEN_TEST_CNTL	=	0x19	; bit 7: the cursor on
+M64_BIO_CUR_CLR0	=	0x60
+M64_BIO_CUR_CLR1	=	0x64
+M64_BIO_CUR_OFFSET	=	0x68
+M64_BIO_CUR_HORZ_VERT_POSN =	0x6C
+M64_BIO_CUR_HORZ_VERT_OFF =	0x70
+M64_BIO_GEN_TEST_CNTL	=	0xD0
+
+M64_HWCURSOR_ENABLE	=	0x80
+M64_CHIP_GX		=	0x00D7	; CONFIG_CHIP_ID bits 15-0: the chips
+M64_CHIP_CX		=	0x0057	;  with an external RAMDAC
+M64_CURSOR_SIZE		=	64	; pixels on a side of the map
+M64_CURSOR_ROW_BYTES	=	16	; 2 bits a pixel
+M64_CURSOR_MAP_SIZE	=	1024
+M64_CURSOR_TRANSPARENT	=	0xAAAA	; eight transparent pixels (10b)
+M64_CURSOR_BLACK	=	0x00000000
+M64_CURSOR_WHITE	=	0xFFFFFF0F	; white, and index 0Fh of the palette
 
 CFG_MEM_VGA_AP_EN	=	0x0004	; CONFIG_CNTL: the registers in the VGA
 					;  aperture at B000:FC00 [XL 2-9]

@@ -105,6 +105,7 @@ include	vga8Chars.asm			; character drawing routines
 include vga8Pointer.asm			; pointer support
 include	m64HW.asm			; Mach64 registers and window
 include	m64Engine.asm			; draw engine
+include	m64Pointer.asm			; hardware cursor
 include	vga8EscTab.asm			; escape code jump table
 include vga8Palette.asm			; color palette table
 include vga8Dither.asm			; dither generation tables
