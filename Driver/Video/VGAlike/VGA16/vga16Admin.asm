@@ -830,6 +830,8 @@ regularSetup:
 		int	VIDEO_BIOS
 
 commonSetup:
+		mov	ss:[winBankSet], -1	; window positions unknown
+		mov	ss:[winBankSet+2], -1
 		segmov	es, ss, di		; es -> dgroup
 		lea	di, ss:[vesaInfo]	; es:di -> info block
 		mov	ah, VESA_BIOS_EXT	; use VESA bios extensions
