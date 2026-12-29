@@ -355,6 +355,16 @@ typedef struct
 
 #define SIZE_REGION_HEADER	    ( sizeof( RegionCharData) - 2 )
 
+/* Size independent metrics of a char.  ConvertWidths reads them once */
+/* for each open face and only scales them for each new font buffer.  */
+typedef struct
+{
+    word            CME_advance;    // advance width in font units
+    CharTableFlags  CME_flags;      // CTF_NO_DATA, CTF_NEGATIVE_LSB, ...
+    byte            CME_unused;
+} CharMetricsEntry;
+
+
 /* This data type is used as part of the cache files structures.
  * If changes are needed here, take care to update the cache file protocol.
  */
@@ -385,6 +395,10 @@ typedef struct
     /* lookuptable for truetype indices */
     MemHandle                   lookupTable;
 
+    /* unscaled advance widths and flags of the open face, one */
+    /* CharMetricsEntry for each GEOS char (see ConvertWidths) */
+    MemHandle                   metricsTable;
+
     /* currently open face */
     FileHandle                  ttfile;
     TrueTypeOutlineEntry        entry;
@@ -406,6 +420,7 @@ typedef struct
 #define SCALE_WIDTH             trueTypeVars->scaleWidth
 #define TTFILE                  trueTypeVars->ttfile
 #define LOOKUP_TABLE            trueTypeVars->lookupTable
+#define METRICS_TABLE           trueTypeVars->metricsTable
 
 #define UNITS_PER_EM            FACE_PROPERTIES.header->Units_Per_EM
 

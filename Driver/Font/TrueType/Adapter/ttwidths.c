@@ -22,6 +22,7 @@
 #include <unicode.h>
 #include <graphics.h>
 #include <heap.h>
+#include <geode.h>
 #include "ttwidths.h"
 #include "ttacache.h"
 #include "ttcharmapper.h"
@@ -299,62 +300,116 @@ Fail:
  *      17.09.24  JK        filling kern pairs moved to separate function
  *******************************************************************/
 
-static void ConvertWidths( TRUETYPE_VARS, FontHeader* fontHeader, FontBuf* fontBuf )
+static MemHandle BuildMetricsTable( TRUETYPE_VARS, FontHeader* fontHeader )
 {
-        word             currentChar;
-        CharTableEntry*  charTableEntry = (CharTableEntry*) (((byte*)fontBuf) + sizeof( FontBuf ));
-        WWFixedAsDWord   scaledWidth;
-        TT_Glyph_Metrics glyphMetrics;
-        const word       winDescent = FACE_PROPERTIES.os2->usWinDescent;
-        const word       ascent  = FACE_PROPERTIES.os2->usWinAscent;
+        word               currentChar;
+        word               numChars = fontHeader->FH_lastChar - fontHeader->FH_firstChar + 1;
+        MemHandle          tableHandle;
+        CharMetricsEntry*  entry;
+        TT_Glyph_Metrics   glyphMetrics;
+        const word         winDescent = FACE_PROPERTIES.os2->usWinDescent;
+        const word         ascent  = FACE_PROPERTIES.os2->usWinAscent;
 
+
+        tableHandle = MemAllocSetOwner( GeodeGetCodeProcessHandle(),
+                                        numChars * sizeof( CharMetricsEntry ),
+                                        HF_SHARABLE | HF_SWAPABLE, HAF_LOCK | HAF_NO_ERR );
+EC(     ECCheckMemHandle( tableHandle ) );
+
+        entry = (CharMetricsEntry*)MemDeref( tableHandle );
 
         for( currentChar = fontHeader->FH_firstChar; currentChar <= fontHeader->FH_lastChar; ++currentChar )
         {
                 word    charIndex;
 
 
-EC(             ECCheckBounds( (void*)charTableEntry ) );
-
                 /* get glyph index of currentChar */
                 charIndex = TT_Char_Index( CHAR_MAP, GeosCharToUnicode( currentChar ) );
 
-                charTableEntry->CTE_usage = 0;
+                entry->CME_advance = 0;
+                entry->CME_unused  = 0;
 
                 if ( !charIndex )
+                        entry->CME_flags = CTF_NO_DATA;
+                else
                 {
-                        charTableEntry->CTE_flags          = CTF_NO_DATA;
+                        /* load metrics */
+                        TT_Get_Index_Metrics( FACE, charIndex, &glyphMetrics );
+
+                        entry->CME_advance = glyphMetrics.advance;
+                        entry->CME_flags   = 0;
+
+                        /* set flags in CTE_flags if needed */
+                        if( glyphMetrics.bbox.xMin < 0 )
+                                entry->CME_flags |= CTF_NEGATIVE_LSB;
+
+                        if( -glyphMetrics.bbox.yMin > winDescent )
+                                entry->CME_flags |= CTF_BELOW_DESCENT;
+
+                        if( glyphMetrics.bbox.yMax > ascent )
+                                entry->CME_flags |= CTF_ABOVE_ASCENT;
+                }
+
+                ++entry;
+        }
+
+        MemUnlock( tableHandle );
+        return tableHandle;
+}
+
+
+static void ConvertWidths( TRUETYPE_VARS, FontHeader* fontHeader, FontBuf* fontBuf )
+{
+        word               currentChar;
+        word               numChars = fontHeader->FH_lastChar - fontHeader->FH_firstChar + 1;
+        CharTableEntry*    charTableEntry = (CharTableEntry*) (((byte*)fontBuf) + sizeof( FontBuf ));
+        CharMetricsEntry*  entry;
+        WWFixedAsDWord     scaledWidth;
+
+
+        /* The metrics do not depend on the size: read them once for */
+        /* the open face (TrueType_Free_Face frees the table).        */
+        if( METRICS_TABLE &&
+            MemGetInfo( METRICS_TABLE, MGIT_SIZE ) < numChars * sizeof( CharMetricsEntry ) )
+        {
+                MemFree( METRICS_TABLE );
+                METRICS_TABLE = NullHandle;
+        }
+
+        if( !METRICS_TABLE )
+                METRICS_TABLE = BuildMetricsTable( trueTypeVars, fontHeader );
+
+        entry = (CharMetricsEntry*)MemLock( METRICS_TABLE );
+
+        for( currentChar = 0; currentChar < numChars; ++currentChar )
+        {
+EC(             ECCheckBounds( (void*)charTableEntry ) );
+
+                charTableEntry->CTE_usage = 0;
+                charTableEntry->CTE_flags = entry->CME_flags;
+
+                if ( entry->CME_flags & CTF_NO_DATA )
+                {
                         charTableEntry->CTE_dataOffset     = CHAR_NOT_EXIST;
                         charTableEntry->CTE_width.WBF_int  = 0;
                         charTableEntry->CTE_width.WBF_frac = 0;
                 }
                 else
                 {
-                        /* load metrics */
-                        TT_Get_Index_Metrics( FACE, charIndex, &glyphMetrics );
-
                         /* compute scaled advance width for glyph */
-                        scaledWidth = GrMulWWFixed( MakeWWFixed( glyphMetrics.advance), SCALE_WIDTH ) + 0x80;
+                        scaledWidth = GrMulWWFixed( MakeWWFixed( entry->CME_advance ), SCALE_WIDTH ) + 0x80;
 
                         /* fill CharTableEntry */
                         charTableEntry->CTE_width.WBF_int  = INTEGER_OF_WWFIXEDASDWORD( scaledWidth );
                         charTableEntry->CTE_width.WBF_frac = FRACTION_OF_WWFIXEDASDWORD( scaledWidth );
                         charTableEntry->CTE_dataOffset     = CHAR_NOT_BUILT;
-                        charTableEntry->CTE_flags          = 0;
-                
-                        /* set flags in CTE_flags if needed */
-                        if( glyphMetrics.bbox.xMin < 0 )
-                                charTableEntry->CTE_flags |= CTF_NEGATIVE_LSB;
-                        
-                        if( -glyphMetrics.bbox.yMin > winDescent )
-                                charTableEntry->CTE_flags |= CTF_BELOW_DESCENT;
-
-                        if( glyphMetrics.bbox.yMax > ascent )
-                                charTableEntry->CTE_flags |= CTF_ABOVE_ASCENT;
                 }
 
                 ++charTableEntry;
-        } 
+                ++entry;
+        }
+
+        MemUnlock( METRICS_TABLE );
 }
 
 

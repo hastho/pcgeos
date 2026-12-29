@@ -167,6 +167,11 @@ static void TrueType_Free_Face(TRUETYPE_VARS)
             DestroyIndexLookupTable( LOOKUP_TABLE );
             LOOKUP_TABLE = NullHandle;
         }
+        if ( METRICS_TABLE )
+        {
+            MemFree( METRICS_TABLE );
+            METRICS_TABLE = NullHandle;
+        }
 }
 
 static int strcmp( const char* s1, const char* s2 )
