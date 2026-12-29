@@ -33,7 +33,19 @@ m32IniValue	byte	M32_INI_VALUE_SIZE dup (?)
 m32Found	byte	?	; nonzero: a Mach32 answered (M32Identify)
 
 accEngineUsable	AccEngineOps <>	; operations the hooks give to the engine
-accCursorUsable	byte	?	; the hardware cursor: not yet on the Mach32
+accCursorUsable	byte	?	; nonzero: the hardware cursor draws the pointer
+m32IniCursor	byte	?	; screen0::atiHardwareCursor (default off)
+m32MapPage	word	?	; 64 KiB page of the cursor map
+m32MapOffset	word	?	; and its offset in that page
+m32MapLow	word	?	; map address / 4, bits 15-0 and 19-16
+m32MapHigh	word	?
+m32MapValid	byte	?	; nonzero: the application has set a shape
+m32MapDirty	byte	?	; nonzero: the map in video RAM is out of date
+m32Hidden	byte	?	; nonzero: EraseCursor hid the pointer
+m32LastX	word	?	; the cursor registers last written
+m32LastY	word	?
+m32LastSkip	word	?	; columns skipped (low), lines skipped (high)
+m32LastEnable	byte	?	; 1 shown, 0 off, 0FFh unknown
 m32Pitch	word	?	; bytes in a line
 m32LastLine	word	?	; last line of video RAM the engine may use
 m32EngLineBias	byte	?	; nonzero: the line engine of 86Box

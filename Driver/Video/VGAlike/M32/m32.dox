@@ -13,6 +13,11 @@ the S3 chips.  The sources are in M32; M3216 has only the manager file.
 	device = ATI Mach32 Accelerated SuperVGA: 1024x768 64K-color
 
 	screen0::atiAcceleration = true | false | fill | blt | line | mono
+	screen0::atiHardwareCursor = true | false (default false)
+
+GEOS compares category names without spaces, so screen0 and
+"screen 0" are one category: put the keys in the [screen 0] section
+that holds the driver.
 
 The Mach32 BIOS has no VESA functions.  The driver needs ATI's VESA
 TSR VVESA.COM (version 2.22, on the ATI driver disks): load it before
@@ -67,11 +72,47 @@ not 1024 pixels: at 800x600 it draws nothing below line 655
 the second line below the screen must be less than 1024.
 
 There is no release work: the set-up changes only engine registers,
-and each BIOS mode set sets them again.  The hardware cursor is not
-done yet (stubs in m32HW.asm).
+and each BIOS mode set sets them again.
 
 
-3. Why there is no 256-colour driver
+3. The hardware cursor
+----------------------
+
+m32Pointer.asm.  vga16Pointer.asm keeps the pointer bookkeeping and
+calls AccPtrShapeChanged, AccPtrHwDraw and AccPtrHwErase while
+accCursorUsable is set, as with S316.  The cursor is off unless
+screen0::atiHardwareCursor is true, because no real Mach32 has run it
+yet.
+
+-   The map is 64 x 64 pixels, 2 bits a pixel, 16 bytes a line: 00
+    colour 0, 01 colour 1, 10 transparent, 11 the screen inverted.
+    The first pixel of a word is in bits 1-0 [XF mach32curs.c, 86Box].
+-   The map is the first KiB after the screen and the two lines
+    below it that the engine uses, written through the VESA window.
+    XFree86 uses the last KiB of video RAM, but 86Box shows the cursor
+    only from the first MiB unless the pitch is 1024 pixels, as it
+    limits the engine: at 800x600 and 640x480 the cursor was a black
+    square.
+-   CURSOR_OFFSET_LO/HI (0AEEh/0EEEh) take the map address / 4; bit 15
+    of CURSOR_OFFSET_HI shows the cursor.  HORZ/VERT_CURSOR_POSN
+    (12EEh/16EEh) take the screen position of map pixel (0,0), and
+    HORZ/VERT_CURSOR_OFFSET (1EEEh/1EEFh) skip map columns and lines.
+-   The shape starts at map column 8, as in XFree86: the horizontal
+    position must be even, and an odd position skips one more column.
+    Above the screen, the map address moves down by whole lines.
+-   Colours: CURSOR_COLOR_0/1 (1AEEh/1AEFh) take the low byte of the
+    16-bit colour, EXT_CURSOR_COLOR_0/1 (3AEEh/3EEEh) the high byte.
+    The pointer is black (00) and white (01); transparent white is 11,
+    the screen inverted, as with the software pointer.
+-   The map is written only when the shape changed, and the registers
+    only when the position or the visibility changed.
+
+A test build with a red colour 1 showed the red pointer in 86Box:
+the hardware draws it, not the software pointer.  Results are in
+section 6.
+
+
+4. Why there is no 256-colour driver
 ------------------------------------
 
 In VVESA's 256-colour modes the display uses the VGA CRTC.  In 86Box
@@ -81,7 +122,7 @@ mode 105h).  The M32 sources keep the 256-colour cases of the S3 code
 in case this changes.
 
 
-4. Detection
+5. Detection
 ------------
 
 M32Identify, as ATIPROBE and XFree86 mach32Probe:
@@ -94,17 +135,23 @@ M32Identify, as ATIPROBE and XFree86 mach32Probe:
     a Mach32, not a Mach8.
 
 
-5. Results
+6. Results
 ----------
 
 GeoTach in 86Box 6.0 with VVESA 2.22, 64K colours.  The check
 pictures are the same as with VGA16 on the same card, except the
 clock.
 
-	card, machine			mode	  VGA16	  M3216
-	Mach32 PCI, Pentium		1024x768  41.19	  129.58 RPM
-	Mach32 VLB, 486			800x600	  15.71	  27.94 RPM
-	Mach32 ISA, 486			640x480	  8.56	  24.62 RPM
+	card, machine		mode	  VGA16	  M3216	  M3216 with the
+							  hardware cursor
+	Mach32 PCI, Pentium	1024x768  41.19	  129.58  131.11 RPM
+	Mach32 VLB, 486		800x600	  15.71	  27.94	  28.43 RPM
+	Mach32 ISA, 486		640x480	  8.56	  24.62	  28.12 RPM
+
+With the hardware cursor the check pictures are the same as without
+it, except the clock.  The pointer at the left and top edges, where
+the skip registers are used, is not tested: the test set-up cannot
+move the mouse of 86Box.
 
 Mach32 PCI, 1024x768, time per operation in ms:
 
@@ -122,17 +169,16 @@ The application tests vary between runs: one PCI run gave 114.83 RPM,
 because "word page down" took 208 ms instead of 128 ms a page.
 
 
-6. Sources
+7. Sources
 ----------
 
 [XF]	XFree86 3.3.6, xc/programs/Xserver/hw/xfree86/accel/mach32/
-	regmach32.h, mach32init.c, mach32im.c, mach32mem.c
+	regmach32.h, mach32init.c, mach32im.c, mach32mem.c, mach32curs.c
 [AP]	ATIPROBE 0.5 (Tools/atiprobe) on 86Box 6.0: Mach32 ISA, VLB and
 	PCI with VVESA.COM 2.22
 
 
-7. Open points
+8. Open points
 --------------
 
--   The hardware cursor (XFree86 mach32curs.c).
 -   A test on a real Mach32 card.

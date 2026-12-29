@@ -7,7 +7,7 @@ GEODE           = m3216
 ASM_TO_OBJS     = m3216Manager.asm
 UI_TO_RDFS      =
 SRCS            = m3216Manager.asm m32Admin.asm m32HW.asm\
-                  m32Engine.asm vga16DevInfo.asm vidcomTables.asm\
+                  m32Engine.asm m32Pointer.asm vga16DevInfo.asm vidcomTables.asm\
                   vga16Tables.asm vga16StringTab.asm vidcomEntry.asm\
                   vidcomOutput.asm vidcomChars.asm vidcomFont.asm\
                   vga16Under.asm vidcomUtils.asm vidcomRegion.asm\

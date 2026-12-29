@@ -89,6 +89,7 @@ include	vga16Chars.asm			; character drawing routines
 include vga16Pointer.asm		; pointer support
 include	m32HW.asm			; Mach32 detection
 include	m32Engine.asm			; draw engine
+include	m32Pointer.asm			; hardware cursor
 include	vga16EscTab.asm			; escape code jump table
 include vga16Palette.asm		; color palette table
 include vga16Dither.asm			; dither cutoff matrix

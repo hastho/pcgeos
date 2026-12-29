@@ -157,6 +157,24 @@ M32_ADDR_EXT_SCISSOR_R	=	0xE2EE	; clip right
 M32_ADDR_EXT_SCISSOR_B	=	0xE6EE	; clip bottom
 M32_ADDR_CHIP_ID	=	0xFAEE	; chip code (read)
 
+; The hardware cursor [XF mach32curs.c, regmach32.h; 86Box vid_ati_mach8.c].
+M32_ADDR_CURSOR_OFFSET_LO =	0x0AEE	; map address / 4, bits 15-0
+M32_ADDR_CURSOR_OFFSET_HI =	0x0EEE	; bits 19-16; bit 15 shows the cursor
+M32_ADDR_HORZ_CURSOR_POSN =	0x12EE	; screen X of map column 0 (write)
+M32_ADDR_VERT_CURSOR_POSN =	0x16EE	; screen Y of map line 0
+M32_ADDR_CURSOR_COLOR	=	0x1AEE	; colour 0 low byte, colour 1 high
+M32_ADDR_HORZ_CURSOR_OFFSET =	0x1EEE	; map columns skipped; 1EEF: lines
+M32_ADDR_EXT_CURSOR_COLOR_0 =	0x3AEE	; colour 0, the high byte(s)
+M32_ADDR_EXT_CURSOR_COLOR_1 =	0x3EEE	; colour 1, the high byte(s)
+
+M32_CURSOR_ENABLE	=	0x8000
+M32_CURSOR_SIZE		=	64	; pixels on a side of the map
+M32_CURSOR_ROW_BYTES	=	16	; 2 bits a pixel
+M32_CURSOR_MAP_SIZE	=	1024
+M32_CURSOR_SHAPE_X	=	8	; map column of the shape [XF]
+M32_CURSOR_TRANSPARENT	=	0xAAAA	; eight transparent pixels (10b)
+M32_CURSOR_COLORS	=	0xFF00	; colour 0 black, colour 1 white
+
 ; EXT_GE_CONFIG bits 5-4: the pixel size of engine and display [XF]
 M32_GE_PIXEL_WIDTH_MASK	=	0x0030
 ifdef	M32_BPP16

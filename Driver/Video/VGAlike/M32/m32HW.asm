@@ -14,9 +14,6 @@ ROUTINES:
 	M32Setup		set the Mach32 up for a new video mode
 	M32Release		stop using the engine before a mode change
 	M32Identify		check for a Mach32
-	AccPtrShapeChanged	hardware cursor stubs: the Mach32 driver keeps
-	AccPtrHwDraw		 the software pointer
-	AccPtrHwErase
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -147,9 +144,12 @@ SYNOPSIS:	Set the Mach32 up for the mode that VidSetVESA has just set.
 CALLED BY:	EXTERNAL
 		VidSetAcc
 
-PASS:		cs:[m32AccelMode], cs:[m32AccelOps] from the ini file
+PASS:		cs:[m32AccelMode], cs:[m32AccelOps], cs:[m32IniCursor]
+			  from the ini file
 
 RETURN:		cs:[accEngineUsable] - what the engine may draw
+		cs:[accCursorUsable] - set if the hardware cursor draws
+			  the pointer
 
 DESTROYED:	nothing
 
@@ -157,10 +157,17 @@ DESTROYED:	nothing
 M32Setup	proc	far
 		clr	cs:[accEngineUsable]
 		clr	cs:[accCursorUsable]
+		tst	cs:[m32IniCursor]	; the cursor needs M32Identify too
+		jnz	identify
 		cmp	cs:[m32AccelMode], M32ACCEL_SOFTWARE
 		je	done
+identify:
 		call	M32Identify
+		cmp	cs:[m32AccelMode], M32ACCEL_SOFTWARE
+		je	cursor
 		call	M32EngineSetup
+cursor:
+		call	M32PtrSetup
 done:
 		ret
 M32Setup	endp
@@ -169,7 +176,8 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		M32Release
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Stop using the engine before a mode change.
+SYNOPSIS:	Stop using the engine and the hardware cursor before a mode
+		change.
 
 CALLED BY:	EXTERNAL
 		VidSetAcc
@@ -183,25 +191,10 @@ DESTROYED:	nothing
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 M32Release	proc	far
 		call	M32EngineRelease
+		tst	cs:[accCursorUsable]
+		jz	cursorOff
+		call	M32PtrOff
+cursorOff:
 		ret
 M32Release	endp
 
-COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		AccPtrShapeChanged, AccPtrHwDraw, AccPtrHwErase
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-
-SYNOPSIS:	The hardware cursor hooks of the pointer code, called only if
-		accCursorUsable is set.  The Mach32 driver never sets it.
-
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-AccPtrShapeChanged	proc	near
-		ret
-AccPtrShapeChanged	endp
-
-AccPtrHwDraw	proc	near
-		ret
-AccPtrHwDraw	endp
-
-AccPtrHwErase	proc	near
-		ret
-AccPtrHwErase	endp

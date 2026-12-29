@@ -34,6 +34,7 @@ VidSegment	Misc
 
 m32IniCategory	char	"screen0",0
 m32AccelKey	char	"atiAcceleration",0
+m32CursorKey	char	"atiHardwareCursor",0
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		VidSetAcc
@@ -59,6 +60,15 @@ VidSetAcc	proc	near
 	.enter
 	call	far ptr M32Release
 	call	VidSetVESA
+	mov	ss:[m32IniCursor], 0	; screen0::atiHardwareCursor, off
+	mov	cx, cs			;  unless the ini file says true
+	mov	dx, offset m32CursorKey
+	mov	ds, cx
+	mov	si, offset m32IniCategory
+	call	InitFileReadBoolean
+	jc	cursorDone
+	mov	ss:[m32IniCursor], al
+cursorDone:
 	mov	ss:[m32AccelMode], M32ACCEL_HARDWARE
 	mov	ss:[m32AccelOps], mask AEO_FILL or mask AEO_BLT or \
 				mask AEO_LINE or mask AEO_EXPAND
