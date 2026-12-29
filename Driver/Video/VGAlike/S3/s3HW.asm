@@ -16,7 +16,8 @@ ROUTINES:
 	S3WriteCRWord		write a word into two CRTC registers
 	S3UnlockRegs		release the S3 register locks
 	S3RelockRegs		put back the lock values we found
-	S3CheckChip		look for an S3 Trio64 and working locks
+	S3IdentifyChip		find the chip family and its cursor
+	S3CheckChip		look for an S3 cursor and working locks
 	S3CheckEnhanced		switch the chip into Enhanced mode
 	S3ReleaseEnhanced	give back CR40 and ADVFUNC_CNTL
 	S3CheckMemory		reserve video RAM for driver use
@@ -36,10 +37,10 @@ DESCRIPTION:
 	All direct S3 hardware access lives in this file.  Three rules hold
 	throughout:
 
-	1.  Nothing runs until a chip check has accepted the chip: S3CheckChip
-	    (the Trio64 hardware cursor) or the CR30 family check in
-	    S3EngineSetup (the 2D engine, 86C911 and later).  Any other card
-	    never sees an S3 register write.
+	1.  Nothing runs until S3IdentifyChip has accepted the chip, for
+	    S3CheckChip (the hardware cursor) or S3EngineSetup (the 2D
+	    engine, 86C911 to Trio64V2, no ViRGE).  Any other card never
+	    sees an S3 register write.
 	2.  Every write to an extended CRTC register sits between S3UnlockRegs
 	    and S3RelockRegs, and S3RelockRegs writes back the values the
 	    driver read before it unlocked.  The driver never leaves the chip
@@ -303,12 +304,130 @@ S3RelockRegs	proc	near
 S3RelockRegs	endp
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		S3IdentifyChip
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Find the S3 chip family and the cursor the chip has.
+
+CALLED BY:	INTERNAL
+		S3CheckChip, S3EngineSetup
+
+PASS:		the S3 registers unlocked (S3UnlockRegs)
+
+RETURN:		carry set if the chip is not one this driver knows
+		carry clear:
+			bl	- S3FAM_xxx
+			bh	- S3CK_xxx: the S3 cursor and where its colours
+				  go, or S3CK_NONE.  For an 86C928 the caller
+				  still has to choose the Bt485 cursor.
+		cs:[s3IdRev2] (CR30), cs:[s3IdExt] (CR2D) and
+		cs:[s3IdChip] (CR2E) updated, for SWAT
+
+DESTROYED:	ax
+
+PSEUDO CODE/STRATEGY:
+		CR30 bits 7-4 give the family (bits 3-0 are the revision):
+		8x 911/924, Ax 801/805, 9x and Bx 928, Cx 864, Dx 964,
+		E1 the chips with CR2D/CR2E (XFree86 3.3 regs3.h).  For E1
+		the device ID in CR2D (high) and CR2E (low) must be in
+		s3DeviceTable, because the ViRGE chips also give E1 and have
+		a different engine.
+
+		Cursor colours: the 801/805/928 take them in CR0E/CR0F, the
+		Trio chips in the CR4A/CR4B stacks.  86Box takes them from
+		CR0E/CR0F on the 864/866/868 in 256 colours, the data book
+		from the stacks, so S3CK_VISION writes both (CR0E/CR0F are
+		the text cursor position in VGA, unused in a graphics mode).
+		The 964 and 968 draw through an external RAMDAC (Bt485, TI,
+		IBM), which the driver cannot identify: no cursor.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+S3IdentifyChip	proc	near
+		uses	dx, si
+		.enter
+
+		mov	al, S3CR_ID_REV		; CR30
+		call	S3ReadCR
+		mov	cs:[s3IdRev2], al
+		andnf	al, S3_ID_REV_FAMILY_MASK
+		mov	bx, S3FAM_911 or (S3CK_NONE shl 8)
+		cmp	al, 0x80
+		je	done
+		mov	bx, S3FAM_801 or (S3CK_928 shl 8)
+		cmp	al, 0xA0
+		je	done
+		mov	bl, S3FAM_928
+		cmp	al, S3_ID_REV_FAMILY_928
+		je	done
+		cmp	al, S3_ID_REV_FAMILY_928PCI
+		je	done
+		mov	bx, S3FAM_LATER or (S3CK_VISION shl 8)	; 864
+		cmp	al, 0xC0
+		je	done
+		mov	bh, S3CK_NONE				; 964
+		cmp	al, 0xD0
+		je	done
+		cmp	al, S3_ID_REV_FAMILY_TRIO
+		jne	unknown
+
+		mov	al, S3CR_CHIP_ID_EXT	; CR2D
+		call	S3ReadCR
+		mov	cs:[s3IdExt], al
+		mov	ah, al
+		mov	al, S3CR_CHIP_ID	; CR2E
+		call	S3ReadCR
+		mov	cs:[s3IdChip], al
+		mov	si, offset s3DeviceTable - 3
+findDevice:
+		add	si, 3
+		cmp	{word} cs:[si], 0
+		je	unknown
+		cmp	ax, cs:[si]
+		jne	findDevice
+		mov	bh, cs:[si+2]
+done:
+		clc
+exit:
+		.leave
+		ret
+unknown:
+		stc
+		jmp	exit
+S3IdentifyChip	endp
+
+	; CR2D:CR2E and the cursor (XFree86 3.3 regs3.h, 86Box vid_s3.c)
+s3DeviceTable	label	word
+		word	0x8810
+		byte	S3CK_TRIO64		; Trio32
+		word	0x8811
+		byte	S3CK_TRIO64		; Trio64, Trio64V+
+		word	0x8812
+		byte	S3CK_TRIO64		; Aurora64V+
+		word	0x8814
+		byte	S3CK_TRIO64		; Trio64UV+
+		word	0x8901
+		byte	S3CK_TRIO64		; Trio64V2/DX, /GX
+		word	0x8880
+		byte	S3CK_VISION		; 866
+		word	0x8890
+		byte	S3CK_VISION		; 868
+		word	0x88F0
+		byte	S3CK_NONE		; 968
+		word	0
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		S3CheckChip
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Look for an S3 Trio64 (86C764), check that the register locks
-		answer as S3 locks do, and set the capability bits for the
-		hardware this driver may use.
+SYNOPSIS:	Look for an S3 chip with a cursor this driver can program,
+		check that the register locks answer as S3 locks do, and set
+		the capability bits for the hardware this driver may use.
 
 CALLED BY:	INTERNAL
 		S3Setup
@@ -316,8 +435,8 @@ CALLED BY:	INTERNAL
 PASS:		nothing
 
 RETURN:		nothing
-		cs:[s3Caps], cs:[s3Status], cs:[s3IdExt], cs:[s3IdChip],
-		cs:[s3IdRev], cs:[s3IdRev2], cs:[s3SavedLock1] and
+		cs:[s3Caps], cs:[s3Status], cs:[s3CursorKind], the chip
+		IDs of S3IdentifyChip, cs:[s3SavedLock1] and
 		cs:[s3SavedLock2] updated
 
 DESTROYED:	nothing
@@ -342,20 +461,11 @@ PSEUDO CODE/STRATEGY:
 		    them back, and the lock test below reads them after the
 		    unlock, where the read is permitted either way.
 
-		2.  Identify the chip the way the data book does.  CR30 is the
-		    family test, (CR30 and 0F0h) against 0E0h, because bits 3-0
-		    are "REVISION STATUS" and 0E1h is only the printed power-on
-		    default: a Trio64 of another revision would fail an exact
-		    compare and lose the cursor for no reason.  CR2E is the chip
-		    test: "10h for Trio32 or 11h for Trio64".
-
-		    A Trio32 is therefore detected and deliberately rejected:
-		    this driver has no verified Trio32 path, so it keeps the
-		    software cursor and the software drawing paths.  Any other
-		    chip, including the 86C911 and the Trio64V+ and ViRGE
-		    families, is rejected the same way.  Rejection sets no
-		    capability bit, which leaves everything on the software
-		    paths rather than failing.
+		2.  Identify the chip with S3IdentifyChip, which also says
+		    which cursor it has.  A chip without one the driver can
+		    program (911/924, 964, 968, or a chip S3IdentifyChip does
+		    not know) gets no capability bit, which leaves everything
+		    on the software paths rather than failing.
 
 		3.  Check that the locks answer as S3 locks do, by reading CR38
 		    and CR39 back and comparing the significant bits of the two
@@ -406,49 +516,25 @@ S3CheckChip	proc	near
 
 		call	S3UnlockRegs
 
-		; --- the family test, on the chip ID nibble only
+		; --- which chip, and which cursor it has
 
-		mov	al, S3CR_ID_REV		; CR30
-		call	S3ReadCR
-		mov	cs:[s3IdRev2], al
-		mov	cl, al
-		andnf	cl, S3_ID_REV_FAMILY_MASK
-		cmp	cl, S3_ID_REV_FAMILY_TRIO	; Trio32 or Trio64 ?
-		je	trioFamily
-		cmp	cl, S3_ID_REV_FAMILY_928	; 86C928 ?
-		je	is928
-		cmp	cl, S3_ID_REV_FAMILY_928PCI
-		jne	relock
+		call	S3IdentifyChip		; bl = family, bh = cursor
+		jc	relock
+		cmp	bh, S3CK_NONE
+		je	relock
+		mov	cs:[s3CursorKind], bh
+		cmp	bl, S3FAM_928
+		jne	chipFound
 
 		; --- the 86C928 has no CR2E.  With a Bt485 RAMDAC in pixel
 		; multiplexing the BIOS lets the RAMDAC draw the cursor, and
 		; the S3 cursor is not shown: use the RAMDAC cursor then.
-is928:
+
 		mov	al, S3CR_VID_DAC_CTRL
 		call	S3ReadCR
-		mov	cs:[s3CursorKind], S3CK_928
 		test	al, S3CR55_DAC_CURSOR
 		jz	chipFound
 		mov	cs:[s3CursorKind], S3CK_BT485
-		jmp	chipFound
-
-		; --- the chip test
-trioFamily:
-
-		mov	al, S3CR_CHIP_ID	; CR2E
-		call	S3ReadCR
-		mov	cs:[s3IdChip], al
-		cmp	al, S3_CHIP_ID_TRIO64	; Trio64 ?  A Trio32 says 0x10
-		jne	relock			; and is rejected on purpose
-
-		mov	al, S3CR_CHIP_ID_EXT	; CR2D, kept for SWAT
-		call	S3ReadCR
-		mov	cs:[s3IdExt], al
-
-		mov	al, S3CR_CHIP_REV	; CR2F, kept for SWAT
-		call	S3ReadCR
-		mov	cs:[s3IdRev], al
-		mov	cs:[s3CursorKind], S3CK_TRIO64
 
 chipFound:
 		ornf	cs:[s3Caps], mask S3CAP_CHIP
@@ -854,7 +940,8 @@ S3ProgramCursor	proc	near
 		call	S3BtProgram
 		jmp	programDone
 s3Cursor:
-		; --- the 86C928 takes the two colours in CR0E and CR0F.
+		; --- the 801/805/928 take the two colours in CR0E and CR0F,
+		; the 864/866/868 there and in the stacks (S3IdentifyChip).
 		cmp	cs:[s3CursorKind], S3CK_TRIO64
 		je	trioColours
 		mov	al, S3CR_CURSOR_FG_OLD
@@ -863,7 +950,8 @@ s3Cursor:
 		mov	al, S3CR_CURSOR_BG_OLD
 		mov	ah, S3_CURSOR_BG_COLOR
 		call	S3WriteCR
-		jmp	coloursSet
+		cmp	cs:[s3CursorKind], S3CK_VISION
+		jne	coloursSet
 
 		; --- Read CR45 for its side effect: "The stack pointers are
 		; reset to 0 by reading the Hardware Graphics Cursor Mode
@@ -1136,7 +1224,8 @@ PSEUDO CODE/STRATEGY:
 
 		s3CursorUsable is the one flag the pointer code tests.  It is
 		cleared before any test runs, and set only when the ini option
-		is true, the chip is a Trio64 or 86C928 with working locks, the chip is in
+		is true, the chip has a cursor the driver can program
+		(S3IdentifyChip) and working locks, the chip is in
 		Enhanced mode, the memory reservation was made and the cursor
 		registers were programmed.  Anything less leaves the software
 		pointer in charge, which is the VGA8 behaviour.

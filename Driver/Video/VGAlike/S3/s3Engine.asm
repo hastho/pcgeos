@@ -116,37 +116,23 @@ S3EngineSetup	proc	near
 		LONG jne done
 		cmp	cs:[modeInfo].VMI_winSize, 64
 		LONG jne done
-		cmp	cs:[modeInfo].VMI_bitsPerPixel, 8
+		cmp	cs:[modeInfo].VMI_bitsPerPixel, S3_BITS_PER_PIXEL
 		LONG jne done
 
 		; --- 3.  family and engine width
 
 		call	S3UnlockRegs
-		mov	al, S3CR_ID_REV			; CR30
-		call	S3ReadCR
-		mov	cs:[s3EngChipId], al
-		andnf	al, 0xF0
-		mov	bl, S3FAM_911
-		cmp	al, 0x80
-		je	haveFamily
-		mov	bl, S3FAM_801
-		cmp	al, 0xA0
-		je	haveFamily
-		mov	bl, S3FAM_928
-		cmp	al, 0x90
-		je	haveFamily
-		cmp	al, 0xB0
-		je	haveFamily
-		mov	bl, S3FAM_LATER			; 864, 964, Trio
-		cmp	al, 0xC0
-		LONG jb	refuse				; not an S3 chip we know
-		cmp	al, 0xE0
-		LONG ja	refuse
-haveFamily:
+		call	S3IdentifyChip			; bl = family
+		LONG jc	refuse				; not an S3 chip we know
 		mov	cs:[s3EngFamily], bl
 
 		mov	ax, cs:[modeInfo].VMI_scanSize
 		mov	cs:[s3EngPitch], ax
+ifdef	S3_BPP16
+		shr	ax, 1				; ax = the width in pixels
+		cmp	bl, S3FAM_911			; the 911/924 engine has no
+		LONG je	refuse				;  2-byte pixels
+endif
 		cmp	bl, S3FAM_911
 		jne	widthCode
 
@@ -183,15 +169,20 @@ widthOK:
 		mov	cs:[s3EngSaved50], al
 		mov	cl, al
 		pop	ax
-		test	cl, 0x30			; not an 8-bit engine set-up ?
+ifdef	S3_BPP16
+		andnf	cl, not S3_CR50_PIXEL_MASK	; 2-byte pixels for the engine
+		ornf	cl, S3_CR50_PIXEL_LENGTH
+else
+		test	cl, S3_CR50_PIXEL_MASK		; not an 8-bit engine set-up ?
 		jnz	refuseFar
+endif
 		andnf	cl, not 0xC1
 		ornf	ah, cl
 		call	S3WriteCR
 
-		; CR50 = 0 means 1024, or 2048 when CR31 bit 1 is set
+		; width 0 means 1024, or 2048 when CR31 bit 1 is set
 
-		tst	ah
+		test	ah, 0xC1			; CR50 bits 7-6 and 0
 		jnz	setSysCfg
 		mov	al, S3CR_MEM_CFG		; CR31
 		call	S3ReadCR
@@ -225,7 +216,7 @@ writeSysCfg:
 		; 1024 (s3init.c writes 7 for 1024 and 3 for the others)
 
 		mov	ax, 0x0003
-		cmp	cs:[s3EngPitch], 1024
+		cmp	cs:[s3EngPitch], 1024 shl S3_PIXEL_SHIFT
 		jne	writeAdvFunc
 		mov	ax, 0x0007
 writeAdvFunc:
@@ -273,6 +264,7 @@ haveLines:
 		ornf	ax, S3_MF_SCISSORS_B
 		out	dx, ax
 		mov	ax, cs:[s3EngPitch]
+		S3ByteToPix	ax
 		dec	ax
 		ornf	ax, S3_MF_SCISSORS_R
 		out	dx, ax
@@ -317,15 +309,15 @@ haveLines:
 		CalcScanLineSrc	ax, dx, ds		; ds:ax -> the line
 		mov	si, ax
 		mov	cx, 32
-		mov	al, S3_PROBE_COLOR1
+		mov	ax, S3_PROBE_COLOR1
 		call	S3EngCompare
 		jne	readBad
 		mov	cx, 32
-		mov	al, S3_PROBE_COLOR2
+		mov	ax, S3_PROBE_COLOR2
 		call	S3EngCompare
 		jne	readBad
 		mov	cx, 16
-		mov	al, S3_PROBE_COLOR1
+		mov	ax, S3_PROBE_COLOR1
 		call	S3EngCompare
 readBad:
 		pop	ds
@@ -380,16 +372,16 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		S3EngCompare
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-SYNOPSIS:	Compare cx bytes at ds:si with al.
+SYNOPSIS:	Compare cx pixels at ds:si with al (ax with 2-byte pixels).
 
 CALLED BY:	INTERNAL
 		S3EngineSetup
 
-PASS:		ds:si	- bytes
+PASS:		ds:si	- pixels
 		cx	- count
-		al	- expected value
+		al	- expected value (ax with 2-byte pixels)
 
-RETURN:		ZF set if all bytes are equal to al
+RETURN:		ZF set if all pixels are equal to it
 		si	- after the bytes
 
 DESTROYED:	cx
@@ -401,12 +393,22 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 S3EngCompare	proc	near
+ifdef	S3_BPP16
+nextPixel:
+		cmp	ds:[si], ax			; 2-byte pixels
+		jne	done
+		inc	si
+		inc	si
+		loop	nextPixel
+		cmp	ax, ax				; ZF = equal
+else
 nextByte:
 		cmp	ds:[si], al
 		jne	done
 		inc	si
 		loop	nextByte
 		cmp	al, al				; ZF = equal
+endif
 done:
 		ret
 S3EngCompare	endp
@@ -750,9 +752,9 @@ useEngine:
 		js	software
 		mov	ax, di
 		div	cs:[s3EngPitch]			; ax = y, dx = x
+		S3ByteToPix	dx
 		mov	bx, ax				; bx = y
-		mov	al, cs:[currentColor]
-		clr	ah
+		S3LoadColor
 		mov	si, ax				; si = colour
 		mov	ax, dx				; ax = x
 		mov	dx, bp				; dx = height
@@ -766,6 +768,7 @@ done:
 S3DrawOptRect	endp
 
 
+ifndef	S3_BPP16	; the bank fast path: VGA8 only (vidcomOutput.asm)
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		S3CalcScanFast
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -902,6 +905,7 @@ done:
 		.leave
 		ret
 S3NoteWinRange	endp
+endif	; not S3_BPP16
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -1187,7 +1191,12 @@ S3EngLineTest	proc	near
 		mov	di, dx
 		dec	dx
 		mov	si, S3_PROBE_LINE_X + 2
+ifdef	S3_BPP16
+		mov	bx, S3_PROBE_COLOR2
+		clr	ax				; draw the first pixel
+else
 		mov	ax, S3_PROBE_COLOR2 shl 8	; draw the first pixel
+endif
 		call	S3EngLine
 		pushf
 		mov	dx, S3_ADDR_MULTIFUNC	; S3EngLine left it idle
@@ -1197,9 +1206,20 @@ S3EngLineTest	proc	near
 		jc	done
 
 		mov	ax, cs:[s3EngLastLine]
-		mov	dx, S3_PROBE_LINE_X
+		mov	dx, S3_PROBE_LINE_X shl S3_PIXEL_SHIFT
 		CalcScanLineSrc	ax, dx, ds	; ds:ax -> (96, L)
 		mov	si, ax
+ifdef	S3_BPP16
+		cmp	{word} ds:[si], S3_PROBE_COLOR1
+		jne	bad
+		cmp	{word} ds:[si+4], S3_PROBE_COLOR2
+		jne	bad
+		mov	ax, ds:[si+2]
+		cmp	ax, S3_PROBE_COLOR2
+		je	good				; the data book
+		cmp	ax, S3_PROBE_COLOR1
+		jne	bad
+else
 		cmp	{byte} ds:[si], S3_PROBE_COLOR1
 		jne	bad
 		cmp	{byte} ds:[si+2], S3_PROBE_COLOR2
@@ -1209,6 +1229,7 @@ S3EngLineTest	proc	near
 		je	good				; the data book
 		cmp	al, S3_PROBE_COLOR1
 		jne	bad
+endif
 		mov	cs:[s3EngLineBias], 1		; 86Box
 good:
 		clc
@@ -1278,10 +1299,18 @@ endm
 S3EngLine	proc	near
 		uses	ax, bx, cx, dx, si, di
 lineCmd		local	word
+ifdef	S3_BPP16
+lineColor	local	word
+else
 lineColor	local	byte
+endif
 lineSkip	local	byte
 		.enter
+ifdef	S3_BPP16
+		mov	ss:[lineColor], bx
+else
 		mov	ss:[lineColor], ah
+endif
 		mov	ss:[lineSkip], al
 		mov	ss:[lineCmd], S3_CMD_LINE_BASE
 
@@ -1402,8 +1431,12 @@ fifo:
 		mov	dx, S3_ADDR_MAJ_AXIS_PCNT
 		out	dx, ax
 		mov	dx, S3_ADDR_FRGD_COLOR
+ifdef	S3_BPP16
+		mov	ax, ss:[lineColor]
+else
 		mov	al, ss:[lineColor]
 		clr	ah
+endif
 		out	dx, ax
 		mov	dx, S3_ADDR_FRGD_MIX
 		mov	ax, S3_FSS_FRGDCOL or S3_MIX_SRC
@@ -1525,8 +1558,7 @@ haveBounds:
 		call	S3EngWait
 		jc	popSoftware
 		mov	dx, S3_ADDR_FRGD_COLOR
-		mov	al, cs:[currentColor]
-		clr	ah
+		S3LoadColor
 		out	dx, ax
 		mov	dx, S3_ADDR_FRGD_MIX
 		mov	ax, S3_FSS_FRGDCOL or S3_MIX_SRC
@@ -1612,7 +1644,7 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 S3DrawLine	proc	far
-		uses	ax, cx, dx, si, di
+		uses	ax, bx, cx, dx, si, di
 		.enter
 		test	cs:[s3EngineUsable], mask S3EO_LINE
 		jz	software
@@ -1624,7 +1656,11 @@ S3DrawLine	proc	far
 		jnz	software
 		tst	cs:[curWinPage]
 		js	software
+ifdef	S3_BPP16
+		mov	bx, cs:[currentColor]
+else
 		mov	ah, cs:[currentColor]
+endif
 		mov	cx, ss:[lineX1]
 		mov	dx, ss:[lineY1]
 		mov	si, ss:[lineX2]
@@ -1691,7 +1727,9 @@ S3EngExpandStart	proc	near
 		out	dx, ax
 		pop	ax
 		push	ax
-		clr	ah
+ifndef	S3_BPP16
+		clr	ah				; 16 bits: ax = the colour
+endif
 		mov	dx, S3_ADDR_FRGD_COLOR
 		out	dx, ax
 		mov	dx, S3_ADDR_FRGD_MIX
@@ -1700,8 +1738,12 @@ S3EngExpandStart	proc	near
 		out	dx, ax
 		pop	ax			; ah = background colour
 		mov	dx, S3_ADDR_BKGD_COLOR
+ifdef	S3_BPP16
+		mov	ax, cs:[s3ExpandBg]	; 16 bits: in a variable
+else
 		mov	al, ah
 		clr	ah
+endif
 		out	dx, ax
 		mov	dx, S3_ADDR_BKGD_MIX
 		mov	ax, di
@@ -1812,7 +1854,11 @@ S3EngExpandTest	proc	near
 		jc	done
 		mov	ax, S3_PROBE_EXPAND_X
 		mov	bp, 1
+ifdef	S3_BPP16
+		mov	dx, S3_PROBE_COLOR1
+else
 		mov	dl, S3_PROBE_COLOR1
+endif
 		mov	di, S3_FSS_FRGDCOL or S3_MIX_SRC
 		call	S3EngExpandStart
 		jc	done
@@ -1822,11 +1868,24 @@ S3EngExpandTest	proc	near
 		call	S3EngExpandEnd
 		jc	done
 		mov	ax, cs:[s3EngLastLine]
-		mov	dx, S3_PROBE_EXPAND_X
+		mov	dx, S3_PROBE_EXPAND_X shl S3_PIXEL_SHIFT
 		CalcScanLineSrc	ax, dx, ds	; ds:ax -> the 16 pixels
 		mov	si, ax
 		mov	ax, 0x8003		; pixels 0, 1, 15: bit 15 - n
 		mov	cx, 16
+ifdef	S3_BPP16
+check:
+		mov	bx, S3_PROBE_COLOR2
+		shr	ax, 1
+		jnc	compare
+		mov	bx, S3_PROBE_COLOR1
+compare:
+		cmp	ds:[si], bx
+		jne	bad
+		inc	si
+		inc	si
+		loop	check
+else
 check:
 		mov	bl, S3_PROBE_COLOR2
 		shr	ax, 1
@@ -1837,6 +1896,7 @@ compare:
 		jne	bad
 		inc	si
 		loop	check
+endif
 		clc
 		jmp	done
 bad:
@@ -1887,14 +1947,22 @@ S3DrawChar	proc	near
 		cmp	cx, S3_EXPAND_MAX_WIDTH
 		ja	software
 		mov	bp, dx			; bp = lines
+ifdef	S3_BPP16
+		mov	dx, cs:[currentColor]
+else
 		mov	dl, cs:[currentColor]
+endif
 		;
 		; The characters of a string share colour and mixes: after
 		; the first one, only position, size and command change.
 		;
 		tst	cs:[s3CharState]
 		jz	fullSetup
+ifdef	S3_BPP16
+		cmp	dx, cs:[s3CharColor]
+else
 		cmp	dl, cs:[s3CharColor]
+endif
 		jne	fullSetup
 		call	S3EngWaitIdle
 		jc	done
@@ -1921,7 +1989,11 @@ fullSetup:
 		mov	di, S3_FSS_FRGDCOL or S3_MIX_SRC
 		call	S3EngExpandStart
 		jc	done
+ifdef	S3_BPP16
+		mov	cs:[s3CharColor], dx
+else
 		mov	cs:[s3CharColor], dl
+endif
 		mov	cs:[s3CharState], 1
 sendData:
 		add	si, offset CD_data
@@ -2060,10 +2132,15 @@ large:
 		push	ax
 		mov	ax, di
 		div	cs:[s3EngPitch]		; ax = y, dx = x
+		S3ByteToPix	dx
 		mov	bx, ax			; bx = y
 		mov	ax, dx			; ax = x
 		pop	di			; di = mix
+ifdef	S3_BPP16
+		mov	dx, cs:[currentColor]
+else
 		mov	dl, cs:[currentColor]
+endif
 		call	S3EngExpandStart	; cx = width, bp = lines
 		jc	done
 		xchg	ax, cx			; cl = x, ax = width
@@ -2150,8 +2227,8 @@ S3GetMix	endp
 
 S3MixOfMode	proc	near			; bx = MixMode
 		mov	al, cs:[s3MixTable][bx]
-		tst	al
-		jz	software
+		cmp	al, S3_MIX_SOFTWARE
+		je	software
 		clr	ah
 		ornf	ax, S3_FSS_FRGDCOL
 		clc
@@ -2164,7 +2241,14 @@ S3MixOfMode	endp
 	; the engine mix for each MixMode, as drawModeTable lists them;
 	; 0: the CPU draws (GR_INVERT maps each colour through NOTtable,
 	; which no engine mix can do; engine mix 0, NOT screen, is not it)
+ifdef	S3_BPP16
+	; GR_INVERT is NOT of the pixel in 64K colours (ModeINVERT in
+	; vga16Output.asm): the engine mix 0, not the current [DS]
 s3MixTable	byte	0x01, 0x07, 0x03, 0x0C, 0x00, 0x05, 0x02, 0x0B
+else
+	; GR_INVERT goes through NOTtable in 256 colours: the CPU does it
+s3MixTable	byte	0x01, 0x07, 0x03, 0x0C, S3_MIX_SOFTWARE, 0x05, 0x02, 0x0B
+endif
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -2219,7 +2303,12 @@ findBit:
 haveBit:
 		mov	ax, S3_FSS_FRGDCOL or S3_MIX_SRC or \
 				(S3_MIX_SRC shl 8)
+ifdef	S3_BPP16
+		clr	dx				; black on white
+		mov	cs:[s3ExpandBg], 0xffff
+else
 		mov	dx, C_BLACK or (C_WHITE shl 8)
+endif
 		tst	cs:[bmFilled]
 		jz	haveMix
 		push	bx
@@ -2228,7 +2317,11 @@ haveBit:
 		call	S3MixOfMode		; ax = mix
 		pop	bx
 		jc	software
+ifdef	S3_BPP16
+		mov	dx, cs:[currentColor]
+else
 		mov	dl, cs:[currentColor]
+endif
 haveMix:
 		push	di			; the first pixel
 		push	cx			; the pixels
@@ -2240,6 +2333,7 @@ haveMix:
 		js	noPosition
 		mov	ax, di
 		div	cs:[s3EngPitch]		; ax = y, dx = x
+		S3ByteToPix	dx
 		mov	bx, ax			; bx = y
 		mov	ax, dx			; ax = x
 		pop	dx			; dl, dh = colours
@@ -2251,6 +2345,9 @@ haveMix:
 		pop	di			; di = the first pixel
 		jc	done
 		add	di, bp			; di = after the last pixel
+ifdef	S3_BPP16
+		add	di, bp			; 2 bytes a pixel
+endif
 		mov	cl, bl
 		add	bp, 15
 		shr	bp, 1

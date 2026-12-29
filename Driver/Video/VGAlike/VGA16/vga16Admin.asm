@@ -234,7 +234,11 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 VidTestVGA16	proc	near
+ifdef S3_HW_POINTER
+		mov	ax, VM_640x480_16		; the S3 build: VESA mode number
+else
 		mov	ax, VD_VESA_640x480_16
+endif
 		call	VidTestVESA
 		ret
 VidTestVGA16	endp
@@ -263,7 +267,11 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 VidTestSVGA16	proc	near
+ifdef S3_HW_POINTER
+		mov	ax, VM_800x600_16		; the S3 build: VESA mode number
+else
 		mov	ax, VD_VESA_800x600_16
+endif
 		call	VidTestVESA
 		ret
 VidTestSVGA16	endp
@@ -292,7 +300,11 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 VidTestUVGA16	proc	near
+ifdef S3_HW_POINTER
+		mov	ax, VM_1Kx768_16		; the S3 build: VESA mode number
+else
 		mov	ax, VD_VESA_1Kx768_16
+endif
 		call	VidTestVESA
 		ret
 VidTestUVGA16	endp
@@ -320,11 +332,16 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 VidTestHVGA16	proc	near
+ifdef S3_HW_POINTER
+		mov	ax, VM_1280x1K_16		; the S3 build: VESA mode number
+else
 		mov	ax, VD_VESA_1280x1K_16	
+endif
 		call	VidTestVESA
 		ret
 VidTestHVGA16	endp
 
+ifndef S3_HW_POINTER
 VidTestVESA_640x350_16	proc	near
 		mov	ax, VD_VESA_640x350_16
 		call	VidTestVESA
@@ -516,6 +533,7 @@ VidTestVESA_DPI120_16	proc	near
 		call	VidTestVESA
 		ret
 VidTestVESA_DPI120_16	endp
+endif	; not S3_HW_POINTER
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -546,6 +564,62 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 
+ifdef S3_HW_POINTER
+	;
+	; The S3 build (S316) looks for the standard VESA mode number in the
+	; BIOS mode list, as VGA8 does, and checks that the mode has 16 bits
+	; per pixel.  The search through every mode number below would take
+	; a 386 seconds, and there is no Basebox host here.
+	;
+VidTestVESA	proc	near
+		uses	di, bx, cx
+		.enter
+		push	es
+		mov	ss:[vesaMode], ax	; save it
+		mov	ax, size VESAInfoBlock + size VESAModeInfo
+		mov	cx, ALLOC_FIXED
+		call	MemAlloc
+		mov	es, ax
+		clr	di			; es:di -> VESAInfoBlock
+		mov	ax, VESA_BIOS_EXT shl 8 or VESA_GET_SVGA_INFO
+		push	bx			; some VBE 1.0 BIOSes do not
+		int	VIDEO_BIOS		;  keep bx, which holds the
+		pop	bx			;  block handle
+		cmp	ax, VESA_BIOS_EXT	; is this a VESA board ?
+		jne	notPresent
+		cmp	{word} es:[di].VIB_sig, 'VE'
+		jne	notPresent
+		cmp	{word} es:[di].VIB_sig[2], 'SA'
+		jne	notPresent
+		les	di, es:[di].VIB_modes	; es:di -> mode list
+		mov	ax, ss:[vesaMode]	; mode to look for
+checkLoop:
+		cmp	{word} es:[di], 0xffff	; end of the list ?
+		je	notPresent
+		scasw
+		jne	checkLoop
+		call	MemDerefES
+		mov	di, size VESAInfoBlock	; es:di -> VESAModeInfo
+		mov	cx, ax			; cx = mode number
+		mov	ax, VESA_BIOS_EXT shl 8 or VESA_GET_MODE_INFO
+		push	bx
+		int	VIDEO_BIOS
+		pop	bx
+		test	es:[di].VMI_modeAttr, mask VMA_SUPPORTED
+		jz	notPresent
+		cmp	es:[di].VMI_bitsPerPixel, 16
+		jne	notPresent
+		mov	ax, DP_PRESENT
+done:
+		call	MemFree			; bx = block handle
+		pop	es
+		.leave
+		ret
+notPresent:
+		mov	ax, DP_NOT_PRESENT
+		jmp	done
+VidTestVESA	endp
+else	; not S3_HW_POINTER
 VidTestVESA	proc	near
 		uses	di, bx, cx
 		.enter
@@ -696,6 +770,7 @@ notPresent::
 		mov	ax, DP_NOT_PRESENT	; 
 		jmp	done
 VidTestVESA	endp
+endif	; not S3_HW_POINTER
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -765,6 +840,7 @@ endif ; ALLOW_BIG_MOUSE_POINTER
 		; just use the BIOS extension
 
 if not NT_DRIVER
+ifndef S3_HW_POINTER
 		mov	bx, ss:[hostIfVersion] 	; mode number, clear memory
 		cmp	bx, REQUIRED_HOSTIF_VIDEO_API
 		jb	regularSetup
@@ -824,10 +900,14 @@ setResolution:
 
 		jmp	commonSetup
 regularSetup:
+endif	; not S3_HW_POINTER
 		mov	ah, VESA_BIOS_EXT
 		mov	al, VESA_SET_MODE
 		mov	bx, ss:[vesaMode] 	; mode number, clear memory
 		int	VIDEO_BIOS
+ifdef S3_HW_POINTER
+		mov	bx, ss:[vesaMode]	; not every BIOS keeps bx
+endif
 
 commonSetup:
 		mov	ss:[winBankSet], -1	; window positions unknown

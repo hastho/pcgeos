@@ -26,11 +26,17 @@ DESCRIPTION:
 ===============================================================================
 
 The S3 driver renders 8-bit VESA modes exactly the way the VGA8 driver does,
-and adds the S3 hardware cursor on top of that: the Trio64 (86C764) and
-86C928 cursor, or the cursor of the Bt485 RAMDAC on an 86C928 card
-(section 7.7).  Everything the
-hardware does not cover, every card the driver does not recognise, and every
-feature that has not been checked, stays on the existing VGA8 software paths.
+and adds the S3 2D engine (section 8) and the S3 hardware cursor (section 7)
+on top of that.  The S316 driver does the same for 16-bit (64K-colour) modes
+on top of VGA16 (section 11).  Both cover the S3 chips from the 86C911 to the
+Trio64V2, the chips of the XFree86 3.3 S3 server; section 11 lists them.
+Everything the hardware does not cover, every card the driver does not
+recognise (the ViRGE chips too), and every feature that has not been checked,
+stays on the existing VGA8 or VGA16 software paths.
+
+Sections 1 to 9 were written for the first version (Trio64 and 86C928
+cursor, no engine).  Where they say less than section 11, section 11 is
+the current state.
 
 Scope, deliberately:
 
@@ -1445,7 +1451,12 @@ focus, so interactive testing has to leave the window alone between moves.
 10. Known limits
 ===============================================================================
 
-  - 8 bits per pixel only, and only the modes VGA8 supports.
+  - S3.GEO: 8 bits per pixel, the modes VGA8 supports.  S316.GEO: 16 bits
+    per pixel, 640x480 to 1280x1024, no hardware cursor (section 11).
+  - The 964 and 968 get no hardware cursor (external RAMDAC, section 11).
+  - VGA16 reads wrong pixels back on a scan line that crosses a 64 KiB window
+    boundary (GrGetBitmap, seen as GeoTach dumps at 640x480 and 1280x1024).
+    The screen is right.  The old VGA16 does the same; it is not fixed.
   - The engine does solid fills and screen copies only (section 8.3).
   - On a 86C911/924 the engine works only in modes with pitch 1024.  The
     Orchid 911 BIOS sets 800x600 with pitch 800, so it gets no engine there.
@@ -1467,3 +1478,102 @@ focus, so interactive testing has to leave the window alone between moves.
   - Nothing here has been checked against the S3 documentation directly: the
     register values in this driver come from the emulator that this project can
     actually run.  Section 7.6 lists what that leaves open.
+
+
+===============================================================================
+11. Chips, and the 64K-colour driver (S316)
+===============================================================================
+
+11.1 Which chips, and what each one gets
+
+S3IdentifyChip (s3HW.asm) reads CR30 and, for CR30 = E1h, the device ID in
+CR2D:CR2E.  Both the engine set-up and the cursor check use it.  The table
+follows the XFree86 3.3 S3 server (regs3.h).  The ViRGE chips also give
+CR30 = E1h, but their engine is a different one: their IDs (5631h, 883Dh,
+8A01h, ...) are not in the table, so they get neither engine nor cursor.
+
+	chip		CR30	CR2D:2E	engine	cursor colours	86Box card
+	86C911/924	8x	-	1024 only  none		911, 924
+	86C801/805	Ax	-	yes	CR0E/CR0F	801, 805
+	86C928		9x, Bx	-	yes	CR0E/CR0F, or	928, mercury,
+							Bt485 (7.7)	928pci
+	Vision864	Cx	-	yes	both (VISION)	864
+	Vision964	Dx	-	yes	none		964
+	Trio32		E1	8810	yes	CR4A/CR4B	trio32
+	Trio64/64V+	E1	8811	yes	CR4A/CR4B	trio64, trio64vp
+	Aurora64V+	E1	8812	yes	CR4A/CR4B	(not emulated)
+	Trio64UV+	E1	8814	yes	CR4A/CR4B	(not emulated)
+	Vision866/868	E1	8880/8890 yes	both (VISION)	868
+	Vision968	E1	88F0	yes	none		968
+	Trio64V2	E1	8901	yes	CR4A/CR4B	trio64v2
+	ViRGE		E1	5631...	no	none		virge
+
+Cursor colours: 86Box takes them from CR0E/CR0F on the 864/866/868 in 256
+colours, and from the stacks on the Trio chips.  S3CK_VISION writes both:
+CR0E/CR0F are the text cursor position in VGA and do nothing in a graphics
+mode.  The 964 and 968 draw through an external RAMDAC (86Box: Bt485 on the
+miro 964, IBM RGB528 on the 968 cards), which the driver cannot identify.
+
+11.2 Test results (86Box 6.0, 2026-12-29)
+
+  - GeoTach check pictures 1 and 2, 1024x768: S3 (256 colours) and S316 (64K
+    colours) give the same pixels as the software drivers on all 13 cards
+    from 801 to 928pci.
+  - Swat, s3HardwareCursor = true, 1024x768x256: s3CursorUsable = 1 with the
+    expected kind on 801, 805, 928, 928pci (CR0E/CR0F), mercury (Bt485),
+    864, 868 (VISION), trio32, trio64, trio64vp, trio64v2 (stacks); 0 on
+    964, 968 and the ViRGE.  The pointer looks the same on all of them.
+    The ViRGE also has no engine and shows a correct software desktop.
+  - 911: no engine at 800x600 (pitch 800), as before; no 1024x768 mode.
+
+11.3 S316: the 64K-colour driver
+
+S316 is the VGA16 source set plus the S3 files, with S3_BPP16 set.  It is
+built like S3 on VGA8: VGA16 has the same hooks under ifdef S3_ENGINE
+(DrawOptRect, DrawSpecialRect, FastCharCommon, BltSimpleLine, FillBWScan).
+There is no 15-bit driver: every BIOS in 86Box that has a 15-bit mode has
+the same size in 16 bits.
+
+The engine needs these changes for 2-byte pixels [DS, XFree86 s3init.c]:
+
+  - CR50 bits 5-4 = 01b (2-byte pixels).  The width code counts pixels, so
+    the pitch in bytes is halved for the table; ADVFUNC_CNTL = 7 only for a
+    pitch of 1024 pixels.
+  - Colours are words; FRGD_COLOR and BKGD_COLOR take the 16-bit value.
+  - x from a byte offset is shifted right by 1 (S3ByteToPix).
+  - GR_INVERT is NOT of the pixel in VGA16, so it is engine mix 0 there.  In
+    256 colours it goes through a table and stays in software.
+  - The 86C911/924 engine has no 2-byte pixels: no engine.
+  - S3CalcScanFast (the 8-bit window shortcut) is left out.
+
+The hardware cursor is not in S316 yet: VGA16 has no cursor hooks, and the
+cursor colours for 16 bits differ by chip.  s3HardwareCursor is ignored.
+
+Modes: 111h (640x480), 114h (800x600), 117h (1024x768) and 11Ah
+(1280x1024), as the BIOS has them.  The 928 BIOSes have no 114h.
+
+Check pictures at 640x480, 800x600, 1024x768 and 1280x1024 give the same
+pixels as the old VGA16, except the scan lines that cross a window
+boundary, which GrGetBitmap reads wrong in both (section 10).
+
+11.4 The VGA16 window cache
+
+VGA16 now keeps the position set last for each window (VESASetBank,
+vga16Utils.asm), as VGA8 does (section 8.7).  VESASetBank keeps the flags
+across the BIOS call (pushf/popf): without that, the check pictures at
+800x600 and 1280x1024 differed from the old VGA16.  The right-to-left
+copies (Blt2Over*RS, vga16Raster.asm) call the window routines with DF
+set in the middle of a copy, so DF is the likely cause.
+
+11.5 Speed (GeoTach, NC, 1024x768x64K, test size C, overall RPM / C24)
+
+	card		machine		old VGA16  VGA16+cache  S316
+	trio64		486DX2-66 VLB	40.7	   44.0		73.9
+	868		Pentium 100 PCI	65.3	   71.9		145.2
+	trio64v2	Pentium 100 PCI	-	   -		138.0
+	928pci		Pentium 100 PCI	69.5	   81.5		146-180
+
+The 928pci numbers vary by up to a factor of 2 per test between runs in
+86Box; the others vary by a few percent.  S3 in 256 colours on the same
+card takes 10-20% less time than S316 (the RPM of the two depths are not
+comparable: C8 and C24 have different reference values).

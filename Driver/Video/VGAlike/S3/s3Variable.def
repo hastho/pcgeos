@@ -32,7 +32,11 @@ DESCRIPTION:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 
+ifdef	S3_BPP16
+include vga16Variable.def	; the 64K-colour driver (S316)
+else
 include vga8Variable.def
+endif
 
 ;----------------------------------------------------------------------------
 ;	S3 chip state
@@ -62,9 +66,8 @@ s3IniValue	byte	S3_INI_VALUE_SIZE dup (?)
 ; Copies of the identification registers, kept for SWAT.
 s3IdExt		byte	?	; CR2D
 s3IdChip	byte	?	; CR2E
-s3IdRev		byte	?	; CR2F
 s3IdRev2	byte	?	; CR30
-s3CursorKind	byte	?	; S3CK_TRIO64 or S3CK_928, set by S3CheckChip
+s3CursorKind	byte	?	; S3CK_xxx, set by S3CheckChip
 
 ; Register locks as they were found, kept for SWAT only.  They are not written
 ; back: CR30 and higher cannot be read until the chip is unlocked [DS], so a
@@ -136,7 +139,6 @@ s3EngSaved	byte	?	; nonzero: S3EngineSetup changed CR40 and CR50
 s3EngFamily	byte	?	; S3FAM_ value
 s3ExpandCmd	word	?	; GE_CMD of a colour expansion, with the byte
 				; order S3EngExpandTest found
-s3EngChipId	byte	?	; CR30 as read by S3EngineSetup
 s3EngSaved40	byte	?	; CR40 before S3EngineSetup
 s3EngSaved50	byte	?	; CR50 before S3EngineSetup
 s3EngPitch	word	?	; engine and display pitch, pixels = bytes
@@ -149,7 +151,12 @@ s3LineBatch	byte	0	; nonzero: S3Polyline draws a batch of lines,
 s3CharState	byte	?	; nonzero: the engine still has the colour,
 				;  mixes and PIX_CNTL of S3DrawChar; the next
 				;  S3EngWait puts PIX_CNTL back
+ifdef	S3_BPP16
+s3CharColor	word	?	; the colour S3DrawChar loaded
+s3ExpandBg	word	?	; S3EngExpandStart: the background colour
+else
 s3CharColor	byte	?	; the colour S3DrawChar loaded
+endif
 s3LineDDA	fptr.far ?	; VidLineDDA in the locked VideoLine: VidPolygon
 				;  calls it without ResourceCallInt
 s3WinPage	word	?	; bank whose whole lines are known; S3EngineSetup

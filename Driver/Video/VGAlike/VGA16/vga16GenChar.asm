@@ -295,6 +295,17 @@ REVISION HISTORY:
 
 
 FastCharCommon	label	near
+ifdef	S3_ENGINE
+	; The S3 engine expands the glyph bits itself, if it may.  Carry
+	; set: the CPU draws the character.
+	test	cs:[s3EngineUsable], mask S3EO_EXPAND
+	jz	FCC_software
+	call	S3DrawChar
+	jc	FCC_software
+	pop	ax			;ax <- new x position
+	jmp	PSL_afterDraw
+FCC_software:
+endif
 	mov	bp,ax			;save left
 	;
 	; set up segment registers

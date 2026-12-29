@@ -23,6 +23,16 @@ DESCRIPTION:
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 
 	; these are the device enums
+	; The S3 64K-colour driver (S316) has only the modes that S3 BIOSes
+	; offer, under its own names, so that the device list in Preferences
+	; shows which driver a line selects.
+
+ifdef S3_HW_POINTER
+VD_VESA_640x480_16              enum    VideoDevice, 0
+VD_VESA_800x600_16              enum    VideoDevice
+VD_VESA_1Kx768_16               enum    VideoDevice
+VD_VESA_1280x1K_16              enum    VideoDevice
+else
 VD_VESA_640x480_16              enum    VideoDevice, 0
 VD_VESA_800x600_16              enum    VideoDevice
 ifndef PRODUCT_WIN_DEMO
@@ -68,6 +78,7 @@ VD_VESA_DPI96_16             	 enum    VideoDevice
 VD_VESA_DPI120_16             	 enum    VideoDevice
 
 endif
+endif
 
         ; the first thing in the segment is the DriverExtendedInfoTable
 	; structure
@@ -80,6 +91,19 @@ DriverExtendedInfoTable <
 
 
 	; this is the table of near pointers to the device strings
+ifdef S3_HW_POINTER
+VGA16StringTable lptr.char \
+			VGAString,                      ; VD_VESA_640x480_16
+			SVGAString,                     ; VD_VESA_800x600_16
+			UVGAString,                     ; VD_VESA_1Kx768_16
+			HVGAString,                     ; VD_VESA_1280x1K_16
+			0				; table terminator
+
+LocalDefString VGAString <"S3 Accelerated SuperVGA: 640x480 64K-color",0>
+LocalDefString SVGAString <"S3 Accelerated SuperVGA: 800x600 64K-color",0>
+LocalDefString UVGAString <"S3 Accelerated SuperVGA: 1024x768 64K-color",0>
+LocalDefString HVGAString <"S3 Accelerated SuperVGA: 1280x1024 64K-color",0>
+else
 VGA16StringTable lptr.char \
 			VGAString,                      ; VD_VESA_640x480_16
 			SVGAString,                     ; VD_VESA_800x600_16
@@ -167,4 +191,5 @@ LocalDefString VGA72DPIString <"Basebox: 72 DPI 64K-color",0>
 LocalDefString VGA96DPIString <"Basebox: 96 DPI 64K-color",0>
 LocalDefString VGA120DPIString <"Basebox: 120 DPI 64K-color",0>
 endif
+endif	; S3_HW_POINTER
    

@@ -74,6 +74,16 @@ NMEM <.assert		((offset writeWindow) +1) eq (offset readWindow) >
 BltSimpleLine	proc	near
 		uses	ds
 		.enter
+ifdef	S3_ENGINE
+		; The S3 engine copies the line part, if it may.  It
+		; returns carry set when the CPU has to copy it.
+
+		test	ss:[s3EngineUsable], mask S3EO_BLT ; dgroup is ss here
+		jz	S3BltSoftware
+		call	S3BltLine
+		LONG jnc	S3BltDone
+S3BltSoftware:
+endif
 		mov	ss:[bltOffset], 0
 		mov	ss:[bltOffsetSrc], 0
 
@@ -153,6 +163,9 @@ bltEnd		label near
 		PrevScan	di, ax
 		mov	ax, ss:[bltOffsetSrc]
 		PrevScanSrc	si, ax
+ifdef	S3_ENGINE
+S3BltDone:
+endif
 		.leave
 		ret
 
@@ -1663,6 +1676,16 @@ fillPutCommon	label	near
 		jae	doPartial
 
 notPartial:
+ifdef	S3_ENGINE
+		; The S3 engine draws a line without a draw mask.
+		test	ss:[s3EngineUsable], mask S3EO_EXPAND
+		jz	monoSoftware
+		tst	bh
+		jnz	monoSoftware
+		call	S3MonoScan
+		jnc	done
+monoSoftware:
+endif
 		mov	ah, ss:lineMask		; draw mask to use
 		tst	bh
 		jz	noDrawMask1

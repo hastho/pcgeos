@@ -37,9 +37,14 @@ DESCRIPTION:
 
 ; The whole driver is the VGA8 8-bit VESA driver plus S3 hardware, so start
 ; from the VGA8 constants (driver type flags, VESA structures, VESA BIOS
-; function numbers, cursor size).
+; function numbers, cursor size).  The 64K-colour driver (S316) defines
+; S3_BPP16 and starts from the VGA16 constants instead.
 
+ifdef	S3_BPP16
+include vga16Constant.def
+else
 include vga8Constant.def
+endif
 
 ;----------------------------------------------------------------------------
 ;	Feature switch
@@ -140,7 +145,6 @@ S3_CURSOR_PAT_MASK	=	0x3F
 ;	readability, not facts to test against.
 ;----------------------------------------------------------------------------
 
-S3_CHIP_ID_TRIO64	=	0x11	; CR2E for the Trio64 [DS]
 S3_ID_REV_FAMILY_MASK	=	0xF0	; the chip ID field of CR30; bits 3-0
 					; are "REVISION STATUS" [DS]
 S3_ID_REV_FAMILY_TRIO	=	0xE0	; CR30 chip ID field, Trio32/Trio64.
@@ -154,6 +158,9 @@ S3CK_TRIO64		=	0	; S3 cursor, colours in the CR4A/CR4B stacks
 S3CK_928		=	1	; S3 cursor, colours in CR0E and CR0F
 S3CK_BT485		=	2	; the cursor of a Bt485 RAMDAC (86C928 with
 					; CR55 bit 5 or 3 set by the BIOS)
+S3CK_VISION		=	3	; S3 cursor, colours in CR0E and CR0F and
+					; in the stacks (864, 866, 868)
+S3CK_NONE		=	0xFF	; no cursor the driver can program
 
 ;----------------------------------------------------------------------------
 ;	The Bt485 RAMDAC cursor (XFree86 3.3.6 s3BtCursor.c and s3Bt485.h,
@@ -725,10 +732,64 @@ S3FAM_801		=	2	; 86C801, 86C805 (CR30 Axh)
 S3FAM_928		=	3	; 86C928 (CR30 9xh, Bxh)
 S3FAM_LATER		=	4	; 864, 964, 868, 968, Trio (CR30 Cxh-Exh)
 
+ifdef	S3_BPP16
+S3_PROBE_COLOR1		=	0xA55A	; colours of the engine probe
+S3_PROBE_COLOR2		=	0x5AA5
+else
 S3_PROBE_COLOR1		=	0x5A	; colours of the engine probe
 S3_PROBE_COLOR2		=	0xA5
+endif
 S3_PROBE_LINE_X		=	96	; the line test: (96,L-1) to (98,L)
 S3_PROBE_EXPAND_X	=	112	; the expansion test: 16 pixels
+
+;----------------------------------------------------------------------------
+;	Pixel size
+;
+;	The 256-colour driver has 1-byte pixels, the 64K-colour driver
+;	(S316, S3_BPP16) 2-byte pixels.  The engine counts in pixels, video
+;	RAM addresses count in bytes, and the engine colour registers take
+;	the whole pixel value [DS].  CR50 bits 5-4 give the engine pixel
+;	length: 00 one byte, 01 two bytes [DS].
+;----------------------------------------------------------------------------
+
+ifdef	S3_BPP16
+S3_BITS_PER_PIXEL	=	16
+S3_PIXEL_SHIFT		=	1	; bytes = pixels shl S3_PIXEL_SHIFT
+S3_CR50_PIXEL_LENGTH	=	0x10	; CR50 bits 5-4: 2-byte pixels [DS]
+else
+S3_BITS_PER_PIXEL	=	8
+S3_PIXEL_SHIFT		=	0
+S3_CR50_PIXEL_LENGTH	=	0x00	; CR50 bits 5-4: 1-byte pixels [DS]
+endif
+S3_CR50_PIXEL_MASK	=	0x30
+
+; S3ByteToPix reg: a byte count or offset in a line -> pixels
+S3ByteToPix	macro	reg
+ifdef	S3_BPP16
+		shr	reg, 1
+endif
+endm
+
+; S3PixToByte reg: pixels -> a byte count or offset in a line
+S3PixToByte	macro	reg
+ifdef	S3_BPP16
+		shl	reg, 1
+endif
+endm
+
+; S3LoadColor: ax = the current colour as an engine colour
+S3LoadColor	macro
+ifdef	S3_BPP16
+		mov	ax, cs:[currentColor]
+else
+		mov	al, cs:[currentColor]
+		clr	ah
+endif
+endm
+
+; The mix table marks the mix modes that the engine cannot do with this
+; value (S3MixOfMode)
+S3_MIX_SOFTWARE		=	0xFF
 S3_FBF_KERN_SORTED	=	0x20	; FontBufFlags bit 5: a kernel of the
 					;  max campaign sorted the kerning
 					;  pairs (FBF_KERN_SORTED in its
