@@ -46,7 +46,7 @@
 
   /* This definition is mandatory for each file component! */
   EXPORT_FUNC
-  const TFileFrame  TT_Null_FileFrame = { NULL, 0 };
+  const TFileFrame  TT_Null_FileFrame = { NULL, 0, FALSE };
 
 /* It has proven useful to do some bounds checks during development phase. */
 /* They should probably be undefined for speed reasons in a later release. */
@@ -69,10 +69,23 @@
   typedef struct TStream_Rec_  TStream_Rec;
   typedef TStream_Rec*         PStream_Rec;
 
+  /* The stream reads the file in aligned pieces of STREAM_BUF_SIZE    */
+  /* bytes and keeps its own position.  A glyph needs many small reads  */
+  /* and seeks; each one would otherwise be a DOS call, and a disk      */
+  /* access when DOS does not have the sector.  A frame that fits into  */
+  /* the buffer points into it and needs no memory block.               */
+
+#define STREAM_BUF_SIZE   2048
+#define STREAM_BUF_ALIGN  512
+
   struct  TStream_Rec_
   {
     FileHandle  file;                    /* file handle                      */
     Long        size;                    /* stream size in file              */
+    Long        pos;                     /* current position in the stream   */
+    Long        bufStart;                /* file position of buf[0]          */
+    UShort      bufLen;                  /* valid bytes in buf               */
+    Byte        buf[STREAM_BUF_SIZE];
   };
 
   /* We support embedded TrueType files by allowing them to be       */
@@ -101,6 +114,56 @@
 
 #define STREAM_VARS  stream,
 #define STREAM_VAR   stream
+
+
+  /* Read the aligned piece of the file that holds position pos into  */
+  /* the buffer.  Returns FALSE if the file cannot be read.             */
+
+  static Bool  Stream_Fill( PStream_Rec  rec, Long  pos )
+  {
+    Long    start = pos & ~(Long)( STREAM_BUF_ALIGN - 1 );
+    Long    rest  = rec->size - start;
+    UShort  len   = ( rest < STREAM_BUF_SIZE ) ? (UShort)rest : STREAM_BUF_SIZE;
+
+
+    rec->bufLen = 0;
+    FilePos( rec->file, start, FILE_POS_START );
+    if ( FileRead( rec->file, rec->buf, len, FALSE ) != len )
+      return FALSE;
+
+    rec->bufStart = start;
+    rec->bufLen   = len;
+    return TRUE;
+  }
+
+
+  /* Let the frame point into the buffer, if the size bytes at the     */
+  /* current position fit into it.  Returns TRUE if it does.            */
+
+  static Bool  Stream_Borrow( PStream_Rec  rec, TFileFrame*  frame, Short  size )
+  {
+    Long  offset = rec->pos - rec->bufStart;
+
+
+    if ( size <= 0 || size > STREAM_BUF_SIZE - STREAM_BUF_ALIGN )
+      return FALSE;
+
+    if ( offset < 0 || offset + size > rec->bufLen )
+    {
+      if ( !Stream_Fill( rec, rec->pos ) )
+        return FALSE;
+      offset = rec->pos - rec->bufStart;
+      if ( offset + size > rec->bufLen )
+        return FALSE;
+    }
+
+    frame->address  = rec->buf + (UShort)offset;
+    frame->cursor   = frame->address;
+    frame->borrowed = TRUE;
+    rec->pos       += size;
+    return TRUE;
+  }
+
 
 
 
@@ -133,6 +196,9 @@
 
     if ( CUR_Frame.address != NULL )
       return TT_Err_Nested_Frame_Access;
+
+    if ( Stream_Borrow( CUR_Stream, frame, size ) )
+      return TT_Err_Ok;
 
     if ( ALLOC( CUR_Frame.address, size ) )
       return error;
@@ -189,12 +255,15 @@
     if ( CUR_Frame.address != NULL )
       return TT_Err_Nested_Frame_Access;
 
-    if ( ALLOC( CUR_Frame.address, size ) )
-      return error;
-
-    readBytes = CUR_Stream->size - TT_File_Pos( STREAM_VAR );
+    readBytes = CUR_Stream->size - CUR_Stream->pos;
     if ( size > readBytes )
       size = readBytes;
+
+    if ( Stream_Borrow( CUR_Stream, frame, size ) )
+      return TT_Err_Ok;
+
+    if ( ALLOC( CUR_Frame.address, size ) )
+      return error;
 
     error = TT_Read_File( STREAM_VARS (void*)CUR_Frame.address, size );
     if ( error )
@@ -225,7 +294,13 @@
     if ( CUR_Frame.address == NULL )
       return TT_Err_Nested_Frame_Access;
 
-    FREE( CUR_Frame.address );
+    if ( CUR_Frame.borrowed )
+    {
+      CUR_Frame.address  = NULL;
+      CUR_Frame.borrowed = FALSE;
+    }
+    else
+      FREE( CUR_Frame.address );
     CUR_Frame.cursor = NULL;
 
     return TT_Err_Ok;
@@ -281,7 +356,10 @@ TT_Error TT_Open_Stream( const FileHandle file,
     goto Fail;
   }
 
-  stream_rec->size = FileSize( file );
+  stream_rec->size     = FileSize( file );
+  stream_rec->pos      = 0;
+  stream_rec->bufStart = 0;
+  stream_rec->bufLen   = 0;
 
 #ifndef TT_CONFIG_OPTION_THREAD_SAFE
   CUR_Stream = stream_rec;
@@ -333,110 +411,90 @@ Fail:
   EXPORT_FUNC
   TT_Error  TT_Seek_File( STREAM_ARGS Long  position )
   {
-    FilePos( CUR_Stream->file, position, FILE_POS_START );
-    if ( ThreadGetError() != NO_ERROR_RETURNED )  
+    if ( position < 0 || position > CUR_Stream->size )
       return TT_Err_Invalid_File_Offset;
 
+    CUR_Stream->pos = position;
     return TT_Err_Ok;
   }
 
 
-/*******************************************************************
- *
- *  Function    : TT_Skip_File
- *
- *  Description : Skips forward the file cursor.
- *
- *  Input  :  distance    number of bytes to skip
- *
- *  Output :  see TT_Seek_File()
- *
- ******************************************************************/
 
   EXPORT_FUNC
   TT_Error  TT_Skip_File( STREAM_ARGS Long  distance )
   {
-    FilePos( CUR_Stream->file, distance, FILE_POS_RELATIVE );
-    if ( ThreadGetError() != NO_ERROR_RETURNED )
-      return TT_Err_Invalid_File_Offset;
-
-    return TT_Err_Ok;
+    return TT_Seek_File( STREAM_VARS CUR_Stream->pos + distance );
   }
 
 
-/*******************************************************************
- *
- *  Function    : TT_Read_File
- *
- *  Description : Reads a chunk of the file and copies it to memory.
- *
- *  Input  :  buffer    target buffer
- *            count     length in bytes to read
- *
- *  Output :  SUCCESS on success.  FAILURE if out of range.
- *
- ******************************************************************/
 
   EXPORT_FUNC
   TT_Error  TT_Read_File( STREAM_ARGS void*  buffer, Short  count )
   {
-    if ( FileRead( CUR_Stream->file, buffer, count, FALSE ) != count )
+    PStream_Rec  rec = CUR_Stream;
+    Byte*        dest = (Byte*)buffer;
+    Long         offset;
+    UShort       chunk;
+
+
+    if ( count < 0 || rec->pos + count > rec->size )
       return TT_Err_Invalid_File_Read;
+
+    while ( count > 0 )
+    {
+      offset = rec->pos - rec->bufStart;
+      if ( offset >= 0 && offset < rec->bufLen )
+      {
+        /* the next bytes are in the buffer */
+        chunk = rec->bufLen - (UShort)offset;
+        if ( chunk > count )
+          chunk = count;
+        memcpy( dest, rec->buf + (UShort)offset, chunk );
+      }
+      else if ( count >= STREAM_BUF_SIZE )
+      {
+        /* a big read goes directly into the caller's buffer */
+        chunk = count;
+        FilePos( rec->file, rec->pos, FILE_POS_START );
+        if ( FileRead( rec->file, dest, chunk, FALSE ) != chunk )
+          return TT_Err_Invalid_File_Read;
+      }
+      else
+      {
+        if ( !Stream_Fill( rec, rec->pos ) )
+          return TT_Err_Invalid_File_Read;
+        continue;
+      }
+      dest     += chunk;
+      rec->pos += chunk;
+      count    -= chunk;
+    }
 
     return TT_Err_Ok;
   }
 
 
-/*******************************************************************
- *
- *  Function    : TT_Read_At_File
- *
- *  Description : Reads file at a specified position.
- *
- *  Input  :  position  position to seek to before read
- *            buffer    target buffer
- *            count     number of bytes to read
- *
- *  Output :  SUCCESS on success.  FAILURE if error.
- *
- ******************************************************************/
 
   EXPORT_FUNC
   TT_Error  TT_Read_At_File( STREAM_ARGS Long   position,
                                          void*  buffer,
                                          Short  count )
   {
-    PStream_Rec streamRec = STREAM2REC( stream );
+    TT_Error  error;
 
 
-    FilePos( streamRec->file, position, FILE_POS_START );
+    if ( ( error = TT_Seek_File( STREAM_VARS position ) ) != TT_Err_Ok )
+      return error;
 
-    if( ThreadGetError() != NO_ERROR_RETURNED )
-      return TT_Err_Invalid_File_Offset;
-
-    if( FileRead( streamRec->file, buffer, count, FALSE ) != count )
-      return TT_Err_Invalid_File_Read;
-
-    return TT_Err_Ok;
+    return TT_Read_File( STREAM_VARS buffer, count );
   }
 
 
-/*******************************************************************
- *
- *  Function    :  TT_File_Pos
- *
- *  Description :  Returns current file seek pointer.
- *
- *  Input  :  none
- *
- *  Output :  Current file position.
- *
- ******************************************************************/
 
   EXPORT_FUNC
   Long  TT_File_Pos( STREAM_ARG )
   {
-    return FilePos( CUR_Stream->file, 0, FILE_POS_RELATIVE );
+    return CUR_Stream->pos;
   }
 
 

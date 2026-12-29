@@ -136,6 +136,8 @@
   {
     Byte*  address;  /* frame buffer                     */
     Byte*  cursor;   /* current cursor position in frame */
+    Bool   borrowed; /* TRUE: the frame is in the stream buffer, */
+                     /* not in a block of its own               */
   };
 
   typedef struct TFileFrame_  TFileFrame;
