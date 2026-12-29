@@ -58,7 +58,7 @@ endif
 	; The S3 driver has the same modes under its own names, so that the
 	; device list in Preferences shows which driver a line selects.
 
-ifdef S3_HW_POINTER
+ifdef ACC_HW_POINTER
 LocalDefString VGAString <"S3 Accelerated SuperVGA: 640x480 256-color",0>
 LocalDefString SVGAString <"S3 Accelerated SuperVGA: 800x600 256-color",0>
 ifndef PRODUCT_WIN_DEMO

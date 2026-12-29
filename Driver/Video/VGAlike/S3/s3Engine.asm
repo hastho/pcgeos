@@ -16,8 +16,8 @@ ROUTINES:
 	S3EngWait		wait until the engine is idle
 	S3EngFill		solid rectangle fill
 	S3EngCopy		screen-to-screen copy
-	S3DrawOptRect		DrawOptRect through the engine
-	S3BltLine		one line part of a BitBLT through the engine
+	AccDrawOptRect		DrawOptRect through the engine
+	AccBltLine		one line part of a BitBLT through the engine
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -73,7 +73,7 @@ CALLED BY:	INTERNAL
 PASS:		cs:[modeInfo], cs:[vesaInfo] - filled by VidSetVESA
 		cs:[s3AccelMode]	- what geos.ini asks for
 
-RETURN:		cs:[s3EngineUsable] nonzero if the drawing hooks may use the
+RETURN:		cs:[accEngineUsable] nonzero if the drawing hooks may use the
 		engine; S3CAP_ENGINE in s3Caps and s3Status if it passed
 
 DESTROYED:	nothing
@@ -101,7 +101,7 @@ S3EngineSetup	proc	near
 		uses	ax, bx, cx, dx, si, di, es
 		.enter
 
-		clr	cs:[s3EngineUsable]
+		clr	cs:[accEngineUsable]
 		mov	cs:[s3WinPage], 0x7fff	; no bank range known
 		clr	cs:[s3CharState]
 		clr	cs:[s3EngSaved]
@@ -328,18 +328,18 @@ readBad:
 		cmp	cs:[s3AccelMode], S3ACCEL_HARDWARE
 		jne	relock
 		mov	al, cs:[s3AccelOps]
-		mov	cs:[s3EngineUsable], al
-		test	al, mask S3EO_LINE
+		mov	cs:[accEngineUsable], al
+		test	al, mask AEO_LINE
 		jz	lineOK
 		call	S3EngLineTest
 		jnc	lineOK
-		andnf	cs:[s3EngineUsable], not mask S3EO_LINE
+		andnf	cs:[accEngineUsable], not mask AEO_LINE
 lineOK:
-		test	cs:[s3EngineUsable], mask S3EO_EXPAND
+		test	cs:[accEngineUsable], mask AEO_EXPAND
 		jz	relock
 		call	S3EngExpandTest
 		jnc	relock
-		andnf	cs:[s3EngineUsable], not mask S3EO_EXPAND
+		andnf	cs:[accEngineUsable], not mask AEO_EXPAND
 		jmp	relock
 
 refuse:
@@ -445,7 +445,7 @@ S3EngineRelease	proc	near
 		uses	ax, dx
 		.enter
 
-		clr	cs:[s3EngineUsable]
+		clr	cs:[accEngineUsable]
 		tst	cs:[s3EngSaved]
 		jz	done
 		clr	cs:[s3EngSaved]
@@ -506,7 +506,7 @@ S3EngWait	proc	near
 		GOTO	S3EngWaitIdle
 endChars:
 		;
-		; S3DrawChar left PIX_CNTL on CPU data: give it back before
+		; AccDrawChar left PIX_CNTL on CPU data: give it back before
 		; another operation uses the engine.
 		;
 		clr	cs:[s3CharState]
@@ -537,7 +537,7 @@ inner:
 		loop	inner
 		pop	cx
 		loop	outer
-		clr	cs:[s3EngineUsable]		; give up on the engine
+		clr	cs:[accEngineUsable]		; give up on the engine
 		stc
 		jmp	done
 idle:
@@ -707,13 +707,13 @@ S3EngCopy	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3DrawOptRect
+		AccDrawOptRect
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Fill DrawOptRect's rectangle with the engine.
 
 CALLED BY:	INTERNAL
-		DrawOptRect (vga8Output.asm, ifdef S3_ENGINE)
+		DrawOptRect (vga8Output.asm, ifdef ACC_ENGINE)
 
 PASS:		as DrawOptRect: dx = bytes in a line - 1, es:di = first
 		byte, bp = number of lines; solid colour cs:[currentColor]
@@ -735,7 +735,7 @@ REVISION HISTORY:
 	cx	12/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3DrawOptRect	proc	near
+AccDrawOptRect	proc	near
 		uses	ax, bx, cx, dx, si
 		.enter
 		mov	cx, dx
@@ -765,12 +765,12 @@ software:
 done:
 		.leave
 		ret
-S3DrawOptRect	endp
+AccDrawOptRect	endp
 
 
 ifndef	S3_BPP16	; the bank fast path: VGA8 only (vidcomOutput.asm)
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3CalcScanFast
+		AccCalcScanFast
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Find the address of a rectangle's first line without
@@ -792,7 +792,7 @@ PSEUDO CODE/STRATEGY:
 		rectangle: polygons and ellipses come as one rectangle per
 		line.  If the line lies wholly in the bank that both windows
 		show, those calls change nothing, so the address is computed
-		here from the line range that S3NoteWinRange stored.
+		here from the line range that AccNoteWinRange stored.
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -800,7 +800,7 @@ REVISION HISTORY:
 	cx	12/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3CalcScanFast	proc	near
+AccCalcScanFast	proc	near
 		push	dx
 		mov	dx, cs:[s3WinPage]
 		cmp	dx, cs:[curWinPage]
@@ -843,11 +843,11 @@ slow:
 		pop	dx
 		stc
 		ret
-S3CalcScanFast	endp
+AccCalcScanFast	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3NoteWinRange
+		AccNoteWinRange
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Store the lines that lie wholly in the bank just set
@@ -873,10 +873,10 @@ REVISION HISTORY:
 	cx	12/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3NoteWinRange	proc	near
+AccNoteWinRange	proc	near
 		uses	ax, dx
 		.enter
-		tst	cs:[s3EngineUsable]
+		tst	cs:[accEngineUsable]
 		jz	done
 		mov	dx, cs:[curWinPage]
 		tst	dx
@@ -904,12 +904,12 @@ S3NoteWinRange	proc	near
 done:
 		.leave
 		ret
-S3NoteWinRange	endp
+AccNoteWinRange	endp
 endif	; not S3_BPP16
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3KernFind
+		AccKernFind
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Find a kerning pair: REPNE SCASW, or a binary search if
@@ -937,7 +937,7 @@ REVISION HISTORY:
 	cx	12/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3KernFind	proc	near
+AccKernFind	proc	near
 		jcxz	notFound
 		test	es:[FB_flags], S3_FBF_KERN_SORTED
 		jnz	binary
@@ -978,17 +978,17 @@ notFoundPop:
 notFound:
 		test	sp, sp			; Z clear: not found
 		ret
-S3KernFind	endp
+AccKernFind	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3BltLine
+		AccBltLine
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Copy one clipped line part of a BitBLT with the engine.
 
 CALLED BY:	INTERNAL
-		BltSimpleLine (vga8Raster.asm, ifdef S3_ENGINE), from the
+		BltSimpleLine (vga8Raster.asm, ifdef ACC_ENGINE), from the
 		movable VideoBlt resource, so this routine is far
 
 PASS:		bp		- destination line
@@ -1012,7 +1012,7 @@ REVISION HISTORY:
 	cx	12/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3BltLine	proc	far
+AccBltLine	proc	far
 		uses	ax, bx, cx, dx, si, di
 		.enter
 		mov	cx, ss:[bmLeft]			; destination x
@@ -1030,18 +1030,18 @@ S3BltLine	proc	far
 		call	S3EngCopy
 		.leave
 		ret
-S3BltLine	endp
+AccBltLine	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3BltRect
+		AccBltRect
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Copy a whole BitBLT with one engine command, if the mask
 		region of the window is one rectangle.
 
 CALLED BY:	INTERNAL
-		VidBitBlt (vidcomRaster.asm, ifdef S3_ENGINE), from the
+		VidBitBlt (vidcomRaster.asm, ifdef ACC_ENGINE), from the
 		movable VideoBlt resource, so this routine is far
 
 PASS:		ds		- Window
@@ -1072,10 +1072,10 @@ REVISION HISTORY:
 	cx	12/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3BltRect	proc	far
+AccBltRect	proc	far
 		uses	ax, bx, cx, dx, si, di, bp
 		.enter
-		test	cs:[s3EngineUsable], mask S3EO_BLT
+		test	cs:[accEngineUsable], mask AEO_BLT
 		jz	software
 		mov	al, ds:[W_grFlags]
 		and	al, mask WGF_MASK_SIMPLE or mask WGF_MASK_NULL
@@ -1132,7 +1132,7 @@ software:
 done:
 		.leave
 		ret
-S3BltRect	endp
+AccBltRect	endp
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		S3EngLineTest
@@ -1250,7 +1250,7 @@ SYNOPSIS:	Draw a solid line with one engine command, with the pixels
 		that VidLineDDA sets.
 
 CALLED BY:	INTERNAL
-		S3DrawLine, S3EngLineTest
+		AccDrawLine, S3EngLineTest
 
 PASS:		cx, dx		- first end point
 		si, di		- last end point
@@ -1463,14 +1463,14 @@ done:
 		ret
 S3EngLine	endp
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3Polyline
+		AccPolyline
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Draw a whole polyline of a 1-pixel pen with the engine, if
 		no part of it needs clipping.
 
 CALLED BY:	INTERNAL
-		VidPolyline (vidcomLine.asm, ifdef S3_ENGINE), from the
+		VidPolyline (vidcomLine.asm, ifdef ACC_ENGINE), from the
 		movable VideoLine resource, so this routine is far
 
 PASS:		bx:si	- points in separator format
@@ -1496,10 +1496,10 @@ REVISION HISTORY:
 	cx	12/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3Polyline	proc	far
+AccPolyline	proc	far
 		uses	ax, bx, cx, dx, si, di, bp, ds, es
 		.enter
-		test	cs:[s3EngineUsable], mask S3EO_LINE
+		test	cs:[accEngineUsable], mask AEO_LINE
 		LONG jz	software
 		push	bx			; the points
 		push	si
@@ -1606,19 +1606,19 @@ software:
 done:
 		.leave
 		ret
-S3Polyline	endp
+AccPolyline	endp
 
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3DrawLine
+		AccDrawLine
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Draw a whole solid 1-pixel line with the engine, if it can.
 
 CALLED BY:	INTERNAL
 		VidDrawLine and VidPolyline (vidcomLine.asm, ifdef
-		S3_ENGINE), from the movable VideoLine resource, so this
+		ACC_ENGINE), from the movable VideoLine resource, so this
 		routine is far
 
 PASS:		ss:[lineX1], ss:[lineY1] - first end point (screen)
@@ -1643,10 +1643,10 @@ REVISION HISTORY:
 	cx	12/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3DrawLine	proc	far
+AccDrawLine	proc	far
 		uses	ax, bx, cx, dx, si, di
 		.enter
-		test	cs:[s3EngineUsable], mask S3EO_LINE
+		test	cs:[accEngineUsable], mask AEO_LINE
 		jz	software
 		cmp	si, offset DrawSimpleRect	; clipped: the DDA
 		jne	software
@@ -1672,7 +1672,7 @@ software:
 done:
 		.leave
 		ret
-S3DrawLine	endp
+AccDrawLine	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -1683,7 +1683,7 @@ SYNOPSIS:	Start a colour expansion: the engine draws a rectangle whose
 		pixels the CPU selects with one bit each.
 
 CALLED BY:	INTERNAL
-		S3DrawChar, S3DrawSpecialRect, S3MonoScan, S3EngExpandTest
+		AccDrawChar, AccDrawSpecialRect, AccMonoScan, S3EngExpandTest
 
 PASS:		ax, bx	- left, top
 		cx, bp	- width, height (both at least 1)
@@ -1908,13 +1908,13 @@ S3EngExpandTest	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3DrawChar
+		AccDrawChar
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Draw an unclipped character with the engine.
 
 CALLED BY:	INTERNAL
-		FastCharCommon (vga8GenChar.asm, ifdef S3_ENGINE)
+		FastCharCommon (vga8GenChar.asm, ifdef ACC_ENGINE)
 
 PASS:		ax	- left
 		bx	- top
@@ -1939,7 +1939,7 @@ REVISION HISTORY:
 	cx	12/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3DrawChar	proc	near
+AccDrawChar	proc	near
 		uses	ax, bx, cx, dx, si, di, bp
 		.enter
 		mov	cl, ds:[si].CD_pictureWidth
@@ -2039,11 +2039,11 @@ software:
 done:
 		.leave
 		ret
-S3DrawChar	endp
+AccDrawChar	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3CharsDone
+		AccCharsDone
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Wait for the engine at the end of a string
@@ -2057,7 +2057,7 @@ RETURN:		nothing
 DESTROYED:	nothing (flags)
 
 PSEUDO CODE/STRATEGY:
-		S3DrawChar no longer waits after each character.  So that
+		AccDrawChar no longer waits after each character.  So that
 		CPU drawing after the string comes after the engine's, wait
 		here once.  PIX_CNTL and the colour stay for the next string.
 
@@ -2067,24 +2067,24 @@ REVISION HISTORY:
 	cx	12/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3CharsDone	proc	near
+AccCharsDone	proc	near
 		tst	cs:[s3CharState]
 		jz	done
 		call	S3EngWaitIdle
 done:
 		ret
-S3CharsDone	endp
+AccCharsDone	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3DrawSpecialRect
+		AccDrawSpecialRect
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Fill DrawSpecialRect's rectangle, a draw mask or a mix
 		mode, with a colour expansion of the engine.
 
 CALLED BY:	INTERNAL
-		DrawSpecialRect (vga8Output.asm, ifdef S3_ENGINE)
+		DrawSpecialRect (vga8Output.asm, ifdef ACC_ENGINE)
 
 PASS:		as DrawSpecialRect: dx = pixels in a line - 1, cx = line of
 		the 8x8 mask, es:di = first pixel, bp = number of lines;
@@ -2109,7 +2109,7 @@ REVISION HISTORY:
 	cx	12/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3DrawSpecialRect	proc	near
+AccDrawSpecialRect	proc	near
 		uses	ax, bx, cx, dx, si, di, bp
 		.enter
 		test	cs:[driverState], mask VS_DITHER
@@ -2172,7 +2172,7 @@ software:
 done:
 		.leave
 		ret
-S3DrawSpecialRect	endp
+AccDrawSpecialRect	endp
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		S3GetMix
@@ -2181,7 +2181,7 @@ COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 SYNOPSIS:	Get the engine foreground mix for the current mix mode.
 
 CALLED BY:	INTERNAL
-		S3DrawSpecialRect, S3MonoScan
+		AccDrawSpecialRect, AccMonoScan
 
 PASS:		cs:[modeRoutine]
 
@@ -2194,7 +2194,7 @@ DESTROYED:	nothing
 PSEUDO CODE/STRATEGY:
 		The rectangle routines take the mix from modeRoutine, which
 		the XOR region code sets without currentDrawMode.  The
-		bitmap code uses other mix routines, so S3MonoScan passes
+		bitmap code uses other mix routines, so AccMonoScan passes
 		currentDrawMode to S3MixOfMode.
 
 REVISION HISTORY:
@@ -2252,14 +2252,14 @@ endif
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3MonoScan
+		AccMonoScan
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Draw one scan line of a monochrome bitmap with a colour
 		expansion of the engine.
 
 CALLED BY:	INTERNAL
-		fillPutCommon (vga8Raster.asm, ifdef S3_ENGINE), from the
+		fillPutCommon (vga8Raster.asm, ifdef ACC_ENGINE), from the
 		movable VideoBitmap resource, so this routine is far
 
 PASS:		ds:si	- the data byte of the first pixel
@@ -2287,7 +2287,7 @@ REVISION HISTORY:
 	cx	12/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3MonoScan	proc	far
+AccMonoScan	proc	far
 		uses	ax, bx, cx, dx, si, bp
 		.enter
 		cmp	cx, S3_MONO_MIN_PIXELS
@@ -2382,6 +2382,6 @@ software:
 done:
 		.leave
 		ret
-S3MonoScan	endp
+AccMonoScan	endp
 
 idata	ends

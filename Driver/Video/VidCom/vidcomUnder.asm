@@ -2736,13 +2736,13 @@ step3::
 	; STEP 3.
 	;
 	tst	bx			; bx = 0 if src.low <= dest.low
-	jz	s3AdjWinSrc
+	jz	accAdjWinSrc
 	NextWinNoOffset
-	jmp	s3GetLen
-s3AdjWinSrc:
+	jmp	accGetLen
+accAdjWinSrc:
 	NextWinNoOffsetSrc
 
-s3GetLen:
+accGetLen:
 	mov	cx, ss:[len3]
 
 ifdef	IS_8
@@ -2752,11 +2752,11 @@ ifdef	IS_8
 	; 65535 bytes later.  (We know there is at least one byte left.)
 	;
 	tst	cx
-	jnz	s3Move
+	jnz	accMove
 	MOVE_UNIT
 	dec	cx			; cx = 65535
 	adddw	ss:[unitsLeft], cxcx	; cxcx = 0xffffffff = -1
-s3Move:
+accMove:
 endif	; IS_8
 
 	call	SUMMAdjLenAndMove	; CF clear if done

@@ -22,7 +22,7 @@ DESCRIPTION:
 	It is the VGA8 driver plus three S3 files.  The VGA8 sources are found
 	through the .PATH in local.mk and are used as they are, so there is one
 	copy of the rendering code, not two.  Where the S3 driver has to behave
-	differently, the VGA8 source holds an "ifdef S3_HW_POINTER" block, and
+	differently, the VGA8 source holds an "ifdef ACC_HW_POINTER" block, and
 	only this driver defines that symbol (s3Constant.def), so VGA8 and every
 	other driver built from these sources assembles exactly as before.
 

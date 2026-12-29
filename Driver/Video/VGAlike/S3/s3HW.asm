@@ -779,7 +779,7 @@ PSEUDO CODE/STRATEGY:
 		in VESA 1.0, 1.1 and 2.0.  The vga8Constant.def record for
 		that block stops short of it, so the offset is used by name
 		here.  The block itself is the one VidSetVESA read while
-		setting the mode: VidSetS3 always calls VidSetVESA before it
+		setting the mode: VidSetAcc always calls VidSetVESA before it
 		calls S3Setup, so the information is current for the mode that
 		is now live and there is no reason to ask the BIOS a second
 		time.
@@ -1212,14 +1212,14 @@ SYNOPSIS:	Find out which S3 hardware this video mode can use, and set that
 		hardware up.  Called after every video mode change.
 
 CALLED BY:	EXTERNAL
-		VidSetS3	(s3Admin.asm, just after VidSetVESA)
+		VidSetAcc	(s3Admin.asm, just after VidSetVESA)
 
 PASS:		cs:[s3IniCursor] and cs:[s3AccelMode] - the ini options, read
-			   by VidSetS3
+			   by VidSetAcc
 		cs:[modeInfo] and cs:[vesaInfo] - filled by VidSetVESA
 
 RETURN:		nothing
-		cs:[s3Caps], cs:[s3Status] and cs:[s3CursorUsable] updated
+		cs:[s3Caps], cs:[s3Status] and cs:[accCursorUsable] updated
 
 DESTROYED:	nothing
 
@@ -1229,7 +1229,7 @@ PSEUDO CODE/STRATEGY:
 		the video RAM that is left over, and because a BIOS mode call
 		can reset the extended registers.
 
-		s3CursorUsable is the one flag the pointer code tests.  It is
+		accCursorUsable is the one flag the pointer code tests.  It is
 		cleared before any test runs, and set only when the ini option
 		is true, the chip has a cursor the driver can program
 		(S3IdentifyChip) and working locks, the chip is in
@@ -1257,7 +1257,7 @@ PSEUDO CODE/STRATEGY:
 		When the hardware cursor takes over, the software cursor is not
 		erased first.  VidSetVESA sets the VESA mode in the clearing
 		form, so the screen is already blank, and while
-		s3CursorUsable is set the software pointer never writes video
+		accCursorUsable is set the software pointer never writes video
 		RAM at all.  The saved background buffer is therefore never
 		blitted out after a mode change, which is what would put stale
 		pixels on a freshly cleared screen.
@@ -1279,7 +1279,7 @@ S3Setup		proc	far
 		; Nothing is used until every check has passed.  Each check
 		; sets its own bit in both words, so both start empty.
 
-		clr	cs:[s3CursorUsable]
+		clr	cs:[accCursorUsable]
 		clr	cs:[s3Caps]
 		clr	cs:[s3Status]
 
@@ -1334,7 +1334,7 @@ reload:
 usable:
 		ornf	cs:[s3Caps], mask S3CAP_CURSOR
 		ornf	cs:[s3Status], mask S3CAP_CURSOR
-		mov	cs:[s3CursorUsable], 1
+		mov	cs:[accCursorUsable], 1
 
 		; Decide whether the pointer is showing.  Nothing is drawn on a
 		; mode change, so a nesting count of zero is the only case in
@@ -1380,7 +1380,7 @@ SYNOPSIS:	Stop using the S3 hardware, so that the VESA BIOS can have the
 		card back before a mode change.
 
 CALLED BY:	EXTERNAL
-		VidSetS3, in s3Admin.asm, before it calls VidSetVESA
+		VidSetAcc, in s3Admin.asm, before it calls VidSetVESA
 
 PASS:		nothing
 

@@ -457,12 +457,12 @@ VDL_noSwitchY:
 		
 		call	RectSetupFar		;returns routine to use in si
 		jc	VDL_allDone
-ifdef	S3_ENGINE
+ifdef	ACC_ENGINE
 		; The S3 engine draws a solid unclipped line in one command.
 		; Carry set: the DDA draws it.
 
 		clr	al			; draw the first pixel
-		call	S3DrawLine
+		call	AccDrawLine
 		jnc	VDL_allDone
 endif
 		mov	dx, cs
@@ -584,13 +584,13 @@ haveBrushHeight:
 		jns	haveBrushSize
 		clr	al
 haveBrushSize:
-ifdef	S3_ENGINE
+ifdef	ACC_ENGINE
 		; The S3 engine draws a polyline of a 1-pixel pen that needs
 		; no clipping in one batch.  Carry set: segment by segment.
 
 		tst	ax
 		jnz	polyBrush
-		call	S3Polyline
+		call	AccPolyline
 		LONG jnc done
 polyBrush:
 endif
@@ -675,7 +675,7 @@ VP_incHeight equ (this byte) + 2
 		mov	si, offset GS_lineAttr	; use line attributes
 		call	RectSetupFar		;returns routine to use in si
 		jc	nextLine
-ifdef	S3_ENGINE
+ifdef	ACC_ENGINE
 		; The S3 engine draws a segment of a 1-pixel pen that needs
 		; no clipping in one command.  Carry set: the DDA draws it.
 
@@ -684,7 +684,7 @@ ifdef	S3_ENGINE
 		tst	cs:[VP_incHeight]
 		jnz	polySoftware
 		mov	al, cs:[VDL_skip1st]
-		call	S3DrawLine
+		call	AccDrawLine
 		jnc	polyDrawn
 polySoftware:
 endif
@@ -693,7 +693,7 @@ endif
 VDL_skip1st equ (this byte) + 1
 		mov	al, 12h			; 1 to skip first pixel in line
 		call	VidLineDDA		; do it
-ifdef	S3_ENGINE
+ifdef	ACC_ENGINE
 polyDrawn:
 endif
 		mov	cs:VDL_skip1st, 1	; skip 1st pixel on next line

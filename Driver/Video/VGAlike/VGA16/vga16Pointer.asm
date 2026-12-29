@@ -382,14 +382,14 @@ pSkipOne:
 drawCursor::
 	; draw new cursor
 
-ifdef		S3_HW_POINTER
+ifdef		ACC_HW_POINTER
 	; The pointer buffers have just been rebuilt: the S3 cursor map is
 	; built from them the next time the pointer is shown (s3Pointer.asm).
 
-	tst	cs:[s3CursorUsable]	; hardware cursor in charge ?
-	jz	S3SetPtrSoftware
-	call	S3PtrShapeChanged
-S3SetPtrSoftware:
+	tst	cs:[accCursorUsable]	; hardware cursor in charge ?
+	jz	AccSetPtrSoftware
+	call	AccPtrShapeChanged
+AccSetPtrSoftware:
 endif
 
 	cmp	cs:[cursorCount],0
@@ -561,15 +561,15 @@ DrawCursor	proc	near
 		uses	ax, bx, cx, dx, si, di, bp
 		.enter
 
-ifdef		S3_HW_POINTER
+ifdef		ACC_HW_POINTER
 		; The S3 cursor is drawn by the chip: program its registers
 		; and write nothing to video RAM.
 
-		tst	cs:[s3CursorUsable]	; hardware cursor in charge ?
-		jz	S3DrawSoftware
-		call	S3PtrHwDraw
+		tst	cs:[accCursorUsable]	; hardware cursor in charge ?
+		jz	AccDrawSoftware
+		call	AccPtrHwDraw
 		jmp	done
-S3DrawSoftware:
+AccDrawSoftware:
 endif
 
 		mov	ax, cs:[cursorX]	; calc position to draw 
@@ -852,15 +852,15 @@ EraseCursor	proc	near
 		uses	ax, si, ds, di, es, bx, cx
 		.enter
 
-ifdef		S3_HW_POINTER
+ifdef		ACC_HW_POINTER
 		; The S3 cursor was never written to video RAM: switch it off
 		; and copy nothing back (the saved background is stale then).
 
-		tst	cs:[s3CursorUsable]	; hardware cursor in charge ?
-		jz	S3EraseSoftware
-		call	S3PtrHwErase
+		tst	cs:[accCursorUsable]	; hardware cursor in charge ?
+		jz	AccEraseSoftware
+		call	AccPtrHwErase
 		jmp	done
-S3EraseSoftware:
+AccEraseSoftware:
 endif
 
 		mov	ax, cs:[backX]

@@ -159,24 +159,24 @@ endif
 
 	; this table holds the offsets to the set routine for the devices.
 	;
-	; The S3 driver sets the same VESA modes through VidSetS3, which calls
+	; The S3 driver sets the same VESA modes through VidSetAcc, which calls
 	; VidSetVESA and then works out which S3 hardware the new mode can use
-	; (s3Admin.asm).  Only the S3 driver defines S3_HW_POINTER, so every
+	; (s3Admin.asm).  Only the S3 driver defines ACC_HW_POINTER, so every
 	; other driver built from these sources gets VidSetVESA, as before.
 
-ifdef		S3_HW_POINTER
-S3SetRoutine	equ	VidSetS3
+ifdef		ACC_HW_POINTER
+AccSetRoutine	equ	VidSetAcc
 else
-S3SetRoutine	equ	VidSetVESA
+AccSetRoutine	equ	VidSetVESA
 endif
 
 vidSetRoutines	label	nptr
-		nptr	offset S3SetRoutine	; VD_VESA_640x480_8
-		nptr	offset S3SetRoutine	; VD_VESA_800x600_8
+		nptr	offset AccSetRoutine	; VD_VESA_640x480_8
+		nptr	offset AccSetRoutine	; VD_VESA_800x600_8
 ifndef PRODUCT_WIN_DEMO
-		nptr	offset S3SetRoutine	; VD_VESA_1Kx768_8
-		nptr	offset S3SetRoutine	; VD_VESA_1280x1K_8
-		nptr	offset S3SetRoutine	; VD_VESA_640x400_8_TV
+		nptr	offset AccSetRoutine	; VD_VESA_1Kx768_8
+		nptr	offset AccSetRoutine	; VD_VESA_1280x1K_8
+		nptr	offset AccSetRoutine	; VD_VESA_640x400_8_TV
 endif
 
 VidEnds		Misc

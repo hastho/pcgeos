@@ -567,13 +567,13 @@ elifndef IS_CLR8
 endif
 
 ifdef IS_VGA8
-ifdef	S3_ENGINE
-	call	S3CalcScanFast		; carry clear: bx = address, es set
+ifdef	ACC_ENGINE
+	call	AccCalcScanFast		; carry clear: bx = address, es set
 	jnc	haveScanLine
 endif
 NMEM <	CalcScanLineBoth	bx, ax, es, es	;;make bx index into line  >
-ifdef	S3_ENGINE
-	call	S3NoteWinRange		; the whole lines of this bank
+ifdef	ACC_ENGINE
+	call	AccNoteWinRange		; the whole lines of this bank
 haveScanLine:
 endif
 elifdef IS_VGA24

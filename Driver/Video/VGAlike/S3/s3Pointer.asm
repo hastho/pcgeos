@@ -13,9 +13,9 @@ ROUTINES:
 	----			-----------
 	S3PtrPackGroup		pack sixteen pointer pixels into A and B words
 	S3PtrBuildMap		build the 64x64 two-plane cursor map
-	S3PtrShapeChanged	the application has set a new pointer shape
-	S3PtrHwDraw		show the hardware pointer at its position
-	S3PtrHwErase		hide the hardware pointer
+	AccPtrShapeChanged	the application has set a new pointer shape
+	AccPtrHwDraw		show the hardware pointer at its position
+	AccPtrHwErase		hide the hardware pointer
 	S3PtrWantState		work out where the pointer should be displayed
 	S3PtrUpdateVisible	program the cursor position and enable
 
@@ -32,12 +32,12 @@ DESCRIPTION:
 	vga8Pointer.asm stays the owner of the pointer entry points.  It keeps
 	all of the position, hot spot and nesting bookkeeping, and it still
 	builds the pointer mask and picture buffers.  Where it would have drawn
-	the pointer into video RAM, an "ifdef S3_HW_POINTER" block calls into
+	the pointer into video RAM, an "ifdef ACC_HW_POINTER" block calls into
 	this file instead, so while the hardware cursor is enabled the software
 	draw and erase become no-ops:
 
 			DrawCursor		EraseCursor
-		hardware on	S3PtrHwDraw	S3PtrHwErase
+		hardware on	AccPtrHwDraw	AccPtrHwErase
 		hardware off	software	software
 
 	That keeps three things that a driver-owned pointer entry point would
@@ -173,7 +173,7 @@ SYNOPSIS:	Build the cursor map in driver memory, from the pointer buffers
 		that vga8Pointer.asm has just prepared.
 
 CALLED BY:	INTERNAL
-		S3PtrHwDraw
+		AccPtrHwDraw
 
 PASS:		cs:[ptrMaskBuffer] - the pointer mask, one byte per pixel
 			   (VGA16: one word per pixel, 0 or 0ffffh)
@@ -260,7 +260,7 @@ shapeGroups:
 S3PtrBuildMap	endp
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3PtrShapeChanged
+		AccPtrShapeChanged
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	The application has set a new pointer shape.
@@ -271,13 +271,13 @@ CALLED BY:	EXTERNAL
 PASS:		cs:[cursorSize] - the shape size in pixels
 
 RETURN:		nothing
-		cs:[s3CursorUsable], cs:[s3MapValid] and cs:[s3MapDirty] updated
+		cs:[accCursorUsable], cs:[s3MapValid] and cs:[s3MapDirty] updated
 
 DESTROYED:	nothing
 
 PSEUDO CODE/STRATEGY:
 		All this does is record that the map is out of date.  The work is
-		done by S3PtrHwDraw, when the pointer is next drawn, so a shape
+		done by AccPtrHwDraw, when the pointer is next drawn, so a shape
 		set while the pointer is hidden is built once, when it is shown,
 		and not at all while it stays hidden.
 
@@ -298,7 +298,7 @@ REVISION HISTORY:
 	cx	11/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3PtrShapeChanged	proc	near
+AccPtrShapeChanged	proc	near
 		uses	ax, bx
 		.enter
 
@@ -319,7 +319,7 @@ S3PtrShapeChanged	proc	near
 
 		test	cs:[s3Caps], mask S3CAP_CURSOR
 		jz	notFits
-		mov	cs:[s3CursorUsable], 1
+		mov	cs:[accCursorUsable], 1
 		mov	cs:[s3MapValid], 1
 		mov	cs:[s3MapDirty], 1
 		jmp	done
@@ -330,17 +330,17 @@ S3PtrShapeChanged	proc	near
 notFits:
 		clr	cs:[s3MapValid]
 		clr	cs:[s3MapDirty]
-		tst	cs:[s3CursorUsable]
+		tst	cs:[accCursorUsable]
 		jz	done
-		clr	cs:[s3CursorUsable]
+		clr	cs:[accCursorUsable]
 		call	S3HideCursor
 done:
 		.leave
 		ret
-S3PtrShapeChanged	endp
+AccPtrShapeChanged	endp
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3PtrHwDraw
+		AccPtrHwDraw
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Show the hardware pointer at its current position.
@@ -366,7 +366,7 @@ REVISION HISTORY:
 	cx	11/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3PtrHwDraw	proc	near
+AccPtrHwDraw	proc	near
 		uses	ax, bx, cx, dx, si, di, bp, es
 		.enter
 
@@ -381,10 +381,10 @@ placed:
 
 		.leave
 		ret
-S3PtrHwDraw	endp
+AccPtrHwDraw	endp
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		S3PtrHwErase
+		AccPtrHwErase
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Hide the hardware pointer.
@@ -409,7 +409,7 @@ REVISION HISTORY:
 	cx	11/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-S3PtrHwErase	proc	near
+AccPtrHwErase	proc	near
 		uses	ax, bx, cx, dx, si, di, bp, es
 		.enter
 
@@ -418,7 +418,7 @@ S3PtrHwErase	proc	near
 
 		.leave
 		ret
-S3PtrHwErase	endp
+AccPtrHwErase	endp
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		S3PtrWantState
@@ -546,12 +546,12 @@ SYNOPSIS:	Program the cursor origin, the pattern clipping and the cursor
 		enable, for where the pointer is now.
 
 CALLED BY:	INTERNAL
-		S3PtrHwDraw
-		S3PtrHwErase
+		AccPtrHwDraw
+		AccPtrHwErase
 		S3Setup
 
-PASS:		cs:[s3CursorUsable] - nonzero.  Every caller has tested it
-		already: S3PtrHwDraw and S3PtrHwErase are reached only from the
+PASS:		cs:[accCursorUsable] - nonzero.  Every caller has tested it
+		already: AccPtrHwDraw and AccPtrHwErase are reached only from the
 		DrawCursor and EraseCursor guards, which test it, and S3Setup
 		calls this after it has set it.
 

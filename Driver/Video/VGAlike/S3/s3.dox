@@ -98,7 +98,7 @@ rendering code, and it means a bug fix in VGA8 rendering reaches this driver.
 		vga8DevInfo.asm	the VideoDriverInfo block
 
 	The driver adds no new resource segment.  Fixed code is in idata, the one
-	new routine that has to be movable, VidSetS3, is in the VideoMisc
+	new routine that has to be movable, VidSetAcc, is in the VideoMisc
 	resource next to vga8Admin.asm, and it reaches fixed code with a far
 	call, which is always safe because fixed code never moves or goes away.
 
@@ -106,27 +106,27 @@ rendering code, and it means a bug fix in VGA8 rendering reaches this driver.
 --------------------------------------------------------------------------------
 
 	Every place where the S3 driver has to behave differently from VGA8 is an
-	"ifdef S3_HW_POINTER" block in the shared source.  Only s3Constant.def
+	"ifdef ACC_HW_POINTER" block in the shared source.  Only s3Constant.def
 	defines that symbol, so VGA8 and every other driver built from these
 	sources assemble exactly the code they assembled before.  This is the
 	same idiom the tree already uses for PRODUCT_WIN_DEMO,
 	ALLOW_BIG_MOUSE_POINTER and the EGA / NIKEC branches.
 
 	vga8Tables.asm, vidSetRoutines
-		One equ, so the table names VidSetS3 instead of VidSetVESA.
-		VidSetS3 calls VidSetVESA and then S3Setup.  This is what makes
+		One equ, so the table names VidSetAcc instead of VidSetVESA.
+		VidSetAcc calls VidSetVESA and then S3Setup.  This is what makes
 		the driver re-program the cursor after a mode change, because
 		VidUnsuspend goes through the same table.
 
 	vga8Pointer.asm, VidSetPtr, at the label drawCursor
 		Four instructions: if the hardware cursor is in charge, tell
-		S3PtrShapeChanged that the shape is new.  The map is then built
+		AccPtrShapeChanged that the shape is new.  The map is then built
 		by DrawCursor, a few lines later, or later still if the pointer
 		is hidden.
 
 	vga8Pointer.asm, DrawCursor and EraseCursor, right after .enter
 		The guard that makes the software draw and erase no-ops while the
-		hardware cursor is enabled, and calls S3PtrHwDraw or S3PtrHwErase
+		hardware cursor is enabled, and calls AccPtrHwDraw or AccPtrHwErase
 		instead.  Both jump to the routine's own done label, so the
 		normal epilogue runs.
 
@@ -156,7 +156,7 @@ rendering code, and it means a bug fix in VGA8 rendering reaches this driver.
 	would see two pointers.  If DrawCursor were skipped while EraseCursor
 	was not, EraseCursor would blit backBuffer, which nobody had filled with
 	anything current, and the screen would be corrupted.  Guarding both ends
-	keeps the pair consistent, which is why one flag (s3CursorUsable) turns
+	keeps the pair consistent, which is why one flag (accCursorUsable) turns
 	both of them off at once.
 
 
@@ -208,7 +208,7 @@ The driver has the modes of VGA8 (640x480, 800x600, 1024x768 and 1280x1024,
 256 colours), but under its own device names, "S3 Accelerated SuperVGA:
 800x600 256-color" and so on.  The device list in Preferences shows the
 devices of all video drivers, and the names show which driver a line selects.
-The names are in VGA8/vga8StringTab.asm, in an "ifdef S3_HW_POINTER" block.
+The names are in VGA8/vga8StringTab.asm, in an "ifdef ACC_HW_POINTER" block.
 GEOS loads a driver only if it knows the device= name, so an old ini file
 with driver = s3.geo and a "VESA Compatible SuperVGA" device name does not
 start this driver any more; choose the S3 device again in Preferences, or
@@ -248,8 +248,8 @@ boolean first, then as text:
 "fill", "blt" and "line" are for fault finding on a new card: if the screen is wrong
 with "true", they tell which operation is wrong.  A value that the driver does
 not know selects software drawing.  s3AccelMode keeps the request, s3AccelOps the allowed
-operations, and s3EngineUsable what the hooks actually give to the engine.
-s3EngineUsable is zero unless the chip check set S3CAP_ENGINE.  Section 8 has
+operations, and accEngineUsable what the hooks actually give to the engine.
+accEngineUsable is zero unless the chip check set S3CAP_ENGINE.  Section 8 has
 the details.
 
 The default, with neither key present, is: the engine on if the chip passes
@@ -305,7 +305,7 @@ Capability bits, s3Caps:
 	S3CAP_REGS	the two lock registers answered as S3 locks do
 	S3CAP_MEMORY	the cursor map and scratch block were placed
 	S3CAP_CURSOR	the cursor registers are programmed and in use
-	S3CAP_CURSOR is the only one the driver acts on today.  s3CursorUsable
+	S3CAP_CURSOR is the only one the driver acts on today.  accCursorUsable
 					is set from it, and it is what the
 					DrawCursor and EraseCursor guards test.
 	S3CAP_ENGINE	reserved for the 2D engine, never set by this version.
@@ -613,13 +613,13 @@ some of the shape is on screen.
 7.5 The exact register sequences
 --------------------------------------------------------------------------------
 
-After every mode change, VidSetS3 runs, and then S3Setup, in this order:
+After every mode change, VidSetAcc runs, and then S3Setup, in this order:
 
-	0. VidSetS3 calls S3ReleaseChip first, so the chip is handed back before
+	0. VidSetAcc calls S3ReleaseChip first, so the chip is handed back before
 	   the BIOS mode call (the paragraph after this list); then VidSetVESA;
 	   then the two ini keys; then S3Setup.
-	1. s3CursorUsable = 0, s3Caps and s3Status cleared.
-	2. screen0::s3HardwareCursor was already read by VidSetS3.  If it is
+	1. accCursorUsable = 0, s3Caps and s3Status cleared.
+	2. screen0::s3HardwareCursor was already read by VidSetAcc.  If it is
 	   not true, go to S3EngineSetup: no cursor register is written.
 	3. S3CheckChip:
 		in  0x3D5 after out 0x3D4, CR38, CR39	keep for SWAT only
@@ -687,9 +687,9 @@ After every mode change, VidSetS3 runs, and then S3Setup, in this order:
 	8. If a shape has been set: rebuild the map in driver memory if it is
 	   out of date, then copy the 1024 bytes into video RAM (section 6.6 of
 	   vga8Utils.asm's SetVESAWin does the window switch).
-	9. s3CursorUsable = 1, and S3PtrUpdateVisible.
+	9. accCursorUsable = 1, and S3PtrUpdateVisible.
 
-Giving the chip back, S3ReleaseChip, which VidSetS3 calls before VidSetVESA.  If
+Giving the chip back, S3ReleaseChip, which VidSetAcc calls before VidSetVESA.  If
 and only if the driver took Enhanced mode (s3EnhSaved):
 
 	S3HideCursor, then
@@ -701,7 +701,7 @@ and only if the driver took Enhanced mode (s3EnhSaved):
 	another program is using the engine and the group is left open rather
 	than pulled out from under it.  Relock either way.
 
-On a pointer draw, S3PtrHwDraw, only when the shape changed:
+On a pointer draw, AccPtrHwDraw, only when the shape changed:
 
 	Build the map in driver memory, then
 	S3LoadMap: SetVESAWin(scan, offset) for the map address, then
@@ -912,17 +912,17 @@ s3AccelMode is S3ACCEL_HARDWARE or S3ACCEL_DIAGNOSTIC.  Then:
      fill 32 pixels with 5Ah, copy 16 of them 60 pixels to the right, fill 32
      pixels with A5h, and read the line back through the CPU window.  Every
      byte must be as expected.
-  8. If all steps pass, S3CAP_ENGINE is set.  s3EngineUsable gets
+  8. If all steps pass, S3CAP_ENGINE is set.  accEngineUsable gets
      s3AccelOps only for S3ACCEL_HARDWARE.
   9. If lines are allowed, S3EngLineTest finds the error term rule of the
      line engine (section 8.5).  If the chip follows neither known rule,
-     S3EO_LINE is cleared and lines stay in software.
+     AEO_LINE is cleared and lines stay in software.
 
 If a step fails, S3EngineRelease gives back CR50, CR40 and ADVFUNC_CNTL.
 S3ReleaseChip calls it before each mode change.
 
 S3EngWait waits for the busy bit with a bounded loop.  On a timeout it clears
-s3EngineUsable for the rest of the session.  Every command waits for the
+accEngineUsable for the rest of the session.  Every command waits for the
 engine before it starts and after it ends, so no CPU access to video memory
 can overlap a command.
 
@@ -930,24 +930,24 @@ can overlap a command.
 
   DrawOptRect (VGA8/vga8Output.asm), fixed code.  This is the solid
   rectangle with GR_COPY and a full draw mask, after clipping and after the
-  dither test.  S3DrawOptRect turns curWinPage:di into y and x (divide by
+  dither test.  AccDrawOptRect turns curWinPage:di into y and x (divide by
   the pitch) and starts a rectangle fill with FRGD_MIX = FSS_FRGDCOL or
   MIX_SRC and CMD 40B3H.  Rectangles with less than S3_ENGINE_MIN_PIXELS
   (64) pixels stay in software, because the setup costs more than the
   pixels.
 
   BltSimpleLine (VGA8/vga8Raster.asm), movable VideoBlt resource.  BltQuick
-  calls it once for each line part after clipping.  S3BltLine copies that
+  calls it once for each line part after clipping.  AccBltLine copies that
   part: one line, height 1, with source line bp - d_y2 + d_y1.  S3EngCopy
   selects INC_X and INC_Y from the overlap, as s3blt.c does: when the
   destination is right of (or below) the source, the copy starts at the right
-  (or bottom) edge and decrements.  S3BltLine is a far routine in idata,
+  (or bottom) edge and decrements.  AccBltLine is a far routine in idata,
   because VideoBlt cannot make a near call to dgroup, and the hook reads
-  s3EngineUsable through ss.
+  accEngineUsable through ss.
 
   VidBitBlt (VidCom/vidcomRaster.asm), movable VideoBlt resource, before
   BltQuickBuffer.  If the mask region of the window is one rectangle
-  (WGF_MASK_SIMPLE, W_maskRect), S3BltRect clips the destination to it,
+  (WGF_MASK_SIMPLE, W_maskRect), AccBltRect clips the destination to it,
   moves the source by the same amount, and copies the rest with one
   command.  A view scroll needs this clipping: the kernel copies more
   lines than the window shows.  For other mask regions BltQuick runs as
@@ -958,7 +958,7 @@ can overlap a command.
   1.3 ms; the screens are equal.
 
   VidDrawLine and VidPolyline (VidCom/vidcomLine.asm), movable VideoLine
-  resource, after RectSetupFar.  S3DrawLine draws the whole line with one
+  resource, after RectSetupFar.  AccDrawLine draws the whole line with one
   engine command, see section 8.5.
 
 Everything else stays in software: patterns, dithers, mix modes other than
@@ -987,7 +987,7 @@ register sequences are correct, but not how fast the engine is.  The speed
 figures must come from real hardware (S3PROBE.EXE prints them).
 
 The first GEOS test found a fault that the DOS probe could not find:
-S3DrawOptRect overwrote x with the colour, so every fill started at x = 0.
+AccDrawOptRect overwrote x with the colour, so every fill started at x = 0.
 The splash screen showed it at once.  With s3Acceleration = fill and = blt the
 fault was isolated in one run each.
 
@@ -995,9 +995,9 @@ fault was isolated in one run each.
 
 VidDrawLine draws one line, VidPolyline the segments of polylines, polygons,
 ellipses, arcs and rounded rectangles.  After RectSetupFar both call
-S3DrawLine.  It draws the line with the engine only if all of these are true:
+AccDrawLine.  It draws the line with the engine only if all of these are true:
 
-  - S3EO_LINE is in s3EngineUsable;
+  - AEO_LINE is in accEngineUsable;
   - RectSetup returned DrawSimpleRect: the bounding box is totally inside
     the clip region, so no pixel needs clipping;
   - rectRoutine is DRAW_OPT_RECT (solid colour, GR_COPY, full mask) and
@@ -1223,7 +1223,7 @@ and what could not be checked that way.
 	     at or above the end of the displayed screen: Basebox reports a scan
 	     length of 800 for 800x600, so s3MapAddr = 480256 = 75400h and
 	     s3MapUnit = 469 = 1d5h.
-	[x ] s3CursorUsable is 1.
+	[x ] accCursorUsable is 1.
 	[  ] A dump of s3MapBuffer matches the pointer shape, byte for byte.  The
 	     shape that reached the screen was correct, which says the map is
 	     right in every way that shows; the dump itself was not taken.
@@ -1262,7 +1262,7 @@ and what could not be checked that way.
 	[  ] Text entry and character drawing unchanged from VGA8.
 	[  ] A mode change: enter and leave a full-screen DOS box, or suspend and
 	     resume.  After the way back, the pointer is still there and correct
-	     (this is the VidSetS3 and S3Setup path, and the map reload, because
+	     (this is the VidSetAcc and S3Setup path, and the map reload, because
 	     the mode call clears video RAM).
 	[x ] With screen0::s3HardwareCursor = false: the pointer is the VGA8
 	     software pointer (the same arrow, in black and white, drawn by the
@@ -1521,7 +1521,7 @@ miro 964, IBM RGB528 on the 968 cards), which the driver cannot identify.
   - GeoTach check pictures 1 and 2, 1024x768: S3 (256 colours) and S316 (64K
     colours) give the same pixels as the software drivers on all 13 cards
     from 801 to 928pci.
-  - Swat, s3HardwareCursor = true, 1024x768x256: s3CursorUsable = 1 with the
+  - Swat, s3HardwareCursor = true, 1024x768x256: accCursorUsable = 1 with the
     expected kind on 801, 805, 928, 928pci (CR0E/CR0F), mercury (Bt485),
     864, 868 (VISION), trio32, trio64, trio64vp, trio64v2 (stacks); 0 on
     964, 968 and the ViRGE.  The pointer looks the same on all of them.
@@ -1531,7 +1531,7 @@ miro 964, IBM RGB528 on the 968 cards), which the driver cannot identify.
 11.3 S316: the 64K-colour driver
 
 S316 is the VGA16 source set plus the S3 files, with S3_BPP16 set.  It is
-built like S3 on VGA8: VGA16 has the same hooks under ifdef S3_ENGINE
+built like S3 on VGA8: VGA16 has the same hooks under ifdef ACC_ENGINE
 (DrawOptRect, DrawSpecialRect, FastCharCommon, BltSimpleLine, FillBWScan).
 There is no 15-bit driver: every BIOS in 86Box that has a 15-bit mode has
 the same size in 16 bits.
@@ -1546,7 +1546,7 @@ The engine needs these changes for 2-byte pixels [DS, XFree86 s3init.c]:
   - GR_INVERT is NOT of the pixel in VGA16, so it is engine mix 0 there.  In
     256 colours it goes through a table and stays in software.
   - The 86C911/924 engine has no 2-byte pixels: no engine.
-  - S3CalcScanFast (the 8-bit window shortcut) is left out.
+  - AccCalcScanFast (the 8-bit window shortcut) is left out.
 
 The hardware cursor: vga16Pointer.asm has the same three hooks as
 vga8Pointer.asm (VidSetPtr, DrawCursor, EraseCursor).  The VGA16 pointer
@@ -1557,7 +1557,7 @@ bytes and doubles each pattern bit in 16-bit modes, with colours through the
 palette (86Box vid_s3.c); S316 does not program that, so those chips keep
 the software pointer.  The Bt485 cursor does not depend on the pixel depth.
 
-Swat, 1024x768x64K, s3HardwareCursor = true: s3CursorUsable = 1 on trio64,
+Swat, 1024x768x64K, s3HardwareCursor = true: accCursorUsable = 1 on trio64,
 trio32, trio64vp, trio64v2 (stacks), 864, 868 (VISION), mercury and 928
 (Bt485: the 928 BIOS switches the RAMDAC cursor on in this mode); 0 on 805
 and 928pci, which show the software pointer.  The pointer looks the same as

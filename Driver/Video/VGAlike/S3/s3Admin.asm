@@ -11,7 +11,7 @@ AUTHOR:		GeoWorks Community
 ROUTINES:
 	Name			Description
 	----			-----------
-	VidSetS3		set the video mode, then the S3 hardware for it
+	VidSetAcc		set the video mode, then the S3 hardware for it
 
 REVISION HISTORY:
 	Name	Date		Description
@@ -23,8 +23,8 @@ DESCRIPTION:
 	The device set routine.
 
 	VidSetDevice and VidUnsuspend call whatever the vidSetRoutines table
-	names, and for this driver that is VidSetS3 (see vga8Tables.asm, where
-	the table entry is chosen under ifdef S3_HW_POINTER).  It does what
+	names, and for this driver that is VidSetAcc (see vga8Tables.asm, where
+	the table entry is chosen under ifdef ACC_HW_POINTER).  It does what
 	VGA8's VidSetVESA does, and then lets S3Setup work out which S3
 	hardware the new mode can use.
 
@@ -57,7 +57,7 @@ s3HwCursorKey	char	"s3HardwareCursor",0
 s3AccelKey	char	"s3Acceleration",0
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		VidSetS3
+		VidSetAcc
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 SYNOPSIS:	Set the video mode for the selected device, then set up the S3
@@ -71,7 +71,7 @@ PASS:		ds	- dgroup, as VidSetDevice leaves it
 		ss:[vesaMode] - the mode for the selected device
 
 RETURN:		nothing
-		cs:[s3Caps], cs:[s3Status] and cs:[s3CursorUsable] say what the
+		cs:[s3Caps], cs:[s3Status] and cs:[accCursorUsable] say what the
 		hardware can do, and what the driver has switched on
 
 DESTROYED:	nothing
@@ -103,7 +103,7 @@ REVISION HISTORY:
 	cx	11/2026		Initial version
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-VidSetS3	proc	near
+VidSetAcc	proc	near
 	uses	ax, bx, cx, dx, ds, si, es
 	.enter
 
@@ -140,8 +140,8 @@ cursorDefault:
 	; block of s3Constant.def.
 
 	mov	ss:[s3AccelMode], S3ACCEL_HARDWARE
-	mov	ss:[s3AccelOps], mask S3EO_FILL or mask S3EO_BLT or \
-				mask S3EO_LINE or mask S3EO_EXPAND
+	mov	ss:[s3AccelOps], mask AEO_FILL or mask AEO_BLT or \
+				mask AEO_LINE or mask AEO_EXPAND
 	mov	cx, cs
 	mov	dx, offset s3AccelKey
 	mov	ds, cx
@@ -182,16 +182,16 @@ accelDiagnostic:
 	jmp	accelDone
 
 accelFill:
-	mov	ss:[s3AccelOps], mask S3EO_FILL
+	mov	ss:[s3AccelOps], mask AEO_FILL
 	jmp	accelDone
 accelBlt:
-	mov	ss:[s3AccelOps], mask S3EO_BLT
+	mov	ss:[s3AccelOps], mask AEO_BLT
 	jmp	accelDone
 accelLine:
-	mov	ss:[s3AccelOps], mask S3EO_LINE
+	mov	ss:[s3AccelOps], mask AEO_LINE
 	jmp	accelDone
 accelMono:
-	mov	ss:[s3AccelOps], mask S3EO_EXPAND
+	mov	ss:[s3AccelOps], mask AEO_EXPAND
 	jmp	accelDone
 
 accelBoolean:
@@ -207,6 +207,6 @@ accelDone:
 
 	.leave
 	ret
-VidSetS3	endp
+VidSetAcc	endp
 
 VidEnds		Misc

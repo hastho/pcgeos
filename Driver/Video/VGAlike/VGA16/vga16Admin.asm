@@ -234,7 +234,7 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 VidTestVGA16	proc	near
-ifdef S3_HW_POINTER
+ifdef ACC_HW_POINTER
 		mov	ax, VM_640x480_16		; the S3 build: VESA mode number
 else
 		mov	ax, VD_VESA_640x480_16
@@ -267,7 +267,7 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 VidTestSVGA16	proc	near
-ifdef S3_HW_POINTER
+ifdef ACC_HW_POINTER
 		mov	ax, VM_800x600_16		; the S3 build: VESA mode number
 else
 		mov	ax, VD_VESA_800x600_16
@@ -300,7 +300,7 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 VidTestUVGA16	proc	near
-ifdef S3_HW_POINTER
+ifdef ACC_HW_POINTER
 		mov	ax, VM_1Kx768_16		; the S3 build: VESA mode number
 else
 		mov	ax, VD_VESA_1Kx768_16
@@ -332,7 +332,7 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 VidTestHVGA16	proc	near
-ifdef S3_HW_POINTER
+ifdef ACC_HW_POINTER
 		mov	ax, VM_1280x1K_16		; the S3 build: VESA mode number
 else
 		mov	ax, VD_VESA_1280x1K_16	
@@ -341,7 +341,7 @@ endif
 		ret
 VidTestHVGA16	endp
 
-ifndef S3_HW_POINTER
+ifndef ACC_HW_POINTER
 VidTestVESA_640x350_16	proc	near
 		mov	ax, VD_VESA_640x350_16
 		call	VidTestVESA
@@ -533,7 +533,7 @@ VidTestVESA_DPI120_16	proc	near
 		call	VidTestVESA
 		ret
 VidTestVESA_DPI120_16	endp
-endif	; not S3_HW_POINTER
+endif	; not ACC_HW_POINTER
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -564,7 +564,7 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 
-ifdef S3_HW_POINTER
+ifdef ACC_HW_POINTER
 	;
 	; The S3 build (S316) looks for the standard VESA mode number in the
 	; BIOS mode list, as VGA8 does, and checks that the mode has 16 bits
@@ -619,7 +619,7 @@ notPresent:
 		mov	ax, DP_NOT_PRESENT
 		jmp	done
 VidTestVESA	endp
-else	; not S3_HW_POINTER
+else	; not ACC_HW_POINTER
 VidTestVESA	proc	near
 		uses	di, bx, cx
 		.enter
@@ -770,7 +770,7 @@ notPresent::
 		mov	ax, DP_NOT_PRESENT	; 
 		jmp	done
 VidTestVESA	endp
-endif	; not S3_HW_POINTER
+endif	; not ACC_HW_POINTER
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -840,7 +840,7 @@ endif ; ALLOW_BIG_MOUSE_POINTER
 		; just use the BIOS extension
 
 if not NT_DRIVER
-ifndef S3_HW_POINTER
+ifndef ACC_HW_POINTER
 		mov	bx, ss:[hostIfVersion] 	; mode number, clear memory
 		cmp	bx, REQUIRED_HOSTIF_VIDEO_API
 		jb	regularSetup
@@ -900,12 +900,12 @@ setResolution:
 
 		jmp	commonSetup
 regularSetup:
-endif	; not S3_HW_POINTER
+endif	; not ACC_HW_POINTER
 		mov	ah, VESA_BIOS_EXT
 		mov	al, VESA_SET_MODE
 		mov	bx, ss:[vesaMode] 	; mode number, clear memory
 		int	VIDEO_BIOS
-ifdef S3_HW_POINTER
+ifdef ACC_HW_POINTER
 		mov	bx, ss:[vesaMode]	; not every BIOS keeps bx
 endif
 

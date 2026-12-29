@@ -51,13 +51,13 @@ endif
 ;
 ;	This is the only switch the shared VGA8 sources look for.  Wherever
 ;	the S3 driver has to behave differently from VGA8, the VGA8 source
-;	holds an "ifdef S3_HW_POINTER" block.  VGA8 does not define the symbol,
+;	holds an "ifdef ACC_HW_POINTER" block.  VGA8 does not define the symbol,
 ;	so the VGA8 build, and every other driver that uses these sources,
 ;	assembles exactly as before.
 ;----------------------------------------------------------------------------
 
-S3_HW_POINTER		=	TRUE	; the driver owns the cursor hardware
-S3_ENGINE		=	TRUE	; the 2D engine draws fills, BitBLTs, lines
+ACC_HW_POINTER		=	TRUE	; the driver owns the cursor hardware
+ACC_ENGINE		=	TRUE	; the 2D engine draws fills, BitBLTs, lines
 
 ;----------------------------------------------------------------------------
 ;	VGA CRTC register access
@@ -623,10 +623,10 @@ S3ACCEL_HARDWARE	=	2	; allow the engine, if it passes its tests
 ; a card.
 S3EngineOps		record
     :4,
-    S3EO_EXPAND:1,		; 1-bit data expanded by the engine: text
-    S3EO_LINE:1,		; solid 1-pixel line (VidDrawLine, VidPolyline)
-    S3EO_BLT:1,			; screen-to-screen BitBLT (BltSimpleLine)
-    S3EO_FILL:1,		; solid rectangle fill (DrawOptRect)
+    AEO_EXPAND:1,		; 1-bit data expanded by the engine: text
+    AEO_LINE:1,		; solid 1-pixel line (VidDrawLine, VidPolyline)
+    AEO_BLT:1,			; screen-to-screen BitBLT (BltSimpleLine)
+    AEO_FILL:1,		; solid rectangle fill (DrawOptRect)
 S3EngineOps		end
 
 ;----------------------------------------------------------------------------

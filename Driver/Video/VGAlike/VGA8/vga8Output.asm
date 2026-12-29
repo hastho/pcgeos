@@ -60,16 +60,16 @@ DrawOptRect	proc	near
 		test	cs:[driverState], mask VS_DITHER
 		LONG jnz	BlastDitheredRect
 
-ifdef	S3_ENGINE
+ifdef	ACC_ENGINE
 		; A solid colour: the S3 engine fills it, if it may.  It
 		; returns carry set for a rectangle the CPU has to draw.
 
-		test	cs:[s3EngineUsable], mask S3EO_FILL
-		jz	S3OptRectSoftware
-		call	S3DrawOptRect
-		jc	S3OptRectSoftware
+		test	cs:[accEngineUsable], mask AEO_FILL
+		jz	AccOptRectSoftware
+		call	AccDrawOptRect
+		jc	AccOptRectSoftware
 		ret
-S3OptRectSoftware:
+AccOptRectSoftware:
 endif
 
 		; drawing a solid rectangle.  See if it's just one pixel wide,
@@ -587,13 +587,13 @@ REVISION HISTORY:
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 
 DrawSpecialRect	proc		near
-ifdef	S3_ENGINE
+ifdef	ACC_ENGINE
 		; The S3 engine draws masks and mix modes, if it may.  It
 		; returns carry set for a rectangle the CPU has to draw.
 
-		test	cs:[s3EngineUsable], mask S3EO_EXPAND
+		test	cs:[accEngineUsable], mask AEO_EXPAND
 		jz	DSR_software
-		call	S3DrawSpecialRect
+		call	AccDrawSpecialRect
 		jc	DSR_software
 		ret
 DSR_software:

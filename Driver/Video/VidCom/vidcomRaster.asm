@@ -220,16 +220,16 @@ CASIO <		call	SetCasioModeFar					>
 
 		; DO IT...
 
-ifdef	S3_ENGINE
+ifdef	ACC_ENGINE
 		; The S3 engine copies the whole rectangle with one command
 		; if no line of the destination needs clipping.  Carry set:
 		; BltQuick copies it.
 
-		test	ss:[s3EngineUsable], mask S3EO_BLT ; dgroup is ss here
-		jz	S3BltWhole
-		call	S3BltRect
-		LONG jnc S3BltRectDone
-S3BltWhole:
+		test	ss:[accEngineUsable], mask AEO_BLT ; dgroup is ss here
+		jz	AccBltWhole
+		call	AccBltRect
+		LONG jnc AccBltRectDone
+AccBltWhole:
 endif
 		mov	bx, ss:[d_y1]		; load source y postion
 ifdef	REAL_BLT_SUPPORT
@@ -255,8 +255,8 @@ endif
 endif
 		; === BBX
 endif
-ifdef	S3_ENGINE
-S3BltRectDone:
+ifdef	ACC_ENGINE
+AccBltRectDone:
 endif
 
 		; restore EGA to default state

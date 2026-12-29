@@ -308,13 +308,13 @@ RVS_loop:
 RestoreVidState	endp
 
 
-ifdef	S3_ENGINE
+ifdef	ACC_ENGINE
 ;
 ; GrMulWWFixedPtr without the far call, for each character of scaled text:
 ; dx.cx <- ds:si * es:di (WWFixed), bits 16-47 of the 64-bit product as
 ; the kernel gives them.  EAX and EDX are kept whole.
 ;
-S3MulWWFixedPtr	macro
+AccMulWWFixedPtr	macro
 .386
 	push	eax
 	push	edx
@@ -389,8 +389,8 @@ DoComplexMove	proc	near
 	jz	notRotated			;branch if not rotated
 	push	si
 	add	si, offset TM_12		;ds:si <- ptr to tm12
-ifdef	S3_ENGINE
-	S3MulWWFixedPtr				;rotate difference by tm12
+ifdef	ACC_ENGINE
+	AccMulWWFixedPtr				;rotate difference by tm12
 else
 	call	GrMulWWFixedPtr			;rotate difference by tm12
 endif
@@ -400,8 +400,8 @@ endif
 	pop	si
 notRotated:
 	add	si, offset TM_11		;ds:si <- ptr to tm11
-ifdef	S3_ENGINE
-	S3MulWWFixedPtr				;scale difference by tm11
+ifdef	ACC_ENGINE
+	AccMulWWFixedPtr				;scale difference by tm11
 else
 	call	GrMulWWFixedPtr			;scale difference by tm11
 endif

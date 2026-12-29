@@ -18,8 +18,8 @@ DESCRIPTION:
 	from the 86C801 on.  It is the VGA16 driver plus the S3 files of the
 	256-colour S3 driver, in the same way as that driver is the VGA8
 	driver plus the S3 files (S3/s3Manager.asm).  There is one copy of
-	every source: the VGA16 sources hold "ifdef S3_ENGINE" and "ifdef
-	S3_HW_POINTER" blocks, and the S3 sources hold "ifdef S3_BPP16"
+	every source: the VGA16 sources hold "ifdef ACC_ENGINE" and "ifdef
+	ACC_HW_POINTER" blocks, and the S3 sources hold "ifdef S3_BPP16"
 	blocks where a pixel is two bytes.  Only this driver defines
 	S3_BPP16.
 

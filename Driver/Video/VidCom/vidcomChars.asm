@@ -551,8 +551,8 @@ PSL_skipChar:
 	loop	PSL_loop		;decrement cx and loop while not zero.
 
 PSL_done:
-ifdef	S3_ENGINE
-	call	S3CharsDone		;the engine's characters are done
+ifdef	ACC_ENGINE
+	call	AccCharsDone		;the engine's characters are done
 endif
 ;CASIO < jmp	cancelAutoTrans						>
 ;CASIO <autoTransCancelled:						>
@@ -1048,8 +1048,8 @@ endif
 	push	cx
 	mov	cx,ds:[FB_kernCount]	;cx <- number of kerning pairs
 	mov	di,ds:[FB_kernPairPtr]	;es:di = kerning table
-ifdef	S3_ENGINE
-	call	S3KernFind		;binary search if sorted
+ifdef	ACC_ENGINE
+	call	AccKernFind		;binary search if sorted
 else
 	repne	scasw			;scan table
 endif

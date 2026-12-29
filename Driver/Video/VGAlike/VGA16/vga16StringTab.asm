@@ -27,7 +27,7 @@ DESCRIPTION:
 	; offer, under its own names, so that the device list in Preferences
 	; shows which driver a line selects.
 
-ifdef S3_HW_POINTER
+ifdef ACC_HW_POINTER
 VD_VESA_640x480_16              enum    VideoDevice, 0
 VD_VESA_800x600_16              enum    VideoDevice
 VD_VESA_1Kx768_16               enum    VideoDevice
@@ -91,7 +91,7 @@ DriverExtendedInfoTable <
 
 
 	; this is the table of near pointers to the device strings
-ifdef S3_HW_POINTER
+ifdef ACC_HW_POINTER
 VGA16StringTable lptr.char \
 			VGAString,                      ; VD_VESA_640x480_16
 			SVGAString,                     ; VD_VESA_800x600_16
@@ -191,5 +191,5 @@ LocalDefString VGA72DPIString <"Basebox: 72 DPI 64K-color",0>
 LocalDefString VGA96DPIString <"Basebox: 96 DPI 64K-color",0>
 LocalDefString VGA120DPIString <"Basebox: 120 DPI 64K-color",0>
 endif
-endif	; S3_HW_POINTER
+endif	; ACC_HW_POINTER
    

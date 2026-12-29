@@ -81,7 +81,7 @@ REVISION HISTORY:
 
 VidPolygon	proc	far
 		
-ifdef	S3_ENGINE
+ifdef	ACC_ENGINE
 		; VidPolygon calls VidLineDDA for each edge.  Through the
 		; movable resource that is a ResourceCallInt each time: lock
 		; VideoLine once here and call it directly.
@@ -89,8 +89,8 @@ ifdef	S3_ENGINE
 		push	ax, bx
 		mov	bx, vseg VideoLine
 		call	MemLockFixedOrMovable
-		mov	ss:[s3LineDDA].segment, ax
-		mov	ss:[s3LineDDA].offset, offset VidLineDDA
+		mov	ss:[accLineDDA].segment, ax
+		mov	ss:[accLineDDA].offset, offset VidLineDDA
 		pop	ax, bx
 endif
 		; store away some interesting info
@@ -126,7 +126,7 @@ MEM <		andnf	es:[W_grFlags], not mask WGF_BUFFER_VALID	>
 
 		; all done with drawing, exit
 done:
-ifdef	S3_ENGINE
+ifdef	ACC_ENGINE
 		push	bx
 		mov	bx, vseg VideoLine
 		call	MemUnlockFixedOrMovable
@@ -204,8 +204,8 @@ loadNextLine:
 		clr	al				; dont skip anything
 		mov	dx, cs
 		mov	cx, offset FillRightDDA		; dx:cx -> callback 
-ifdef	S3_ENGINE
-		call	ss:[s3LineDDA]		; VidLineDDA, see VidPolygon
+ifdef	ACC_ENGINE
+		call	ss:[accLineDDA]		; VidLineDDA, see VidPolygon
 else
 		call	VidLineDDA
 endif
@@ -432,8 +432,8 @@ loadNextLine:
 		clr	al				; dont skip anything
 		mov	dx, cs
 		mov	cx, offset ScanLeftDDA		; dx:cx -> callback 
-ifdef	S3_ENGINE
-		call	ss:[s3LineDDA]		; VidLineDDA, see VidPolygon
+ifdef	ACC_ENGINE
+		call	ss:[accLineDDA]		; VidLineDDA, see VidPolygon
 else
 		call	VidLineDDA
 endif
