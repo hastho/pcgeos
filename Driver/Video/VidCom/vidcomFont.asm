@@ -308,6 +308,28 @@ RVS_loop:
 RestoreVidState	endp
 
 
+ifdef	S3_ENGINE
+;
+; GrMulWWFixedPtr without the far call, for each character of scaled text:
+; dx.cx <- ds:si * es:di (WWFixed), bits 16-47 of the 64-bit product as
+; the kernel gives them.  EAX and EDX are kept whole.
+;
+S3MulWWFixedPtr	macro
+.386
+	push	eax
+	push	edx
+	mov	eax, ds:[si]
+	imul	{dword} es:[di]			;edx:eax <- product
+	shr	eax, 16
+	mov	cx, ax				;cx <- fraction
+	mov	ax, dx				;ax <- integer
+	pop	edx
+	mov	dx, ax				;dx.cx <- result
+	pop	eax
+.186
+endm
+endif
+
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		DoComplexMove
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -367,14 +389,22 @@ DoComplexMove	proc	near
 	jz	notRotated			;branch if not rotated
 	push	si
 	add	si, offset TM_12		;ds:si <- ptr to tm12
+ifdef	S3_ENGINE
+	S3MulWWFixedPtr				;rotate difference by tm12
+else
 	call	GrMulWWFixedPtr			;rotate difference by tm12
+endif
 	add	cs:fracYPosition, ch
 	adc	bx, dx				;bx.fracYPosition <- new y pos
 	mov	cs:PSL_saveYPos, bx		;store PutStringLow copy
 	pop	si
 notRotated:
 	add	si, offset TM_11		;ds:si <- ptr to tm11
+ifdef	S3_ENGINE
+	S3MulWWFixedPtr				;scale difference by tm11
+else
 	call	GrMulWWFixedPtr			;scale difference by tm11
+endif
 	add	cs:fracPosition, ch
 	adc	ax, dx				;ax.fracPosition <- new x pos
 

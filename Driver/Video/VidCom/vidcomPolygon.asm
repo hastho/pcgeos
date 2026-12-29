@@ -81,6 +81,18 @@ REVISION HISTORY:
 
 VidPolygon	proc	far
 		
+ifdef	S3_ENGINE
+		; VidPolygon calls VidLineDDA for each edge.  Through the
+		; movable resource that is a ResourceCallInt each time: lock
+		; VideoLine once here and call it directly.
+
+		push	ax, bx
+		mov	bx, vseg VideoLine
+		call	MemLockFixedOrMovable
+		mov	ss:[s3LineDDA].segment, ax
+		mov	ss:[s3LineDDA].offset, offset VidLineDDA
+		pop	ax, bx
+endif
 		; store away some interesting info
 
 		cmp	cx, 3
@@ -114,6 +126,12 @@ MEM <		andnf	es:[W_grFlags], not mask WGF_BUFFER_VALID	>
 
 		; all done with drawing, exit
 done:
+ifdef	S3_ENGINE
+		push	bx
+		mov	bx, vseg VideoLine
+		call	MemUnlockFixedOrMovable
+		pop	bx
+endif
 NMEM <	cmp	ss:[xorHiddenFlag],0	;check for ptr hidden.		>
 NMEM <	jz	noRedrawXOR		;go and redraw it if it was hidden.>
 NMEM <	call	ShowXORFar						>
@@ -186,7 +204,11 @@ loadNextLine:
 		clr	al				; dont skip anything
 		mov	dx, cs
 		mov	cx, offset FillRightDDA		; dx:cx -> callback 
+ifdef	S3_ENGINE
+		call	ss:[s3LineDDA]		; VidLineDDA, see VidPolygon
+else
 		call	VidLineDDA
+endif
 
 		; only do the left edge until we hit the minimum
 nextLine:
@@ -410,7 +432,11 @@ loadNextLine:
 		clr	al				; dont skip anything
 		mov	dx, cs
 		mov	cx, offset ScanLeftDDA		; dx:cx -> callback 
+ifdef	S3_ENGINE
+		call	ss:[s3LineDDA]		; VidLineDDA, see VidPolygon
+else
 		call	VidLineDDA
+endif
 
 		; only do the left edge until we hit the minimum
 nextLine:

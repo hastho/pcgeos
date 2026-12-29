@@ -134,6 +134,8 @@ s3EngineUsable	S3EngineOps <>	; operations the hooks give to the
 				;  s3AccelMode = S3ACCEL_HARDWARE
 s3EngSaved	byte	?	; nonzero: S3EngineSetup changed CR40 and CR50
 s3EngFamily	byte	?	; S3FAM_ value
+s3ExpandCmd	word	?	; GE_CMD of a colour expansion, with the byte
+				; order S3EngExpandTest found
 s3EngChipId	byte	?	; CR30 as read by S3EngineSetup
 s3EngSaved40	byte	?	; CR40 before S3EngineSetup
 s3EngSaved50	byte	?	; CR50 before S3EngineSetup
@@ -142,5 +144,18 @@ s3EngLastLine	word	?	; last line of video RAM the engine can reach
 s3EngLineBias	byte	?	; nonzero: the line engine takes the diagonal
 				;  step on error term >= length, not >= 0
 				;  (86Box); S3DrawLine adds the length
+s3LineBatch	byte	0	; nonzero: S3Polyline draws a batch of lines,
+				;  S3EngLine leaves out the waits and the colour
+s3CharState	byte	?	; nonzero: the engine still has the colour,
+				;  mixes and PIX_CNTL of S3DrawChar; the next
+				;  S3EngWait puts PIX_CNTL back
+s3CharColor	byte	?	; the colour S3DrawChar loaded
+s3LineDDA	fptr.far ?	; VidLineDDA in the locked VideoLine: VidPolygon
+				;  calls it without ResourceCallInt
+s3WinPage	word	?	; bank whose whole lines are known; S3EngineSetup
+				;  sets 0x7fff, which no bank has
+s3WinFirstY	word	?	; first and last line wholly in s3WinPage
+s3WinLastY	word	?
+s3WinFirstOff	word	?	; offset of line s3WinFirstY in the bank
 
 s3MapBuffer	byte	S3_CURSOR_MAP_SIZE dup (?)

@@ -584,6 +584,16 @@ haveBrushHeight:
 		jns	haveBrushSize
 		clr	al
 haveBrushSize:
+ifdef	S3_ENGINE
+		; The S3 engine draws a polyline of a 1-pixel pen that needs
+		; no clipping in one batch.  Carry set: segment by segment.
+
+		tst	ax
+		jnz	polyBrush
+		call	S3Polyline
+		LONG jnc done
+polyBrush:
+endif
 		mov	cs:[PRD_incWidth], al	; bump width
 		mov	cs:[PRD_incHeight], ah	; bump height
 		mov	cs:[VP_incWidth], al	

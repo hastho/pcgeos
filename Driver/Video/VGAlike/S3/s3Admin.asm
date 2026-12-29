@@ -141,7 +141,7 @@ cursorDefault:
 
 	mov	ss:[s3AccelMode], S3ACCEL_HARDWARE
 	mov	ss:[s3AccelOps], mask S3EO_FILL or mask S3EO_BLT or \
-				mask S3EO_LINE
+				mask S3EO_LINE or mask S3EO_EXPAND
 	mov	cx, cs
 	mov	dx, offset s3AccelKey
 	mov	ds, cx
@@ -171,6 +171,8 @@ cursorDefault:
 	je	accelBlt
 	cmp	es:[s3IniValue], 'l'	; "line": only lines on the engine
 	je	accelLine
+	cmp	es:[s3IniValue], 'm'	; "mono": only 1-bit data (text)
+	je	accelMono
 	cmp	es:[s3IniValue], 'e'	; "emulated", the spelling the Basebox
 	je	accelDiagnostic		; notes use for the same mode
 	jmp	accelSoftware		; anything else is the safe end
@@ -187,6 +189,9 @@ accelBlt:
 	jmp	accelDone
 accelLine:
 	mov	ss:[s3AccelOps], mask S3EO_LINE
+	jmp	accelDone
+accelMono:
+	mov	ss:[s3AccelOps], mask S3EO_EXPAND
 	jmp	accelDone
 
 accelBoolean:

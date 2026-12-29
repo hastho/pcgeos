@@ -1621,6 +1621,17 @@ MEM <           NextScan    di, bx     >
                 jae     doPartial
 
 notPartial:
+ifdef	S3_ENGINE
+		; The S3 engine draws a line without a draw mask.
+
+		test	ss:[s3EngineUsable], mask S3EO_EXPAND
+		jz	monoSoftware
+		tst	bh
+		jnz	monoSoftware
+		call	S3MonoScan
+		jnc	done
+monoSoftware:
+endif
 		mov	ah, ss:lineMask		; draw mask to use
                 tst     bh
                 jz      noDrawMask1
