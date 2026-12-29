@@ -158,6 +158,9 @@ endif
 		cmp	cs:[DriverTable].VDI_device, 0xffff
 		je	done
 
+ifdef	ACC_EXIT_RELEASE
+		call	AccExitRelease			; hand the chip back
+endif
 if not NT_DRIVER
 		; get the previous video mode.  The VESA standard says that
 		; this should work with VESA boards as well...

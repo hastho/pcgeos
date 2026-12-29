@@ -1,0 +1,59 @@
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+	Copyright (c) 2026 GeoWorks Community -- All Rights Reserved
+
+PROJECT:	PC GEOS
+MODULE:		ATI Mach64 Video Driver
+FILE:		m64Variable.def
+
+AUTHOR:		GeoWorks Community
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial revision
+
+DESCRIPTION:
+	Driver variables of the Mach64 driver.  The VGA8 variables come
+	first: every VGA8 path stays as the fall back.
+
+	$Id$
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+
+ifdef	M64_BPP16
+include vga16Variable.def	; the 64K-colour driver (M6416)
+else
+include vga8Variable.def
+endif
+
+m64AccelMode	byte	?	; screen0::atiAcceleration, M64ACCEL_ value
+m64AccelOps	AccEngineOps <>	; operations the ini file allows
+m64IniValue	byte	M64_INI_VALUE_SIZE dup (?)
+
+m64Found	byte	?	; nonzero: a Mach64 answered (M64Identify)
+m64IoBase	word	?	; I/O base of the non-GUI registers
+m64BlockIO	byte	?	; nonzero: block I/O, else sparse I/O
+m64ChipId	word	?	; CONFIG_CHIP_ID bits 15-0
+m64CfgSaved	byte	?	; nonzero: m64CfgCntl and m64Gr06 hold the
+				;  values to put back
+m64CfgCntl	word	?	; CONFIG_CNTL bits 15-0 before the driver
+m64Gr06		byte	?	; GR06 before the driver
+
+accEngineUsable	AccEngineOps <>	; operations the hooks give to the engine
+accCursorUsable	byte	?	; the hardware cursor: not yet on the Mach64
+m64Pitch	word	?	; bytes in a line
+m64LastLine	word	?	; last line of video RAM the engine may use
+m64LineBatch	byte	?	; nonzero: AccPolyline draws a batch of lines
+m64CharState	byte	?	; nonzero: the engine keeps the colour and
+				;  mixes of AccDrawChar
+m64CharColor	word	?	; the colour AccDrawChar loaded
+m64ExpandBg	word	?	; M64EngExpandStart: the colour of the 0 bits
+accLineDDA	fptr.far ?	; VidLineDDA in the locked VideoLine: VidPolygon
+				;  calls it without ResourceCallInt
+ifndef	M64_BPP16	; the bank fast path: VGA8 only
+m64WinPage	word	?	; bank whose whole lines are known
+m64WinFirstY	word	?	; first and last line wholly in m64WinPage
+m64WinLastY	word	?
+m64WinFirstOff	word	?	; offset of line m64WinFirstY in the bank
+endif

@@ -1,0 +1,297 @@
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+	Copyright (c) 2026 GeoWorks Community -- All Rights Reserved
+
+PROJECT:	PC GEOS
+MODULE:		ATI Mach64 Video Driver
+FILE:		m64Constant.def
+
+AUTHOR:		GeoWorks Community
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial revision
+
+DESCRIPTION:
+	Constants for the ATI Mach64 driver: the VGA8 constants, the
+	switches for the shared hooks, and the Mach64 registers.
+
+	Sources of the hardware values:
+	[XF]	XFree86 3.3.6, xc/programs/Xserver/hw/xfree86/accel/mach64/
+		regmach64.h, mach64init.c, mach64line.c
+	[XL]	ATI RAGE XL/XC Register Reference (1999), chapter 2 (the VGA
+		aperture, Table 2-9) and chapter 5 (draw engine)
+	[FB]	FreeBE/AF mach64 driver (the ATI BIOS calls A0xxh)
+	[AP]	ATIPROBE 0.4 on 86Box 6.0: Mach64 GX, CT, VT, VT2
+
+	$Id$
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+
+; The driver is the VGA8 8-bit VESA driver plus the Mach64 engine.  The
+; 64K-colour driver (M6416) defines M64_BPP16 and starts from the VGA16
+; constants instead.
+
+ifdef	M64_BPP16
+include vga16Constant.def
+else
+include vga8Constant.def
+endif
+
+;----------------------------------------------------------------------------
+;	Switches for the shared sources
+;
+;	ACC_HW_POINTER selects the accelerated driver's mode set routine
+;	(VidSetAcc) and device names in VGA8; ACC_ENGINE the engine hooks in
+;	VGA8 and VidCom.  ACC_DEVICE_M64 selects the ATI device names.
+;----------------------------------------------------------------------------
+
+ACC_HW_POINTER		=	TRUE
+ACC_ENGINE		=	TRUE
+ACC_DEVICE_M64		=	TRUE
+ACC_EXIT_RELEASE	=	TRUE	; VidExit calls AccExitRelease
+
+;----------------------------------------------------------------------------
+;	ATI BIOS
+;----------------------------------------------------------------------------
+
+ATI_ROM_SEGMENT		=	0xC000
+ATI_ROM_SIGNATURE	=	0x30	; " 761295520" at C000:0030 [XF]
+ATI_ROM_SIGNATURE_LEN	=	10
+ATI_BIOS_GET_IO		=	0xA012	; INT 10h: dx = I/O base, cx = 1 for
+					;  block I/O (relocatable) [FB]
+
+;----------------------------------------------------------------------------
+;	Mach64 I/O registers
+;
+;	Sparse I/O (Mach64 GX, CX and ISA/VLB cards): the register with
+;	index i is at base + (i shl 10), base 2ECh, 1CCh or 1C8h.  Block I/O
+;	(CT and later): at base + byte offset [XF].  The driver uses I/O for
+;	these two registers only; all others go through the register window.
+;----------------------------------------------------------------------------
+
+M64_SIO_SCRATCH_REG0	=	0x10	; sparse index
+M64_SIO_CONFIG_CNTL	=	0x1A
+M64_SIO_CONFIG_CHIP_ID	=	0x1B
+M64_BIO_SCRATCH_REG0	=	0x80	; block byte offset
+M64_BIO_CONFIG_CHIP_ID	=	0xE0
+M64_BIO_CONFIG_CNTL	=	0xDC
+
+CFG_MEM_VGA_AP_EN	=	0x0004	; CONFIG_CNTL: the registers in the VGA
+					;  aperture at B000:FC00 [XL 2-9]
+
+;----------------------------------------------------------------------------
+;	The register window
+;
+;	With CFG_MEM_VGA_AP_EN and GR06 mapping 128 KiB at A0000, register
+;	block 0 is the last KiB below C0000h [XL 2.3.2]: register offset r
+;	is at M64_REG_SEGMENT:(M64_REG_BASE + r).  The VESA window at A000 is
+;	not changed by it [AP].
+;----------------------------------------------------------------------------
+
+M64_REG_SEGMENT		=	0xBF00
+M64_REG_BASE		=	0x0C00
+
+GC_INDEX		=	0x3CE	; VGA graphics controller
+GC_DATA			=	0x3CF
+GC_MISC			=	6	; GR06
+GC_MISC_MAP_MASK	=	0x0C	; bits 3-2: memory map; 00 = 128 KiB
+
+; register offsets [XF regmach64.h]
+M64R_CRTC_OFF_PITCH	=	0x014
+M64R_BUS_CNTL		=	0x0A0
+M64R_MEM_VGA_WP_SEL	=	0x0B4
+M64R_MEM_VGA_RP_SEL	=	0x0B8
+M64R_GEN_TEST_CNTL	=	0x0D0
+M64R_CONFIG_CHIP_ID	=	0x0E0
+
+M64R_DST_OFF_PITCH	=	0x100
+M64R_DST_Y_X		=	0x10C
+M64R_DST_HEIGHT		=	0x114
+M64R_DST_HEIGHT_WIDTH	=	0x118
+M64R_DST_BRES_LNTH	=	0x120
+M64R_DST_BRES_ERR	=	0x124
+M64R_DST_BRES_INC	=	0x128
+M64R_DST_BRES_DEC	=	0x12C
+M64R_DST_CNTL		=	0x130
+M64R_SRC_OFF_PITCH	=	0x180
+M64R_SRC_Y_X		=	0x18C
+M64R_SRC_WIDTH1		=	0x190
+M64R_SRC_HEIGHT1_WIDTH1	=	0x198
+M64R_SRC_Y_X_START	=	0x1A4
+M64R_SRC_HEIGHT2_WIDTH2	=	0x1B0
+M64R_SRC_CNTL		=	0x1B4
+M64R_HOST_DATA0		=	0x200
+M64R_HOST_CNTL		=	0x240
+M64R_PAT_REG0		=	0x280
+M64R_PAT_REG1		=	0x284
+M64R_PAT_CNTL		=	0x288
+M64R_SC_LEFT_RIGHT	=	0x2A8
+M64R_SC_TOP_BOTTOM	=	0x2B4
+M64R_DP_BKGD_CLR	=	0x2C0
+M64R_DP_FRGD_CLR	=	0x2C4
+M64R_DP_WRITE_MASK	=	0x2C8
+M64R_DP_CHAIN_MASK	=	0x2CC
+M64R_DP_PIX_WIDTH	=	0x2D0
+M64R_DP_MIX		=	0x2D4
+M64R_DP_SRC		=	0x2D8
+M64R_CLR_CMP_CLR	=	0x300
+M64R_CLR_CMP_MASK	=	0x304
+M64R_CLR_CMP_CNTL	=	0x308
+M64R_FIFO_STAT		=	0x310
+M64R_CONTEXT_MASK	=	0x320
+M64R_GUI_STAT		=	0x338
+
+; register values [XF]
+BUS_ERR_ACK_HIGH	=	0x00A0	; BUS_CNTL high word: host and FIFO
+					;  error acknowledge
+GUI_ENGINE_ENABLE	=	0x0100	; GEN_TEST_CNTL
+DST_X_LEFT_TO_RIGHT	=	0x01	; DST_CNTL
+DST_Y_TOP_TO_BOTTOM	=	0x02
+DST_Y_MAJOR		=	0x04
+DST_LAST_PEL		=	0x20
+HOST_BYTE_ALIGN		=	0x01	; HOST_CNTL: each line starts a byte
+PAT_MONO_EN		=	0x01	; PAT_CNTL: 8x8 mono pattern
+
+; DP_SRC: background source in bits 2-0, foreground in 10-8, mono in 17-16
+FRGD_SRC_FRGD_CLR	=	0x0100
+FRGD_SRC_BLIT		=	0x0300
+BKGD_SRC_BKGD_CLR	=	0x0000
+MONO_SRC_PATTERN_HIGH	=	0x0001	; high word: the pattern selects
+MONO_SRC_HOST_HIGH	=	0x0002	; high word: the CPU data selects
+
+; DP_PIX_WIDTH: destination bits 2-0, source bits 10-8 (2 = 8 bits,
+; 4 = 16 bits 565), host data bits 19-16 (0 = 1 bit); DP_CHAIN_MASK [XF]
+ifdef	M64_BPP16
+M64_BITS_PER_PIXEL	=	16
+M64_PIXEL_SHIFT		=	1	; bytes = pixels shl M64_PIXEL_SHIFT
+M64_DP_PIX_WIDTH	=	0x0404
+M64_DP_CHAIN		=	0x8410
+else
+M64_BITS_PER_PIXEL	=	8
+M64_PIXEL_SHIFT		=	0
+M64_DP_PIX_WIDTH	=	0x0202
+M64_DP_CHAIN		=	0x8080
+endif
+
+; mixes [XF]: DP_MIX has the foreground mix in the high word
+M64_MIX_NOT_DST		=	0x00
+M64_MIX_0		=	0x01
+M64_MIX_1		=	0x02
+M64_MIX_DST		=	0x03
+M64_MIX_XOR		=	0x05
+M64_MIX_SRC		=	0x07
+M64_MIX_OR		=	0x0B
+M64_MIX_AND		=	0x0C
+M64_MIX_SOFTWARE	=	0xFF	; not an engine mix: the CPU draws
+
+M64_FIFO_ENTRIES	=	16	; FIFO_STAT bits 15-0, one per used entry
+
+;----------------------------------------------------------------------------
+;	Ini options, in the [screen 0] section like s3Acceleration
+;
+;		atiAcceleration = true | false | fill | blt | line | mono
+;----------------------------------------------------------------------------
+
+M64_INI_VALUE_SIZE	=	16
+
+M64ACCEL_SOFTWARE	=	0
+M64ACCEL_HARDWARE	=	2
+
+; The operations the hooks may give to the engine (accEngineUsable); the
+; field names are the ones VGA8 and VidCom test
+AccEngineOps		record
+    :4,
+    AEO_EXPAND:1,		; 1-bit data expanded by the engine: text
+    AEO_LINE:1,			; solid 1-pixel line
+    AEO_BLT:1,			; screen-to-screen BitBLT
+    AEO_FILL:1,			; solid rectangle fill
+AccEngineOps		end
+
+;----------------------------------------------------------------------------
+;	Engine use
+;----------------------------------------------------------------------------
+
+M64_ENGINE_MIN_PIXELS	=	512	; smaller fills stay with the CPU,
+M64_ENGINE_MIN_LINES	=	32	;  unless they have this many lines
+M64_EXPAND_MAX_WIDTH	=	32	; wider characters: the CPU
+M64_MONO_MIN_PIXELS	=	8	; a narrower bitmap line stays with the CPU
+M64_WAIT_LOOPS_HIGH	=	16	; 16 * 65536 status reads, then give up
+
+ifdef	M64_BPP16
+M64_PROBE_COLOR1	=	0xA55A	; colours of the engine probe
+M64_PROBE_COLOR2	=	0x5AA5
+M64_BLACK		=	0x0000	; mono bitmaps: black on white
+M64_WHITE		=	0xFFFF
+else
+M64_PROBE_COLOR1	=	0x5A	; colours of the engine probe
+M64_PROBE_COLOR2	=	0xA5
+M64_BLACK		=	C_BLACK
+M64_WHITE		=	C_WHITE
+endif
+M64_PROBE_EXPAND_X	=	112	; the expansion test: 16 pixels
+
+ACC_FBF_KERN_SORTED	=	0x20	; FontBufFlags bit 5: sorted kerning
+					;  pairs (see s3Constant.def)
+
+VESA_TOTAL_MEM		=	0x12	; TotalMemory field, in 64 KiB blocks
+
+; M64LoadColor: ax = the current colour as an engine colour
+M64LoadColor	macro
+ifdef	M64_BPP16
+		mov	ax, cs:[currentColor]
+else
+		mov	al, cs:[currentColor]
+		clr	ah
+endif
+endm
+
+; M64ColorTo reg16, reg8: the current colour in reg16 (16 bits) or reg8
+M64ColorTo	macro	reg16, reg8
+ifdef	M64_BPP16
+		mov	reg16, cs:[currentColor]
+else
+		mov	reg8, cs:[currentColor]
+endif
+endm
+
+; M64ByteToPix reg: a byte offset in a line -> pixels
+M64ByteToPix	macro	reg
+ifdef	M64_BPP16
+		shr	reg, 1
+endif
+endm
+
+; M64PixToByte reg: pixels -> bytes
+M64PixToByte	macro	reg
+ifdef	M64_BPP16
+		shl	reg, 1
+endif
+endm
+
+; M64Out reg: write eax to an engine register; es = M64_REG_SEGMENT.
+; M64In reg: read an engine register into eax.  Written as bytes: Esp
+; gives the 32-bit forms with a moffs operand a 4-byte offset, which is
+; wrong in 16-bit code.  66h 26h A3h/A1h + 16-bit offset is mov es:[o], eax
+; and mov eax, es:[o].
+M64Out		macro	reg
+		.inst	byte	0x66, 0x26, 0xA3
+		.inst	word	M64_REG_BASE + reg
+endm
+
+M64In		macro	reg
+		.inst	byte	0x66, 0x26, 0xA1
+		.inst	word	M64_REG_BASE + reg
+endm
+
+; Esp leaves out the 66h of "in eax, dx" and "out dx, eax"
+InEAX		macro
+		.inst	byte	0x66
+		in	ax, dx
+endm
+
+OutEAX		macro
+		.inst	byte	0x66
+		out	dx, ax
+endm

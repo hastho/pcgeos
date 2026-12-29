@@ -1,0 +1,252 @@
+ATI Mach64 accelerated video drivers (m64.geo, m6416.geo)
+===============================================================================
+
+$Id$
+
+Sources of the hardware values:
+[XF]  XFree86 3.3.6, xc/programs/Xserver/hw/xfree86/accel/mach64
+[XL]  ATI RAGE XL/XC Register Reference (1999)
+[PG]  ATI RAGE PRO and Derivatives Programmer's Guide (2000)
+[AP]  ATIPROBE (Tools/atiprobe) on the 86Box Mach64 GX, CT, VT and VT2
+
+
+===============================================================================
+1. What this driver is
+===============================================================================
+
+The driver is the VGA8 8-bit VESA driver with the Mach64 draw engine below
+the acceleration hooks of the S3 driver (Acc* in VGA8 and VidCom).  The VESA
+BIOS of the card sets the mode, and the CPU draws through the 64 KiB banked
+window, as with VGA8.  The engine draws:
+
+	fills (DrawOptRect)
+	screen-to-screen BitBLTs and scrolling (AccBltRect, AccBltLine)
+	solid 1-pixel lines and polylines (AccDrawLine, AccPolyline)
+	text, with a colour expansion of the glyph bits (AccDrawChar)
+	draw masks and mix modes, with the 8x8 mono pattern
+	(AccDrawSpecialRect)
+	lines of monochrome bitmaps (AccMonoScan)
+
+The driver has no hardware cursor; the VGA8 software pointer stays.
+
+Chips: every chip with the Mach64 engine and a VESA BIOS: Mach64 GX, CX, CT,
+ET, VT, GT (3D Rage), Rage II, Rage Pro, Rage LT, Rage XL/XC.  The engine
+registers are the same on all of them [XF][XL].
+
+
+===============================================================================
+2. Switching it on
+===============================================================================
+
+In GEOS.INI:
+
+	[screen 0]
+	driver = m64.geo
+	device = ATI Mach64 Accelerated SuperVGA: 1024x768 256-color
+
+	[screen0]
+	atiAcceleration = true
+
+atiAcceleration (default true):
+
+	true		the engine draws everything in section 1
+	false		VGA8 drawing only
+	fill, blt, line, mono
+			only that kind of operation on the engine, to find
+			which one is wrong on a card
+
+The engine is used only if the check in M64EngineSetup passes (section 4).
+
+
+===============================================================================
+3. The registers
+===============================================================================
+
+3.1 I/O registers
+
+M64Identify finds the I/O registers once:
+
+	1. The PCI BIOS (INT 1Ah B101h, B109h): the I/O BAR (BAR1) of the
+	   first ATI display device on bus 0.  The registers are at
+	   BAR1 + byte offset (block I/O).
+	2. The sparse I/O bases 2ECh, 1CCh and 1C8h of ISA and VLB cards: the
+	   register with index i is at base + (i shl 10).
+
+SCRATCH_REG0 must keep 55555555h and AAAAAAAAh [XF].  The driver uses I/O
+only for SCRATCH_REG0, CONFIG_CHIP_ID and CONFIG_CNTL.
+
+3.2 The register window
+
+A real mode driver cannot use the linear aperture.  The engine registers
+are also in the last KiB of the VGA aperture, at B000:FC00 + offset, if
+[XL Table 2-9]:
+
+	CONFIG_CNTL bit 2 (CFG_MEM_VGA_AP_EN) is set, and
+	GR06 bits 3-2 are 00 (128 KiB at A0000h).
+
+M64OpenRegs sets both after each mode set and checks that CONFIG_CHIP_ID
+reads the same through the window as through I/O.  M64CloseRegs puts the
+old values back: before the next mode set (VidSetAcc) and in VidExit
+(ifdef ACC_EXIT_RELEASE in vidcomInfo.asm).  The VESA window at A000h does
+not change: banks are 32 KiB pages, MEM_VGA_WP_SEL and MEM_VGA_RP_SEL hold
+pages 2b and 2b+1 for bank b [AP].
+
+All engine registers are 32 bits wide.  M64Out and M64In (m64Constant.def)
+write them as bytes: Esp gives "mov es:[offset], eax" a 4-byte offset,
+which is wrong in 16-bit code, and it leaves out the 66h of
+"in eax, dx" and "out dx, eax".  Check new 32-bit code in the .geo with
+objdump -D -b binary -m i8086.
+
+
+===============================================================================
+4. Engine setup and check (M64EngineSetup)
+===============================================================================
+
+Conditions: 64 KiB banks (the hooks turn a bank and an offset into x and
+y), 8-bit pixels, a pitch that is a multiple of 8 pixels, and at least one
+line of video RAM below the screen.
+
+Reset (mach64ResetEngine [XF]): BUS_CNTL |= 00A00000h, then GEN_TEST_CNTL
+bit 8 off and on.
+
+Environment (mach64InitEnvironment [XF]):
+
+	DP_PIX_WIDTH	00000202h: 8-bit source and destination, 1-bit host
+			data (for the colour expansion [PG])
+	DP_CHAIN_MASK	8080h
+	DST_OFF_PITCH,	(pitch / 8) shl 22, offset 0: the engine starts at
+	SRC_OFF_PITCH	video RAM address 0, as bank 0 of the VESA window
+	HOST_CNTL	HOST_BYTE_ALIGN: each line of host data starts on a
+			new byte
+	SC_LEFT_RIGHT,	the whole pitch and all video RAM lines
+	SC_TOP_BOTTOM
+
+The check, on the last line of video RAM: fill 32 pixels, copy 16 of them
+to the right, fill 32 more, read the 80 pixels back.  Then the colour
+expansion: the bytes C0h, 01h must set pixels 0, 1 and 15 of 16.  If the
+expansion fails, the CPU draws text and bitmaps.
+
+If the engine does not answer within 16 * 65536 status reads
+(M64EngWaitQueue, M64EngWaitIdle), accEngineUsable is cleared and VGA8
+draws everything.
+
+
+===============================================================================
+5. The operations
+===============================================================================
+
+Every operation sets the registers it depends on: colour, DP_MIX, DP_SRC
+and DST_CNTL.  Only the characters of one string share a set-up:
+m64CharState says that the engine still has the colour and the mixes of
+AccDrawChar, so the next character writes only DST_Y_X and
+DST_HEIGHT_WIDTH.  AccCharsDone waits at the end of the string.
+
+Fill: DP_SRC = FRGD_SRC_FRGD_CLR, DP_MIX = SRC (foreground), DST (back-
+ground), DST_Y_X = x shl 16 + y, DST_HEIGHT_WIDTH = width shl 16 + height,
+which starts the operation.  Fills with fewer than 512 pixels and fewer
+than 32 lines stay with the CPU: in 86Box the CPU is faster there.
+
+Copy: DP_SRC = FRGD_SRC_BLIT, SRC_Y_X, SRC_WIDTH1.  If the destination is
+right of or below the source, DST_CNTL bit 0 or 1 is clear and the
+coordinates are those of the right or bottom edge.
+
+Line: the error term is 2 * minor - major, less 1 when the line runs back
+along the major axis; the diagonal step is taken on an error term of 0 or
+more.  This gives the pixels of the GEOS line DDA (VidLineDDA): ATIPROBE
+drew 162 lines and found none wrong.  The XFree86 error term (without the
+-1) gives 24 wrong lines.  DST_BRES_ERR, _INC and _DEC take signed 32-bit
+values; DST_BRES_LNTH is the number of pixels, with DST_LAST_PEL, and
+starts the line.
+
+Colour expansion: DP_SRC = MONO_SRC_HOST, FRGD_SRC_FRGD_CLR,
+BKGD_SRC_BKGD_CLR.  The data goes to HOST_DATA0-15, 16 registers in a row
+that all take the next dword, so "rep movsd" sends up to 16 dwords when
+the FIFO has room.  Bit order (DP_BYTE_PIX_ORDER = 0): the first byte in
+memory is the left edge, bit 7 first [PG 6.2.2.3], which is the layout
+of the glyph data.  With HOST_BYTE_ALIGN, the glyph bytes go out as they
+are.  The engine ignores data beyond what it needs [PG].
+
+Draw masks: the 8x8 mono pattern, PAT_REG0 rows 0-3 and PAT_REG1 rows 4-7,
+byte r for the screen lines with y and 7 = r, bit 7 at x and 7 = 0, as in
+maskBuffer.  The 1 bits take the mix of the mode, the 0 bits DST.
+GR_INVERT goes through NOTtable in 256 colours: the CPU draws it.
+
+Mono bitmaps: one colour expansion per line; each byte is the data turned
+left by the bit of the first pixel.
+
+
+===============================================================================
+6. Results
+===============================================================================
+
+86Box 6.0, GeoTach, EC system, 256 colours.  The VGA8 values for the CT are
+from the Mach64 VT2 of the same machine; the primitives that M64 does not
+change take the same time on both cards.
+
+			CT, PCI, P5		GX, VLB, 486DX2-66	VT2, PCI, P5
+			1024x768		640x480			800x600
+	primitive	VGA8	M64		VGA8	M64		VGA8	M64
+	fill window	42.36	3.74		20.17	1.95		25.97	2.93
+	pattern 100	5.43	0.36		8.33	0.83		5.43	0.38
+	xor 100		9.52	0.35		13.24	0.83		9.52	0.38
+	line diagonal	1.67	0.19		3.47	0.49		1.88	0.23
+	text 10pt	0.43	0.19		1.05	0.50		0.45	0.19
+	copy 100	7.43	0.56		8.44	1.22		7.46	0.61
+	scroll vertical	302.44	4.09		122.57	2.48		184.88	3.16
+	bitmap mono 32	0.64	0.68		1.19	1.65		0.65	0.71
+	Overall (RPM)	16.45	39.65		4.43	9.35		12.87	26.24
+
+Times in ms.  The check picture of GeoTach is the same as with VGA8 in all
+three modes, except the clock.
+
+The small mono bitmap of GeoTach is slower with the engine.  Without
+AccMonoScan, "word page down" took 2350 ms instead of 1317 ms on the CT;
+with the engine only for lines of 64 pixels or more, the overall value
+was a little lower on both cards.  The application tests vary by about
+10 percent from run to run, so AccMonoScan stays for all widths.
+
+
+===============================================================================
+6.1 The 64K-colour driver (m6416.geo)
+===============================================================================
+
+M6416 is the VGA16 driver with the same M64 sources, assembled with
+M64_BPP16 (M6416/m6416Manager.asm), as S316 is to S3.  The differences:
+
+	DP_PIX_WIDTH 00000404h, DP_CHAIN_MASK 8410h [XF]
+	pitch in pixels = bytes / 2; x = byte offset / 2
+	colours are words; the mono bitmap colours are 0000h and FFFFh
+	GR_INVERT is NOT of the pixel in 64K colours (ModeINVERT in
+	vga16Output.asm): the engine mix NOT_DST draws it
+	no bank fast path (AccCalcScanFast is VGA8 only)
+
+	[screen 0]
+	driver = m6416.geo
+	device = ATI Mach64 Accelerated SuperVGA: 1024x768 64K-color
+
+86Box, Mach64 CT, Pentium, 1024x768 64K colours, GeoTach, times in ms:
+
+	primitive		VGA16		M6416
+	fill window		71.44		4.25
+	xor 100x100		16.67		0.39
+	invert 100x100		16.26		0.39
+	copy 100x100		14.08		0.62
+	scroll vertical		591.78		4.86
+	text 10pt		0.52		0.19
+	bitmap mono 32		1.02		0.71
+	Overall (RPM)		40.41		110.14
+
+The check picture is the same as with VGA16, except the clock.  GeoTach
+gives 16-bit modes their own RPM scale (C24), so these values do not
+compare with the 256-colour ones.
+
+
+===============================================================================
+7. Open points
+===============================================================================
+
+- The hardware cursor (CUR_* registers).
+- Bank switching through MEM_VGA_WP_SEL/RP_SEL directly, instead of the
+  VESA BIOS call in VESASetBank.
+- Real hardware: tested in 86Box only.
+- The 86Box Mach64 GX has an empty EEPROM: its BIOS offers only 640x480.

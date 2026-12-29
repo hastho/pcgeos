@@ -58,6 +58,14 @@ endif
 	; The S3 driver has the same modes under its own names, so that the
 	; device list in Preferences shows which driver a line selects.
 
+ifdef ACC_DEVICE_M64
+LocalDefString VGAString <"ATI Mach64 Accelerated SuperVGA: 640x480 256-color",0>
+LocalDefString SVGAString <"ATI Mach64 Accelerated SuperVGA: 800x600 256-color",0>
+ifndef PRODUCT_WIN_DEMO
+LocalDefString UVGAString <"ATI Mach64 Accelerated SuperVGA: 1024x768 256-color",0>
+LocalDefString HVGAString <"ATI Mach64 Accelerated SuperVGA: 1280x1024 256-color",0>
+endif
+else
 ifdef ACC_HW_POINTER
 LocalDefString VGAString <"S3 Accelerated SuperVGA: 640x480 256-color",0>
 LocalDefString SVGAString <"S3 Accelerated SuperVGA: 800x600 256-color",0>
@@ -73,5 +81,6 @@ LocalDefString UVGAString <"VESA Compatible SuperVGA: 1024x768 256-color",0>
 LocalDefString HVGAString <"VESA Compatible SuperVGA: 1280x1024 256-color",0>
 endif
 ;LocalDefString TVGAString <"VESA Compatible SuperVGA: 640x400 256-color (TV)",0>
+endif
 endif
 
