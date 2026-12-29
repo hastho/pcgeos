@@ -100,6 +100,7 @@ ConicFrame	struct
     CF_k3	HugeInt		; used to update v on diag moves
     CF_dSdx	HugeInt		; x component of gradient vector
     CF_dSdy	HugeInt		; y component of gradient vector
+    CF_k2half	HugeInt		; k2/2, rounded up: end test of an octant
     CF_octCount	word		; octant count
     CF_octant	word		; current octant
     CF_curr	Point		; current point
@@ -1692,6 +1693,60 @@ CompleteVCalc	endp
 endif
 
 
+
+;------------------------------------------------------------------------------
+;	The loops of DrawEvenOctant and DrawOddOctant add one HugeInt in
+;	memory to another for every point.  The kernel needs a 386 (it
+;	saves the 32-bit registers of each thread), so these macros do it
+;	in two 32-bit steps instead of four 16-bit ones.  They use EDI:
+;	the two routines save and restore it.
+;------------------------------------------------------------------------------
+.386
+
+add64	macro	dest, source
+	mov	edi, source.HI_lo
+	add	dest.HI_lo, edi
+	mov	edi, source.HI_hi
+	adc	dest.HI_hi, edi
+endm
+
+sub64	macro	dest, source
+	mov	edi, source.HI_lo
+	sub	dest.HI_lo, edi
+	mov	edi, source.HI_hi
+	sbb	dest.HI_hi, edi
+endm
+
+;
+; Cframe.CF_k2half <- k2/2, rounded up (as sarqw, then incqw on carry).
+; EAX and EDX are trashed.
+;
+SetK2Half	macro
+	local	haveHalf
+	mov	eax, Cframe.CF_k2.HI_lo
+	mov	edx, Cframe.CF_k2.HI_hi
+	sar	edx, 1
+	rcr	eax, 1
+	jnc	haveHalf
+	add	eax, 1
+	adc	edx, 0
+haveHalf:
+	mov	Cframe.CF_k2half.HI_lo, eax
+	mov	Cframe.CF_k2half.HI_hi, edx
+endm
+
+jg64	macro	a, b, blabel		; signed a > b
+	local	notGreater
+	mov	edi, a.HI_hi
+	cmp	edi, b.HI_hi
+	jg	blabel
+	jl	notGreater
+	mov	edi, a.HI_lo
+	cmp	edi, b.HI_lo
+	ja	blabel
+notGreater:
+endm
+
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		DrawEvenOctant
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -1725,17 +1780,18 @@ DrawEvenOctant	proc	near
 		uses	di
 Cframe		local	ConicFrame
 		.enter	inherit
-
-		; first calc k2/2 so we have an ending condition
-
-		movqw	dxcxbxax, Cframe.CF_k2	; get k2
-		sarqw	dxcxbxax		; halve it
-		jnc	drawLoop
-		incqw	dxcxbxax
+		push	eax			; the 32-bit code uses EAX, EDX
+		push	edx			;  and EDI: keep them whole
+		push	edi
+		SetK2Half			; k2/2 for the end test
+		push	ebx
+		push	ecx
+		call	ConicLoad32		; all values in 32 bits ?
+		LONG jnc fastLoop
 
 		; keep drawing until it's time to stop (imagine that !)
 drawLoop:
-		jlqw	dxcxbxax, Cframe.CF_v, neardone
+		jg64	Cframe.CF_v, Cframe.CF_k2half, neardone ; k2/2 < v ?
 		
 		; passed the first test.  Now make sure we're not out of whack
 		; because of the cross-over problem
@@ -1757,10 +1813,8 @@ abort:
 
 		; do whatever we need to do to make the point get into the list
 keepDrawing:
-		mov	di, ax
 		clr	al			; normal addition
 		call	AddPoint		; add in the point
-		mov	ax, di
 		jc	abort
 
 		; update all the decision vars
@@ -1777,9 +1831,10 @@ squareMove:
 
 		; update u,v,d
 
-		addqw	Cframe.CF_v, Cframe.CF_k2, di	; v = v + k2
-		addqw	Cframe.CF_u, Cframe.CF_k1, di	; u = u + k1
-		addqw	Cframe.CF_d, Cframe.CF_u, di	; d = d + new u
+squareAdds:
+		add64	Cframe.CF_v, Cframe.CF_k2	; v = v + k2
+		add64	Cframe.CF_u, Cframe.CF_k1	; u = u + k1
+		add64	Cframe.CF_d, Cframe.CF_u	; d = d + new u
 
 		; before we continue drawing, make sure we're not at the last
 		; point.
@@ -1807,10 +1862,11 @@ updateDiag:
 		;
 		; This partial derivative is equal to (v - u)
 
-		addqw	Cframe.CF_u, Cframe.CF_k2, di	; u = u + k2
-		addqw	Cframe.CF_v, Cframe.CF_k3, di	; v = v + k3
-		jgqw	Cframe.CF_v, Cframe.CF_u, crossedOver, di
-		addqw	Cframe.CF_d, Cframe.CF_v, di	; d = d + new v
+diagAdds:
+		add64	Cframe.CF_u, Cframe.CF_k2	; u = u + k2
+		add64	Cframe.CF_v, Cframe.CF_k3	; v = v + k3
+		jg64	Cframe.CF_v, Cframe.CF_u, crossedOver
+		add64	Cframe.CF_d, Cframe.CF_v	; d = d + new v
 		jmp	checkLastPt
 
 		; OK, we've crossed over.  We need to undo the coordinate
@@ -1819,8 +1875,8 @@ crossedOver:
 		mov	di, Cframe.CF_octant	; get current octant
 		shl	di, 1			; make it a table index
 		call	cs:[evenCrossOver][di]	; repair damage after crossover
-		subqw	Cframe.CF_u, Cframe.CF_k2, di	; u = u + k2
-		subqw	Cframe.CF_v, Cframe.CF_k3, di	; v = v + k3
+		sub64	Cframe.CF_u, Cframe.CF_k2	; u = u - k2
+		sub64	Cframe.CF_v, Cframe.CF_k3	; v = v - k3
 		jmp	squareMove		; didn't want to do this
 
 		; all done with this octant.  Update vars to next one.
@@ -1829,66 +1885,193 @@ crossedOver:
 		; v = round(v - k2 + k3/2)
 		; k1 = k1 - 2*k2 + k3
 		; k2 = k3 - k2
-done:
-		clr	cx			; clear out fractions
-		movqw	dxdibxax, Cframe.CF_u	; get old u
-		negqw	dxdibxax
-		addqw	Cframe.CF_d, dxdibxax	; d = d - u
-		movqw	Cframe.CF_u, dxdibxax	; u = -u
-		movqw	dxdibxax, Cframe.CF_v
-		addqw	Cframe.CF_u, dxdibxax	; u = -u + v
-		sarqw	dxdibxax		; v/2
-		rcr	cl, 1			; one positive fraction
-		addqw	Cframe.CF_d, dxdibxax	; d = d - u + v/2
 
-		movqw	dxdibxax, Cframe.CF_k3	; k3
-		salqw	dxdibxax		; 2*k3
-		addqw	dxdibxax, Cframe.CF_k3	; 3+k3
-		sarqw	dxdibxax		; 3*k3/2
+		;
+		; The loop of above with u, v and d in EBX, ECX and EDX, while
+		; they fit in 32 bits.  An add that overflows is taken back
+		; and the step is done again by the 64-bit loop.
+		;
+fastLoop:
+		cmp	ecx, Cframe.CF_k2half.HI_lo
+		jg	fastDone
+		mov	di, Cframe.CF_curr.P_x
+		cmp	di, ds:[si].C_bounds.R_left
+		jl	fastDone
+		cmp	di, ds:[si].C_bounds.R_right
+		jg	fastDone
+		mov	di, Cframe.CF_curr.P_y
+		cmp	di, ds:[si].C_bounds.R_top
+		jl	fastDone
+		cmp	di, ds:[si].C_bounds.R_bottom
+		jg	fastDone
+		clr	al			; normal addition
+		call	AddPoint		; add in the point
+		jc	fastAbort
+		or	edx, edx		; d < 0 ?  (Esp drops the 66h of a
+					;  32-bit TEST: not TEST)
+		jns	fastDiag
+fastSquare:
+		mov	di, Cframe.CF_dxsquare
+		add	Cframe.CF_curr.P_x, di
+		mov	di, Cframe.CF_dysquare
+		add	Cframe.CF_curr.P_y, di
+		add	ecx, Cframe.CF_k2.HI_lo	; v += k2
+		jo	overSquare1
+		add	ebx, Cframe.CF_k1.HI_lo	; u += k1
+		jo	overSquare2
+		add	edx, ebx		; d += u
+		jo	overSquare3
+fastCheck:
+		mov	di, Cframe.CF_curr.P_x
+		cmp	di, ds:[si].C_end.P_x
+		jne	fastLoop
+		mov	di, Cframe.CF_curr.P_y
+		cmp	di, ds:[si].C_end.P_y
+		jne	fastLoop
+fastDone:
+		call	ConicStore32
+		jmp	done
+fastAbort:
+		jmp	exit			; (carry set)
+fastDiag:
+		mov	di, Cframe.CF_dxdiag
+		add	Cframe.CF_curr.P_x, di
+		mov	di, Cframe.CF_dydiag
+		add	Cframe.CF_curr.P_y, di
+		add	ebx, Cframe.CF_k2.HI_lo	; u += k2
+		jo	overDiag1
+		add	ecx, Cframe.CF_k3.HI_lo	; v += k3
+		jo	overDiag2
+		cmp	ecx, ebx		; v > u: crossed over
+		jg	fastCross
+		add	edx, ecx		; d += v
+		jno	fastCheck
+		sub	edx, ecx
+overDiag2:
+		sub	ecx, Cframe.CF_k3.HI_lo
+overDiag1:
+		sub	ebx, Cframe.CF_k2.HI_lo
+		call	ConicStore32
+		jmp	diagAdds
+fastCross:
+		mov	di, Cframe.CF_octant
+		shl	di, 1
+		call	cs:[evenCrossOver][di]	; repair damage after crossover
+		sub	ebx, Cframe.CF_k2.HI_lo
+		sub	ecx, Cframe.CF_k3.HI_lo
+		jmp	fastSquare
+overSquare3:
+		sub	edx, ebx
+overSquare2:
+		sub	ebx, Cframe.CF_k1.HI_lo
+overSquare1:
+		sub	ecx, Cframe.CF_k2.HI_lo
+		call	ConicStore32
+		jmp	squareAdds
+
+done:
+		;
+		; The same 64-bit steps as before, with EDX:EAX in place of
+		; DX:DI:BX:AX.  CX keeps the fractions.
+		;
+		clr	cx			; clear out fractions
+		mov	eax, Cframe.CF_u.HI_lo	; get old u
+		mov	edx, Cframe.CF_u.HI_hi
+		not	edx
+		not	eax
+		add	eax, 1
+		adc	edx, 0
+		add	Cframe.CF_d.HI_lo, eax	; d = d - u
+		adc	Cframe.CF_d.HI_hi, edx
+		mov	Cframe.CF_u.HI_lo, eax	; u = -u
+		mov	Cframe.CF_u.HI_hi, edx
+		mov	eax, Cframe.CF_v.HI_lo
+		mov	edx, Cframe.CF_v.HI_hi
+		add	Cframe.CF_u.HI_lo, eax	; u = -u + v
+		adc	Cframe.CF_u.HI_hi, edx
+		sar	edx, 1			; v/2
+		rcr	eax, 1
+		rcr	cl, 1			; one positive fraction
+		add	Cframe.CF_d.HI_lo, eax	; d = d - u + v/2
+		adc	Cframe.CF_d.HI_hi, edx
+
+		mov	eax, Cframe.CF_k3.HI_lo	; k3
+		mov	edx, Cframe.CF_k3.HI_hi
+		shl	eax, 1			; 2*k3
+		rcl	edx, 1
+		add	eax, Cframe.CF_k3.HI_lo	; 3*k3
+		adc	edx, Cframe.CF_k3.HI_hi
+		sar	edx, 1			; 3*k3/2
+		rcr	eax, 1
 		rcr	ch, 1
-		sarqw	dxdibxax		; 3*k3/4
+		sar	edx, 1			; 3*k3/4
+		rcr	eax, 1
 		rcr	ch, 1
-		sarqw	dxdibxax		; 3*k3/8
+		sar	edx, 1			; 3*k3/8
+		rcr	eax, 1
 		rcr	ch, 1			; accumulate fraction
 		add	cl, ch
-		adcqw	Cframe.CF_d, dxdibxax	; d = d - u + v/2 +3*k3/8
+		adc	Cframe.CF_d.HI_lo, eax	; d = d - u + v/2 +3*k3/8
+		adc	Cframe.CF_d.HI_hi, edx
 		clr	ch			; re-init fraction
-		movqw	didxbxax, Cframe.CF_k2	; get k2/2
-		sarqw	didxbxax		; k2/2
+		mov	eax, Cframe.CF_k2.HI_lo	; get k2/2
+		mov	edx, Cframe.CF_k2.HI_hi
+		sar	edx, 1			; k2/2
+		rcr	eax, 1
 		rcr	ch, 1			; make fraction
+		rol	edx, 16			; the old code loaded didxbxax and
+					;  used dxdibxax: words 2 and 3 swap
 		add	cl, ch			; combine fractions
-		sbbqw	Cframe.CF_d, dxdibxax	; d = d - u + v/2 +3*k3/8 -k2/2
+		sbb	Cframe.CF_d.HI_lo, eax	; d = d - u + v/2 +3*k3/8 -k2/2
+		sbb	Cframe.CF_d.HI_hi, edx
 
 		; now calculate u
 		; u = round(-u + v - k2/2 + k3/2)
 
 		clr	cl			; init fraction. ch = k2/2 frac
-		subqw	Cframe.CF_u, dxdibxax	; u = v - u - k2/2
-		movqw	dxdibxax, Cframe.CF_k3	; dx.di = k3
-		sarqw	dxdibxax		; dx.di = k3/2
+		sub	Cframe.CF_u.HI_lo, eax	; u = v - u - k2/2
+		sbb	Cframe.CF_u.HI_hi, edx
+		mov	eax, Cframe.CF_k3.HI_lo	; k3
+		mov	edx, Cframe.CF_k3.HI_hi
+		sar	edx, 1			; k3/2
+		rcr	eax, 1
 		pushf				; save carry for v calc
 		rcr	cl, 1
 		add	cl, ch			; deal with fractions
-		adcqw	Cframe.CF_u, dxdibxax	; bx.ax=v-u-k2/2+k3/2
+		adc	Cframe.CF_u.HI_lo, eax	; u = v-u-k2/2+k3/2
+		adc	Cframe.CF_u.HI_hi, edx
 
 		; now calculate v
 		; v = round(v - k2 + k3/2)
 
 		popf				; restore carry from k3/2
-		adcqw	dxdibxax, Cframe.CF_v	; add k3/2
-		subqw	dxdibxax, Cframe.CF_k2	; v = v + k3/2 - k2
-		movqw	Cframe.CF_v, dxdibxax	; store new v
+		adc	eax, Cframe.CF_v.HI_lo	; add k3/2
+		adc	edx, Cframe.CF_v.HI_hi
+		sub	eax, Cframe.CF_k2.HI_lo	; v = v + k3/2 - k2
+		sbb	edx, Cframe.CF_k2.HI_hi
+		mov	Cframe.CF_v.HI_lo, eax	; store new v
+		mov	Cframe.CF_v.HI_hi, edx
 
 		; do final two calcs.  these are easy since no fractions
 		; k1 = k1 - 2*k2 + k3
 		; k2 = k3 - k2
 
-		movqw	dxdibxax, Cframe.CF_k3	
-		addqw	Cframe.CF_k1, dxdibxax
-		xchgqw	dxdibxax, Cframe.CF_k2	; k2 = k3
-		subqw	Cframe.CF_k2, dxdibxax	; k2 = k3-k2
-		subqw	Cframe.CF_k1, dxdibxax	; k1 = k1-k2+k3
-		subqw	Cframe.CF_k1, dxdibxax	; k1 = k1-2*k2+k3
+		mov	eax, Cframe.CF_k3.HI_lo
+		mov	edx, Cframe.CF_k3.HI_hi
+		add	Cframe.CF_k1.HI_lo, eax
+		adc	Cframe.CF_k1.HI_hi, edx
+		mov	edi, Cframe.CF_k2.HI_lo	; k2 = k3 (no XCHG: Esp drops
+		mov	Cframe.CF_k2.HI_lo, eax	;  its 66h)
+		mov	eax, edi
+		mov	edi, Cframe.CF_k2.HI_hi
+		mov	Cframe.CF_k2.HI_hi, edx
+		mov	edx, edi
+		sub	Cframe.CF_k2.HI_lo, eax	; k2 = k3-k2
+		sbb	Cframe.CF_k2.HI_hi, edx
+		sub	Cframe.CF_k1.HI_lo, eax	; k1 = k1-k2+k3
+		sbb	Cframe.CF_k1.HI_hi, edx
+		sub	Cframe.CF_k1.HI_lo, eax	; k1 = k1-2*k2+k3
+		sbb	Cframe.CF_k1.HI_hi, edx
 
 		mov	ax, Cframe.CF_dysquare
 		xchg	ax, Cframe.CF_dxsquare	; dxdiag = dydiag
@@ -1896,6 +2079,11 @@ done:
 		mov	Cframe.CF_dysquare, ax	; dydiag = - dxdiag
 		clc
 exit:
+		pop	ecx
+		pop	ebx
+		pop	edi
+		pop	edx
+		pop	eax
 		.leave
 		ret
 DrawEvenOctant	endp
@@ -2102,27 +2290,26 @@ REVISION HISTORY:
 DrawOddOctant	proc	near
 Cframe		local	ConicFrame
 		.enter	inherit
-
-		; first calc k2/2 so we have an ending condition
-
-		movqw	dxcxbxax, Cframe.CF_k2	; get low word
-		sarqw	dxcxbxax
-		jnc	drawLoop
-		incqw	dxcxbxax		; round up if needed
+		push	eax			; the 32-bit code uses EAX, EDX
+		push	edx			;  and EDI: keep them whole
+		push	edi
+		SetK2Half			; k2/2 for the end test
+		push	ebx
+		push	ecx
+		call	ConicLoad32		; all values in 32 bits ?
+		LONG jnc fastLoop
 
 		; keep drawing until it's time to stop (imagine that !)
 drawLoop:
-		jgqw	dxcxbxax, Cframe.CF_u, keepDrawing, di ; check for stop
+		jg64	Cframe.CF_k2half, Cframe.CF_u, keepDrawing ; k2/2 > u ?
 		jmp	done
 abort:
 		jmp	exit
 		
 		; do whatever we need to do to make the point get into the list
 keepDrawing:
-		mov	di, ax
 		clr	al			; normal addition
 		call	AddPoint		; add in the point
-		mov	ax, di
 		jc	abort
 
 		; update all the decision vars
@@ -2146,14 +2333,22 @@ keepDrawing:
 		; This partial derivative difference is equal to
 		; (2u - v - k2/2).
 
-		addqw	Cframe.CF_v, Cframe.CF_k2, di
-		addqw	Cframe.CF_u, Cframe.CF_k1, di
-		pushqw	dxcxbxax
-		addqw	dxcxbxax, Cframe.CF_v
-		subqw	dxcxbxax, Cframe.CF_u
-		jlqw	dxcxbxax, Cframe.CF_u, crossedOver, di
-		popqw	dxcxbxax
-		addqw	Cframe.CF_d, Cframe.CF_u, di
+squareAdds:
+		add64	Cframe.CF_v, Cframe.CF_k2
+		add64	Cframe.CF_u, Cframe.CF_k1
+		mov	eax, Cframe.CF_k2half.HI_lo	; edx:eax <- k2/2 + v - u
+		mov	edx, Cframe.CF_k2half.HI_hi
+		add	eax, Cframe.CF_v.HI_lo
+		adc	edx, Cframe.CF_v.HI_hi
+		sub	eax, Cframe.CF_u.HI_lo
+		sbb	edx, Cframe.CF_u.HI_hi
+		cmp	edx, Cframe.CF_u.HI_hi		; < u (signed) ?
+		jl	crossedOver
+		jg	noCross
+		cmp	eax, Cframe.CF_u.HI_lo
+		jb	crossedOver
+noCross:
+		add64	Cframe.CF_d, Cframe.CF_u
 
 		; before we continue drawing, make sure we're not at the last
 		; point.
@@ -2169,12 +2364,11 @@ checkLastPt:
 		; didn't want to do the square move, so undo the
 		; change to u & v, and fixup the current point
 crossedOver:
-		popqw	dxcxbxax
 		mov	di, Cframe.CF_octant	; get current octant
 		shl	di, 1			; make it a table index
 		call	cs:[oddCrossOver][di]	; check if this is right
-		subqw	Cframe.CF_v, Cframe.CF_k2, di	; v = v - k2
-		subqw	Cframe.CF_u, Cframe.CF_k1, di	; u = u - k1
+		sub64	Cframe.CF_v, Cframe.CF_k2	; v = v - k2
+		sub64	Cframe.CF_u, Cframe.CF_k1	; u = u - k1
 
 		; do a diagonal move
 updateDiag:
@@ -2185,9 +2379,10 @@ updateDiag:
 		
 		; update u,v,d
 
-		addqw	Cframe.CF_u, Cframe.CF_k2, di
-		addqw	Cframe.CF_v, Cframe.CF_k3, di
-		addqw	Cframe.CF_d, Cframe.CF_v, di
+diagAdds:
+		add64	Cframe.CF_u, Cframe.CF_k2
+		add64	Cframe.CF_v, Cframe.CF_k3
+		add64	Cframe.CF_d, Cframe.CF_v
 		jmp	checkLastPt			; use common code
 
 		; all done with this octant.  Update vars to next one.
@@ -2196,31 +2391,207 @@ updateDiag:
 		;  u = u + k1 - k2
 		;  k3 = 4*(k1 - k2) + k3
 		;  k2 = 2*(k1 - k2) + k2
+
+		;
+		; The loop of above with u, v and d in EBX, ECX and EDX, while
+		; they fit in 32 bits.  An add that overflows is taken back
+		; and the step is done again by the 64-bit loop.
+		;
+fastLoop:
+		cmp	ebx, Cframe.CF_k2half.HI_lo	; u >= k2/2: done
+		jge	fastDone
+		clr	al			; normal addition
+		call	AddPoint		; add in the point
+		jc	fastAbort
+		or	edx, edx		; d < 0 ?  (Esp drops the 66h of a
+					;  32-bit TEST: not TEST)
+		js	fastDiag
+		mov	di, Cframe.CF_dxsquare
+		add	Cframe.CF_curr.P_x, di
+		mov	di, Cframe.CF_dysquare
+		add	Cframe.CF_curr.P_y, di
+		add	ecx, Cframe.CF_k2.HI_lo	; v += k2
+		jo	overSquare1
+		add	ebx, Cframe.CF_k1.HI_lo	; u += k1
+		jo	overSquare2
+		mov	eax, Cframe.CF_k2half.HI_lo
+		add	eax, ecx
+		jo	overSquare2
+		sub	eax, ebx		; k2/2 + v - u
+		jo	overSquare2
+		cmp	eax, ebx		; < u: crossed over
+		jl	fastCross
+		add	edx, ebx		; d += u
+		jo	overSquare3
+fastCheck:
+		mov	di, Cframe.CF_curr.P_x
+		cmp	di, ds:[si].C_end.P_x
+		jne	fastLoop
+		mov	di, Cframe.CF_curr.P_y
+		cmp	di, ds:[si].C_end.P_y
+		jne	fastLoop
+fastDone:
+		call	ConicStore32
+		jmp	done
+fastAbort:
+		jmp	exit			; (carry set)
+overSquare3:
+		sub	edx, ebx
+overSquare2:
+		sub	ebx, Cframe.CF_k1.HI_lo
+overSquare1:
+		sub	ecx, Cframe.CF_k2.HI_lo
+		call	ConicStore32
+		jmp	squareAdds
+fastCross:
+		mov	di, Cframe.CF_octant
+		shl	di, 1
+		call	cs:[oddCrossOver][di]	; check if this is right
+		sub	ecx, Cframe.CF_k2.HI_lo
+		sub	ebx, Cframe.CF_k1.HI_lo
+fastDiag:
+		mov	di, Cframe.CF_dxdiag
+		add	Cframe.CF_curr.P_x, di
+		mov	di, Cframe.CF_dydiag
+		add	Cframe.CF_curr.P_y, di
+		add	ebx, Cframe.CF_k2.HI_lo	; u += k2
+		jo	overDiag1
+		add	ecx, Cframe.CF_k3.HI_lo	; v += k3
+		jo	overDiag2
+		add	edx, ecx		; d += v
+		jno	fastCheck
+		sub	edx, ecx
+overDiag2:
+		sub	ecx, Cframe.CF_k3.HI_lo
+overDiag1:
+		sub	ebx, Cframe.CF_k2.HI_lo
+		call	ConicStore32
+		jmp	diagAdds
+
 done:
-		movqw	dxcxbxax, Cframe.CF_u	; load up u
-		addqw	Cframe.CF_d, dxcxbxax	; d = d + u
-		shlqw	dxcxbxax		; calc 2 * u
-		xchgqw	dxcxbxax, Cframe.CF_v	; get v, store 2*u
-		subqw	Cframe.CF_v, dxcxbxax	; v = 2*u - v
-		subqw	Cframe.CF_d, dxcxbxax	; d = d + u - v
-		movqw	dxcxbxax, Cframe.CF_k1	; load up k1
-		subqw	dxcxbxax, Cframe.CF_k2	; calc (k1 - k2)
-		addqw	Cframe.CF_d, dxcxbxax	; d = d + u - v + k1 - k2
-		addqw	Cframe.CF_v, dxcxbxax	; v = 2*u - v + k1 - k2
-		addqw	Cframe.CF_u, dxcxbxax	; u = u + k1 - k2
-		shlqw	dxcxbxax		; calc 4*(k1 - k2)
-		addqw	Cframe.CF_k2, dxcxbxax	; k2 = 2*(k1 - k2) + k2
-		shlqw	dxcxbxax
-		addqw	Cframe.CF_k3, dxcxbxax	; k3 = 4*(k1 - k2) + k3
+		;
+		; The same 64-bit steps as before, with EDX:EAX in place of
+		; DX:CX:BX:AX.
+		;
+		mov	eax, Cframe.CF_u.HI_lo	; load up u
+		mov	edx, Cframe.CF_u.HI_hi
+		add	Cframe.CF_d.HI_lo, eax	; d = d + u
+		adc	Cframe.CF_d.HI_hi, edx
+		shl	eax, 1			; calc 2 * u
+		rcl	edx, 1
+		mov	edi, Cframe.CF_v.HI_lo	; get v, store 2*u (no XCHG:
+		mov	Cframe.CF_v.HI_lo, eax	;  Esp drops its 66h)
+		mov	eax, edi
+		mov	edi, Cframe.CF_v.HI_hi
+		mov	Cframe.CF_v.HI_hi, edx
+		mov	edx, edi
+		sub	Cframe.CF_v.HI_lo, eax	; v = 2*u - v
+		sbb	Cframe.CF_v.HI_hi, edx
+		sub	Cframe.CF_d.HI_lo, eax	; d = d + u - v
+		sbb	Cframe.CF_d.HI_hi, edx
+		mov	eax, Cframe.CF_k1.HI_lo	; load up k1
+		mov	edx, Cframe.CF_k1.HI_hi
+		sub	eax, Cframe.CF_k2.HI_lo	; calc (k1 - k2)
+		sbb	edx, Cframe.CF_k2.HI_hi
+		add	Cframe.CF_d.HI_lo, eax	; d = d + u - v + k1 - k2
+		adc	Cframe.CF_d.HI_hi, edx
+		add	Cframe.CF_v.HI_lo, eax	; v = 2*u - v + k1 - k2
+		adc	Cframe.CF_v.HI_hi, edx
+		add	Cframe.CF_u.HI_lo, eax	; u = u + k1 - k2
+		adc	Cframe.CF_u.HI_hi, edx
+		shl	eax, 1			; calc 2*(k1 - k2)
+		rcl	edx, 1
+		add	Cframe.CF_k2.HI_lo, eax	; k2 = 2*(k1 - k2) + k2
+		adc	Cframe.CF_k2.HI_hi, edx
+		shl	eax, 1			; calc 4*(k1 - k2)
+		rcl	edx, 1
+		add	Cframe.CF_k3.HI_lo, eax	; k3 = 4*(k1 - k2) + k3
+		adc	Cframe.CF_k3.HI_hi, edx
 		mov	ax, Cframe.CF_dydiag
 		xchg	ax, Cframe.CF_dxdiag	; dxdiag = dydiag
 		neg	ax
 		mov	Cframe.CF_dydiag, ax	; dydiag = - dxdiag
 		clc
 exit:
+		pop	ecx
+		pop	ebx
+		pop	edi
+		pop	edx
+		pop	eax
 		.leave
 		ret
 DrawOddOctant	endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		ConicLoad32, ConicStore32
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Move u, v and d of an octant between the frame and registers
+
+CALLED BY:	DrawEvenOctant, DrawOddOctant
+
+PASS:		Cframe	- inherited ConicFrame, CF_k2half set
+
+RETURN:		ConicLoad32: carry clear: k1, k2, k3, u, v and d all fit in
+			32 bits; EBX = u, ECX = v, EDX = d
+			carry set: they do not, nothing loaded
+		ConicStore32: u, v and d stored back from EBX, ECX, EDX
+
+DESTROYED:	EAX
+
+PSEUDO CODE/STRATEGY:
+		A value fits if its high dword is the sign of its low one.
+		k2/2 fits when k2 does.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+conicFits	macro	val
+	mov	eax, val.HI_lo
+	sar	eax, 31
+	cmp	eax, val.HI_hi
+	stc
+	jne	done
+endm
+
+conicStore	macro	val, reg
+	mov	val.HI_lo, reg
+	mov	eax, reg
+	sar	eax, 31
+	mov	val.HI_hi, eax
+endm
+
+ConicLoad32	proc	near
+Cframe		local	ConicFrame
+		.enter	inherit
+		conicFits	Cframe.CF_k1
+		conicFits	Cframe.CF_k2
+		conicFits	Cframe.CF_k3
+		conicFits	Cframe.CF_u
+		conicFits	Cframe.CF_v
+		conicFits	Cframe.CF_d
+		mov	ebx, Cframe.CF_u.HI_lo
+		mov	ecx, Cframe.CF_v.HI_lo
+		mov	edx, Cframe.CF_d.HI_lo
+		clc
+done:
+		.leave
+		ret
+ConicLoad32	endp
+
+ConicStore32	proc	near
+Cframe		local	ConicFrame
+		.enter	inherit
+		conicStore	Cframe.CF_u, ebx
+		conicStore	Cframe.CF_v, ecx
+		conicStore	Cframe.CF_d, edx
+		.leave
+		ret
+ConicStore32	endp
 
 		; vectors for procedures to check for cross over on thin
 		; ellipses
@@ -2386,6 +2757,8 @@ Cframe		local	ConicFrame
 FixupInOct7	endp
 
 
+.186
+
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		AddPoint
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
