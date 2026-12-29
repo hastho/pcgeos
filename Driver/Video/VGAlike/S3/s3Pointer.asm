@@ -130,12 +130,18 @@ packPixel:
 		add	dx, dx
 		mov	bl, {byte} es:[si]	; the mask byte
 		inc	si
+ifdef	S3_BPP16
+		inc	si			; VGA16: a word per pixel, 0 or
+endif					;  0ffffh, so the low byte will do
 		tst	bl
 		jz	packPicture		; 0 = opaque: A bit stays clear
 		inc	ax
 packPicture:
 		mov	bl, {byte} es:[bp]	; the picture byte
 		inc	bp
+ifdef	S3_BPP16
+		inc	bp
+endif
 		test	bl, 0x0f		; 0fh = white: set the B bit
 		jz	packStep
 		inc	dx
@@ -170,6 +176,7 @@ CALLED BY:	INTERNAL
 		S3PtrHwDraw
 
 PASS:		cs:[ptrMaskBuffer] - the pointer mask, one byte per pixel
+			   (VGA16: one word per pixel, 0 or 0ffffh)
 		cs:[ptrMaskBuffer] + size ptrMaskBuffer - the pointer picture
 		cs:[cursorSize] - 16, or 32 for the big pointer
 

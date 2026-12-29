@@ -1452,7 +1452,9 @@ focus, so interactive testing has to leave the window alone between moves.
 ===============================================================================
 
   - S3.GEO: 8 bits per pixel, the modes VGA8 supports.  S316.GEO: 16 bits
-    per pixel, 640x480 to 1280x1024, no hardware cursor (section 11).
+    per pixel, 640x480 to 1280x1024 (section 11).
+  - S316: no S3 cursor on the 801/805/928 (software pointer; the Bt485
+    cursor works).
   - The 964 and 968 get no hardware cursor (external RAMDAC, section 11).
   - VGA16 reads wrong pixels back on a scan line that crosses a 64 KiB window
     boundary (GrGetBitmap, seen as GeoTach dumps at 640x480 and 1280x1024).
@@ -1546,8 +1548,20 @@ The engine needs these changes for 2-byte pixels [DS, XFree86 s3init.c]:
   - The 86C911/924 engine has no 2-byte pixels: no engine.
   - S3CalcScanFast (the 8-bit window shortcut) is left out.
 
-The hardware cursor is not in S316 yet: VGA16 has no cursor hooks, and the
-cursor colours for 16 bits differ by chip.  s3HardwareCursor is ignored.
+The hardware cursor: vga16Pointer.asm has the same three hooks as
+vga8Pointer.asm (VidSetPtr, DrawCursor, EraseCursor).  The VGA16 pointer
+buffers hold a word per pixel, so S3PtrPackGroup steps two bytes.  The
+colours are bytes of the 16-bit value in the CR4A/CR4B stacks, low byte
+first: FFh for white, 0 for black.  On the 801/805/928 the S3 cursor counts
+bytes and doubles each pattern bit in 16-bit modes, with colours through the
+palette (86Box vid_s3.c); S316 does not program that, so those chips keep
+the software pointer.  The Bt485 cursor does not depend on the pixel depth.
+
+Swat, 1024x768x64K, s3HardwareCursor = true: s3CursorUsable = 1 on trio64,
+trio32, trio64vp, trio64v2 (stacks), 864, 868 (VISION), mercury and 928
+(Bt485: the 928 BIOS switches the RAMDAC cursor on in this mode); 0 on 805
+and 928pci, which show the software pointer.  The pointer looks the same as
+in 256 colours on all of them.  Only the start position was checked.
 
 Modes: 111h (640x480), 114h (800x600), 117h (1024x768) and 11Ah
 (1280x1024), as the BIOS has them.  The 928 BIOSes have no 114h.

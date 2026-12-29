@@ -507,8 +507,15 @@ CURSOR_CODE_FOREGROUND	=	0x02	; A=0 B=1
 ; PC/GEOS draws its pointers in black and white, so the stacks hold the black
 ; and the white entry of the driver palette (index 0 and index 15, which is
 ; also what the software pointer writes).
+ifdef	S3_BPP16
+	; In 64K colours each stack byte is a colour byte (low byte first,
+	; 86Box vid_s3.c): white is 0FFFFh, black 0.
+S3_CURSOR_FG_COLOR	=	0xFF		; the shape,  white
+S3_CURSOR_BG_COLOR	=	0x00		; the holes,  black
+else
 S3_CURSOR_FG_COLOR	=	C_WHITE		; the shape,  white
 S3_CURSOR_BG_COLOR	=	C_BLACK		; the holes,  black
+endif
 
 ;----------------------------------------------------------------------------
 ;	Video memory layout

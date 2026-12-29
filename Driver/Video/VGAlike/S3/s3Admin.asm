@@ -126,9 +126,6 @@ VidSetS3	proc	near
 	mov	si, offset s3IniCategory
 	call	InitFileReadBoolean
 	jc	cursorDefault
-ifdef	S3_BPP16
-	clr	al			; no cursor hooks in VGA16 yet: the
-endif					;  64K-colour driver keeps it off
 	mov	ss:[s3IniCursor], al
 cursorDefault:
 

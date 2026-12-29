@@ -537,6 +537,13 @@ S3CheckChip	proc	near
 		mov	cs:[s3CursorKind], S3CK_BT485
 
 chipFound:
+ifdef	S3_BPP16
+		; The 801/805/928 cursor counts bytes and doubles each pattern
+		; bit in 16-bit modes, with colours through the palette (86Box
+		; vid_s3.c): not done, the software pointer stays.
+		cmp	cs:[s3CursorKind], S3CK_928
+		je	relock
+endif
 		ornf	cs:[s3Caps], mask S3CAP_CHIP
 		ornf	cs:[s3Status], mask S3CAP_CHIP
 
