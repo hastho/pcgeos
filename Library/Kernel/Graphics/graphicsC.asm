@@ -2330,7 +2330,8 @@ GRGETPOINT	proc	far
 	xchg	di, dx		; restore di
 	xchg	ah, bl		; ah <- green, bl <- index
 	xchg	bl, bh		; bh <- index  bl <- blue
-				; dxax now set up as RGBColorAsDWord
+	mov	dx, bx		; dxax now set up as RGBColorAsDWord
+				; (dx held the GState handle)
 	ret
 
 GRGETPOINT	endp
