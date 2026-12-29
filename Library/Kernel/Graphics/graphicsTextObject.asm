@@ -2679,7 +2679,7 @@ endif
 	mov	cx, es:FB_kernCount		;cx <- # of kerning  pairs
 	mov	di, es:FB_kernPairPtr		;es:di = kerning table
 						;
-	repne scasw				;find kerning pair (al, ah)
+	call	KernPairFind			;find kerning pair (al, ah)
 	jne	noPairKerning			;quit if not found
 	;
 	; Kerning pair was found, adjust width.

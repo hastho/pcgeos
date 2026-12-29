@@ -512,7 +512,7 @@ endif
 	mov	cx, ds:FB_kernCount		;cx <- number of kerning pairs
 NEC <	tst	ah				;set Z flag in case cx == 0 >
 	mov	di, ds:FB_kernPairPtr		;es:di = kerning table
-	repne scasw				;find kerning pair.
+	call	KernPairFind			;find kerning pair.
 	jne	noPairKerning			;quit if not found.
 	;
 	; Kerning pair was found, adjust the width.
