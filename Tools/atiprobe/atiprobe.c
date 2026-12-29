@@ -24,9 +24,14 @@
  *      VESA window and compare them; at last time the engine against the
  *      CPU.  The registers are written with 32-bit moves: a register that
  *      starts the engine must not be written in two halves.
+ *   6. On a Mach32: set the VESA mode (the Mach32 BIOS has none: load ATI's
+ *      VVESA.COM first), set the engine pitch and clip rectangle, then fill,
+ *      find the lines the engine reaches, copy in the four directions, draw
+ *      lines, try the colour expansion the 8514/A way and with four
+ *      DP_CONFIG values, and time fill and copy against the CPU.
  *
  * Steps 1-4 change nothing but the probe registers, which are put back.
- * Step 5 ends in text mode.  Everything goes to ATIPROBE.TXT and to the
+ * Steps 5 and 6 end in text mode.  Everything goes to ATIPROBE.TXT and to the
  * screen.
  *
  * Usage:  ATIPROBE [mode] [/A] [/L]
@@ -291,6 +296,7 @@ static int probe_mach32(void)
         say("         bus %s, memory %s, RAMDAC type %u, MEM_CFG=%04X MEM_BNDRY=%04X\n",
             bus[(t >> 1) & 7], memt[(t >> 4) & 7], (t >> 9) & 7,
             inpw(MEM_CFG), inpw(MEM_BNDRY));
+        return 2;
     } else {
         say("chip     Mach8  (READ_SRC_X %04X %04X)\n", a, b);
         say("         CONFIG_STATUS_1=%04X: %u KiB, %s, %s bus\n", t,
@@ -870,11 +876,368 @@ restore:
     return fails;
 }
 
+/* ---- Mach32: 8514/A commands and the ATI extensions -------------------- */
+
+#define CUR_X           0x86E8
+#define CUR_Y           0x82E8
+#define DESTY_AXSTP     0x8AE8
+#define MAJ_AXIS_PCNT   0x96E8
+#define CMD             0x9AE8
+#define BKGD_COLOR      0xA2E8
+#define FRGD_COLOR      0xA6E8
+#define WRT_MASK        0xAAE8
+#define RD_MASK         0xAEE8
+#define BKGD_MIX        0xB6E8
+#define FRGD_MIX        0xBAE8
+#define MULTIFUNC_CNTL  0xBEE8
+#define PIX_TRANS       0xE2E8
+#define GE_OFFSET_LO    0x6EEE
+#define GE_OFFSET_HI    0x72EE
+#define GE_PITCH        0x76EE
+#define EXT_GE_CONFIG   0x7AEE
+#define R_EXT_GE_CONFIG 0x8EEE
+#define MISC_OPTIONS    0x36EE
+#define R_MISC_CNTL     0x92EE
+#define EXT_SCISSOR_L   0xDAEE
+#define EXT_SCISSOR_T   0xDEEE
+#define EXT_SCISSOR_R   0xE2EE
+#define EXT_SCISSOR_B   0xE6EE
+#define DP_CONFIG       0xCEEE
+#define DEST_X_START    0xA6EE
+#define DEST_X_END      0xAAEE
+#define DEST_Y_END      0xAEEE
+#define ALU_BG_FN       0xB6EE
+#define ALU_FG_FN       0xBAEE
+
+#define C_LINE   0x2000
+#define C_RECT   0x4000
+#define C_BITBLT 0xC000
+#define C_BYTSEQ 0x1000
+#define C_BUS16  0x0200
+#define C_PCDATA 0x0100
+#define C_INC_Y  0x0080
+#define C_YMAJ   0x0040
+#define C_INC_X  0x0020
+#define C_DRAW   0x0010
+#define C_PLANAR 0x0002
+#define C_WRITE  0x0001
+#define FSS_FRGDCOL 0x0020
+#define FSS_BITBLT  0x0060
+#define PIX_CNTL_FG  0xA000
+#define PIX_CNTL_CPU 0xA080
+
+static void q32(int slots)
+{
+    word mask = (word) (0x10000UL >> slots);
+    dword n = 2000000UL;
+    while (inpw(EXT_FIFO_STATUS) & mask)
+        if (!--n) { idle_timeouts++; return; }
+}
+
+static int idle32(void)
+{
+    dword n = 2000000UL;
+    while (inpw(EXT_FIFO_STATUS) & 0xFFFF)
+        if (!--n) { idle_timeouts++; return 0; }
+    n = 2000000UL;
+    while (inpw(GP_STAT) & 0x0200)
+        if (!--n) { idle_timeouts++; return 0; }
+    return 1;
+}
+
+static void f32(word x, word y, word w, word h, word c)
+{
+    q32(7);
+    outpw(FRGD_COLOR, c);
+    outpw(FRGD_MIX, FSS_FRGDCOL | MIX_SRC);
+    outpw(CUR_X, x);
+    outpw(CUR_Y, y);
+    outpw(MAJ_AXIS_PCNT, w - 1);
+    outpw(MULTIFUNC_CNTL, h - 1);
+    outpw(CMD, C_RECT | C_INC_Y | C_INC_X | C_DRAW | C_PLANAR | C_WRITE);
+}
+
+static void c32(word sx, word sy, word dx, word dy, word w, word h)
+{
+    word dir = 0;
+    if (dx <= sx) dir |= C_INC_X; else { sx += w - 1; dx += w - 1; }
+    if (dy <= sy) dir |= C_INC_Y; else { sy += h - 1; dy += h - 1; }
+    q32(7);
+    outpw(FRGD_MIX, FSS_BITBLT | MIX_SRC);
+    outpw(CUR_X, sx);
+    outpw(CUR_Y, sy);
+    outpw(DESTX_DIASTP, dx);
+    outpw(DESTY_AXSTP, dy);
+    outpw(MAJ_AXIS_PCNT, w - 1);
+    outpw(MULTIFUNC_CNTL, h - 1);
+    outpw(CMD, C_BITBLT | dir | C_DRAW | C_PLANAR | C_WRITE);
+}
+
+/* the line of the GEOS S3 driver (S3EngLine), see S3PROBE */
+static void l32(int x1, int y1, int x2, int y2, int skip, int bias, word c)
+{
+    word cmd = C_LINE | C_DRAW | C_PLANAR | C_WRITE;
+    int adx, ady, maj, min, back, e, k1, k2;
+
+    adx = x2 - x1; if (adx >= 0) cmd |= C_INC_X; else adx = -adx;
+    ady = y2 - y1; if (ady >= 0) cmd |= C_INC_Y; else ady = -ady;
+    if (adx >= ady) { maj = adx; min = ady; back = !(cmd & C_INC_X); }
+    else { maj = ady; min = adx; back = !(cmd & C_INC_Y); cmd |= C_YMAJ; }
+    k1 = 2 * min; k2 = 2 * min - 2 * maj; e = k1 - maj - back;
+    if (skip) {
+        int sx = (cmd & C_INC_X) ? 1 : -1, sy = (cmd & C_INC_Y) ? 1 : -1;
+        if (!maj) return;
+        maj--;
+        if (cmd & C_YMAJ) y1 += sy; else x1 += sx;
+        if (e >= 0) { if (cmd & C_YMAJ) x1 += sx; else y1 += sy; e += k2; }
+        else e += k1;
+    }
+    if (bias) e += maj;
+    q32(9);
+    outpw(CUR_X, x1);
+    outpw(CUR_Y, y1);
+    outpw(ERR_TERM, e);
+    outpw(DESTY_AXSTP, k1);
+    outpw(DESTX_DIASTP, k2);
+    outpw(MAJ_AXIS_PCNT, maj);
+    outpw(FRGD_COLOR, c);
+    outpw(FRGD_MIX, FSS_FRGDCOL | MIX_SRC);
+    outpw(CMD, cmd);
+}
+
+/* which of the w pixels at (x, y) have colour c: "1100..." */
+static void show_px(word x, word y, word w, word c, char *s)
+{
+    word i;
+    for (i = 0; i < w; i++) s[i] = get_px(x + i, y) == c ? '1' : '.';
+    s[w] = 0;
+}
+
+static int engine32_test(word mode)
+{
+    int fails = 0, k;
+    word bpp, gcfg, lastline, t0, n;
+    dword mem;
+    char s1[40], s2[40];
+
+    memset(&tm, 0, sizeof tm);
+    if (vbe_call(0x4F01, 0, mode, &tm) != 0x004F || !(tm.attr & 1)) {
+        say("mode %03Xh: no VESA mode - stop\n", mode); return 1;
+    }
+    xres = tm.xres; yres = tm.yres; bpp = tm.bpp;
+    if (bpp == 16 && tm.gmask == 5) bpp = 15;
+    if (bpp != 8 && bpp != 15 && bpp != 16) { say("mode %03Xh: %u bpp - stop\n", mode, bpp); return 1; }
+    bypp = bpp == 8 ? 1 : 2;
+    pitch = tm.bpl;
+    gran_shift = 0;
+    if (tm.gran && tm.gran <= 64 && !(64 % tm.gran))
+        while ((64 >> gran_shift) != tm.gran) gran_shift++;
+    winseg = tm.segA ? tm.segA : 0xA000;
+    direct_bank = 0; cur_bank = 0xFFFF;
+    if (vbe_call(0x4F02, mode, 0, NULL) != 0x004F) { say("4F02h failed\n"); return 1; }
+    say("mode     %03Xh set with VESA: %ux%ux%u, %u bytes a line\n", mode, xres, yres, bpp, pitch);
+
+    gcfg = inpw(R_EXT_GE_CONFIG);
+    say("regs     R_EXT_GE_CONFIG=%04X (pixel width %u, 16-bit format %u)"
+        " R_MISC_CNTL=%04X MISC_OPTIONS=%04X\n", gcfg, (gcfg >> 4) & 3, (gcfg >> 6) & 3,
+        inpw(R_MISC_CNTL), inpw(MISC_OPTIONS));
+    if (((gcfg >> 4) & 3) != (bypp == 1 ? 1 : 2))
+        say("         the pixel width does not match the mode\n");
+
+    mem = (dword) ((word *) vbeinfo)[9] << 16;          /* total memory */
+    lastline = (word) (mem / pitch) - 1;
+    if (lastline > 1023) lastline = 1023;   /* y 1024 and more: nothing drawn */
+
+    idle32();
+    outpw(GE_OFFSET_LO, 0);
+    outpw(GE_OFFSET_HI, 0);
+    outpw(GE_PITCH, pitch / bypp / 8);
+    outpw(EXT_SCISSOR_L, 0);
+    outpw(EXT_SCISSOR_T, 0);
+    outpw(EXT_SCISSOR_R, pitch / bypp - 1);
+    outpw(EXT_SCISSOR_B, lastline);
+    outpw(WRT_MASK, 0xFFFF);
+    outpw(RD_MASK, 0xFFFF);
+    outpw(MULTIFUNC_CNTL, PIX_CNTL_FG);
+    outpw(BKGD_MIX, MIX_DST);
+    say("engine   pitch %u pixels, last line %u\n", pitch / bypp, lastline);
+
+    /* fill */
+    cpu_fill(0, 0, xres, yres, 0);
+    f32(13, 7, 101, 37, FILL_COLOR);
+    if (!idle32()) say("fill     engine stays busy\n");
+    fails += check_rect(13, 7, 101, 37, FILL_COLOR, "fill");
+    fails += check_rect(13, 44, 101, 1, 0, "fill below");
+    fails += check_rect(114, 7, 1, 37, 0, "fill right");
+    fails += check_rect(12, 7, 1, 37, 0, "fill left");
+    f32(0, 60, xres, 12, FILL_COLOR);
+    idle32();
+    fails += check_rect(0, 60, xres, 12, FILL_COLOR, "fill wide");
+    {   /* which lines can the engine reach? */
+        static const word ys[] = { 500, 599, 600, 650, 700, 767, 768, 800, 819, 820, 900, 1000, 1023 };
+        int i;
+        say("reach   ");
+        for (i = 0; i < sizeof ys / sizeof ys[0]; i++) {
+            word y = ys[i];
+            if (y > lastline) break;
+            cpu_fill(0, y, 8, 1, 0);
+            f32(0, y, 8, 1, LINE_COLOR);
+            idle32();
+            say(" %u:%s", y, get_px(3, y) == LINE_COLOR ? "ok" : (put_px(4, y, LINE_COLOR), get_px(4, y) == LINE_COLOR ? "ENG" : "WIN"));
+        }
+        say("\n         (ENG: the CPU reaches the line, the engine does not; WIN: not even the CPU)\n");
+    }
+    f32(0, lastline, 64, 1, LINE_COLOR);
+    idle32();
+    fails += check_rect(0, lastline, 64, 1, LINE_COLOR, "fill last");
+
+    /* copies in the four directions */
+    {
+        static const short d[4][2] = { {5, 3}, {-5, -3}, {7, -2}, {-6, 4} };
+        static const char *nm[4] = { "copy +x+y", "copy -x-y", "copy +x-y", "copy -x+y" };
+        for (k = 0; k < 4; k++) {
+            word x, y, bad = 0, sx = 200, sy = 100;
+            word dx = sx + d[k][0], dy = sy + d[k][1];
+            cpu_fill(180, 80, 140, 110, 0);
+            for (y = 0; y < 64; y++) for (x = 0; x < 96; x++) put_px(sx + x, sy + y, pat(x, y));
+            c32(sx, sy, dx, dy, 96, 64);
+            if (!idle32()) say("%s engine stays busy\n", nm[k]);
+            for (y = 0; y < 64; y++) for (x = 0; x < 96; x++)
+                if (get_px(dx + x, dy + y) != pat(x, y)) bad++;
+            say("%-10s %s (%u of 6144 pixels wrong)\n", nm[k], bad ? "FAIL" : "ok", bad);
+            if (bad) fails++;
+        }
+    }
+
+    /* lines in every octant against the GEOS DDA */
+    {
+        static const short v[] = { -50, -37, -20, -1, 0, 1, 20, 37, 50 };
+        static const char *rule[2] = { "e = 2m-M-back", "e = 2m-M-back+M" };
+        static byte map[104 * 104];
+        int a, b, skip, bias, good = -1;
+        const int cx = 352, cy = 252, ox = 300, oy = 200, w = 104;
+
+        for (bias = 0; bias < 2; bias++) {
+            int bad_lines = 0, lines = 0;
+            word bad = 0;
+            for (a = 0; a < 9; a++) for (b = 0; b < 9; b++) for (skip = 0; skip < 2; skip++) {
+                int x, y, wrong = 0;
+                int x2 = cx + v[a], y2 = cy + v[b];
+                cpu_fill(ox, oy, w, w, 0);
+                memset(map, 0, sizeof(map));
+                ref_line(cx, cy, x2, y2, skip, map, ox, oy, w);
+                l32(cx, cy, x2, y2, skip, bias, LINE_COLOR);
+                if (!idle32()) say("line     engine stays busy\n");
+                for (y = 0; y < w; y++) for (x = 0; x < w; x++)
+                    if ((get_px(ox + x, oy + y) == LINE_COLOR) != map[y * w + x]) wrong++;
+                lines++;
+                if (wrong) {
+                    if (!bad_lines)
+                        say("line     %s: first wrong (%d,%d) to (%d,%d)%s, %d pixels\n",
+                            rule[bias], cx, cy, x2, y2, skip ? " without 1st" : "", wrong);
+                    bad_lines++; bad += wrong;
+                }
+            }
+            say("lines    %s: %s (%d of %d lines wrong, %u pixels)\n",
+                rule[bias], bad_lines ? "no" : "ok", bad_lines, lines, bad);
+            if (!bad_lines && good < 0) good = bias;
+        }
+        if (good < 0) say("lines      FAIL: neither rule\n");
+        else say("lines      ok, the engine follows %s\n", rule[good]);
+    }
+
+    /* colour expansion, 8514 way (S3 driver): PIX_CNTL = CPU data */
+    for (k = 0; k < 2; k++) {
+        word y = 400;
+        cpu_fill(0, y, 40, 2, 0);
+        q32(9);
+        outpw(FRGD_COLOR, LINE_COLOR);
+        outpw(FRGD_MIX, FSS_FRGDCOL | MIX_SRC);
+        outpw(BKGD_MIX, MIX_DST);
+        outpw(MULTIFUNC_CNTL, PIX_CNTL_CPU);
+        outpw(CUR_X, 0);
+        outpw(CUR_Y, y);
+        outpw(MAJ_AXIS_PCNT, 9);
+        outpw(MULTIFUNC_CNTL, 1);
+        outpw(CMD, C_RECT | C_INC_Y | C_INC_X | C_DRAW | C_PLANAR | C_WRITE |
+                   C_PCDATA | C_BUS16 | (k ? C_BYTSEQ : 0));
+        outpw(PIX_TRANS, 0x80C0);
+        outpw(PIX_TRANS, 0x0040);
+        idle32();
+        outpw(MULTIFUNC_CNTL, PIX_CNTL_FG);
+        show_px(0, y, 16, LINE_COLOR, s1);
+        show_px(0, y + 1, 16, LINE_COLOR, s2);
+        say("expand   8514%s 10x2, words 80C0 0040: %s / %s\n",
+            k ? " BYTSEQ" : "", s1, s2);
+    }
+    say("         wanted (first byte left, bit 7 first): 11......1....... / .1..............\n");
+
+    /* colour expansion, ATI way: DP_CONFIG mono host data */
+    {
+        static const word cfg[4] = { 0x2251, 0x3251, 0x2051, 0x3051 };
+        for (k = 0; k < 4; k++) {
+            word y = 410;
+            cpu_fill(0, y, 40, 2, 0);
+            q32(10);
+            outpw(DP_CONFIG, cfg[k]);
+            outpw(ALU_FG_FN, MIX_SRC);
+            outpw(ALU_BG_FN, MIX_DST);
+            outpw(FRGD_COLOR, LINE_COLOR);
+            outpw(CUR_X, 0);
+            outpw(CUR_Y, y);
+            outpw(DEST_X_START, 0);
+            outpw(DEST_X_END, 10);
+            outpw(DEST_Y_END, y + 2);
+            if (cfg[k] & 0x200) { outpw(PIX_TRANS, 0x80C0); outpw(PIX_TRANS, 0x0040); }
+            else { outpw(PIX_TRANS, 0xC0); outpw(PIX_TRANS, 0x80);
+                   outpw(PIX_TRANS, 0x40); outpw(PIX_TRANS, 0x00); }
+            idle32();
+            show_px(0, y, 16, LINE_COLOR, s1);
+            show_px(0, y + 1, 16, LINE_COLOR, s2);
+            say("expand   DP_CONFIG %04X 10x2: %s / %s\n", cfg[k], s1, s2);
+        }
+    }
+
+    /* do the 8514 commands still work after DP_CONFIG? */
+    f32(0, 420, 32, 2, FILL_COLOR);
+    idle32();
+    fails += check_rect(0, 420, 32, 2, FILL_COLOR, "fill again");
+
+    /* speed */
+    if (!fails) {
+        word w = 256, h = 256;
+        dword cpu_f, eng_f, cpu_c, eng_c;
+        t0 = ticks(); while (ticks() == t0) ;
+        t0 = ticks(); n = 0;
+        do { cpu_fill(0, 0, w, h, n); n++; } while ((word) (ticks() - t0) < 18);
+        cpu_f = (dword) n * 1820 / 18;
+        t0 = ticks(); while (ticks() == t0) ;
+        t0 = ticks(); n = 0;
+        do { f32(0, 0, w, h, n); idle32(); n++; } while ((word) (ticks() - t0) < 18);
+        eng_f = (dword) n * 1820 / 18;
+        t0 = ticks(); while (ticks() == t0) ;
+        t0 = ticks(); n = 0;
+        do { cpu_copy(0, 0, 300, 0, w, h); n++; } while ((word) (ticks() - t0) < 18);
+        cpu_c = (dword) n * 1820 / 18;
+        t0 = ticks(); while (ticks() == t0) ;
+        t0 = ticks(); n = 0;
+        do { c32(0, 0, 300, 0, w, h); idle32(); n++; } while ((word) (ticks() - t0) < 18);
+        eng_c = (dword) n * 1820 / 18;
+        say("speed    256x256 per second (1 s each):\n"
+            "         fill  cpu %lu.%02lu  engine %lu.%02lu\n"
+            "         copy  cpu %lu.%02lu  engine %lu.%02lu\n",
+            cpu_f / 100, cpu_f % 100, eng_f / 100, eng_f % 100,
+            cpu_c / 100, cpu_c % 100, eng_c / 100, eng_c % 100);
+    }
+    say("result   %s, %lu engine timeouts\n", fails ? "ENGINE FAILED" : "ENGINE OK", idle_timeouts);
+    return fails;
+}
+
 int main(int argc, char **argv)
 {
     byte far *rom = (byte far *) MK_FP(0xC000, 0);
     char date[21];
-    int ok = 0, is64 = 0, atibios = 0, listonly = 0, fails = 0, i;
+    int ok = 0, is64 = 0, is32 = 0, atibios = 0, listonly = 0, fails = 0, i;
     word mode = 0x105;
 
     for (i = 1; i < argc; i++) {
@@ -883,7 +1246,7 @@ int main(int argc, char **argv)
         else mode = (word) strtoul(argv[i], NULL, 16);
     }
     logf = fopen("ATIPROBE.TXT", "w");
-    say("ATIPROBE 0.4  mode %03Xh%s%s\n", mode, atibios ? " /A" : "", listonly ? " /L" : "");
+    say("ATIPROBE 0.5  mode %03Xh%s%s\n", mode, atibios ? " /A" : "", listonly ? " /L" : "");
 
     if (_fmemcmp(rom + 0x30, " 761295520", 10)) {
         say("rom      no ATI signature at C000:0030 - stop\n");
@@ -895,7 +1258,7 @@ int main(int argc, char **argv)
         rom[0x4C], rom[0x4D], date);
 
     ok = is64 = probe_mach64();
-    if (!ok) ok = probe_mach32();
+    if (!ok) { ok = probe_mach32(); is32 = ok == 2; }
     if (!ok) say("chip     no Mach64, Mach32 or Mach8 found\n");
 
     memcpy(vbeinfo, "VBE2", 4);
@@ -906,6 +1269,10 @@ int main(int argc, char **argv)
 
     if (is64 && !listonly) {
         fails = engine_test(mode, atibios);
+        { union REGS r; r.x.ax = 0x0003; int86(0x10, &r, &r); }
+    }
+    if (is32 && !listonly) {
+        fails = engine32_test(mode);
         { union REGS r; r.x.ax = 0x0003; int86(0x10, &r, &r); }
     }
 

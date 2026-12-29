@@ -1,0 +1,138 @@
+ATI Mach32 accelerated video driver (m3216.geo)
+===============================================
+
+1. What it is
+-------------
+
+m3216.geo is the VGA16 driver (64K colours, VESA modes) with the draw
+engine of the ATI Mach32 (68800) below the Acc* hooks, as S316 is for
+the S3 chips.  The sources are in M32; M3216 has only the manager file.
+
+	[screen 0]
+	driver = m3216.geo
+	device = ATI Mach32 Accelerated SuperVGA: 1024x768 64K-color
+
+	screen0::atiAcceleration = true | false | fill | blt | line | mono
+
+The Mach32 BIOS has no VESA functions.  The driver needs ATI's VESA
+TSR VVESA.COM (version 2.22, on the ATI driver disks): load it before
+GEOS.  VVESA gives the 64K-colour modes 111h (640x480), 114h (800x600)
+and 117h (1024x768, needs 2 MiB).
+
+
+2. The engine
+-------------
+
+The Mach32 has the 8514/A registers at (index shl 12) or 2E8h and ATI
+registers at (index shl 12) or 2EEh, all 16-bit I/O.
+
+-   Fills, copies and lines are 8514/A commands.  This code comes from
+    the S3 driver (s3Engine.asm) unchanged.  The line test finds the
+    same error term rule as on the S3 in 86Box.
+-   Text, draw masks and mono bitmaps use a colour expansion of host
+    data with the ATI register DP_CONFIG = 3251h: foreground
+    FRGD_COLOR, background BKGD_COLOR, 16-bit data, low byte first,
+    bit 7 first.  The rectangle is CUR_X, CUR_Y, DEST_X_START,
+    DEST_X_END, and DEST_Y_END, which starts the command.
+-   The 8514/A expansion (PIX_CNTL = CPU data) draws nothing in 86Box.
+-   The host data of DP_CONFIG is one bit stream for the whole
+    rectangle: a line does not start with a new word.  So:
+    -   AccDrawChar rounds the glyph width up to whole bytes.  Then
+        the stream is the glyph data as it is, and REP OUTSW sends it.
+        The background mix leaves the screen alone, so the extra
+        pixels change nothing; the CPU drawers draw all 8 bits of a
+        byte too.
+    -   AccDrawSpecialRect draws from the multiple of 16 at or left of
+        the rectangle, a multiple of 16 pixels wide, and sets the clip
+        rectangle to the rectangle.  Each word is then the mask byte
+        of its line twice.
+    -   AccMonoScan draws one line per command, so the stream needs no
+        change.
+-   Host data goes out in groups of 16 words, each when the 16-entry
+    FIFO is empty (EXT_FIFO_STATUS bit 0).
+
+Set-up after each mode set (M32EngineSetup):
+
+1.  The window must be 64 KiB with 64 KiB granularity.
+2.  R_EXT_GE_CONFIG bits 5-4 must give 16-bit pixels.
+3.  GE_OFFSET = 0, GE_PITCH = pixels in a line / 8, clip rectangle =
+    the screen and two lines below it.
+4.  Fill and copy on the second line below the screen, read back
+    through the window.  Then the line test and the expansion test.
+
+The engine uses only the screen and the two lines below it.  In 86Box
+the engine reaches only the first MiB of video RAM when the pitch is
+not 1024 pixels: at 800x600 it draws nothing below line 655
+(ATIPROBE "reach").  The engine coordinates are 11 bits with sign, so
+the second line below the screen must be less than 1024.
+
+There is no release work: the set-up changes only engine registers,
+and each BIOS mode set sets them again.  The hardware cursor is not
+done yet (stubs in m32HW.asm).
+
+
+3. Why there is no 256-colour driver
+------------------------------------
+
+In VVESA's 256-colour modes the display uses the VGA CRTC.  In 86Box
+the VESA window then shows the VGA memory, not the memory of the
+engine: a fill of the engine is not seen through the window (ATIPROBE,
+mode 105h).  The M32 sources keep the 256-colour cases of the S3 code
+in case this changes.
+
+
+4. Detection
+------------
+
+M32Identify, as ATIPROBE and XFree86 mach32Probe:
+
+-   the ATI signature " 761295520" at C000:0030;
+-   ERR_TERM keeps 5A5Ah and 2525h (8514/A registers);
+-   ROM_ADDR_1 keeps 5555h and 2A2Ah (an ATI accelerator), then gets
+    its value back;
+-   READ_SRC_X reads DESTX_DIASTP back with 11 bits (02AAh, 0555h):
+    a Mach32, not a Mach8.
+
+
+5. Results
+----------
+
+GeoTach in 86Box 6.0 with VVESA 2.22, 64K colours.  The check
+pictures are the same as with VGA16 on the same card, except the
+clock.
+
+	card, machine			mode	  VGA16	  M3216
+	Mach32 PCI, Pentium		1024x768  41.19	  129.58 RPM
+	Mach32 VLB, 486			800x600	  15.71	  27.94 RPM
+	Mach32 ISA, 486			640x480	  8.56	  24.62 RPM
+
+Mach32 PCI, 1024x768, time per operation in ms:
+
+	primitive		VGA16		M3216
+	fill window		71.44		0.52
+	pattern 100x100		9.09		0.22
+	xor 100x100		16.67		0.22
+	copy 100x100		14.81		0.29
+	scroll vertical		600.12		0.67
+	line diagonal		1.30		0.24
+	text 10pt		0.53		0.23
+	bitmap mono 32		1.02		0.27
+
+The application tests vary between runs: one PCI run gave 114.83 RPM,
+because "word page down" took 208 ms instead of 128 ms a page.
+
+
+6. Sources
+----------
+
+[XF]	XFree86 3.3.6, xc/programs/Xserver/hw/xfree86/accel/mach32/
+	regmach32.h, mach32init.c, mach32im.c, mach32mem.c
+[AP]	ATIPROBE 0.5 (Tools/atiprobe) on 86Box 6.0: Mach32 ISA, VLB and
+	PCI with VVESA.COM 2.22
+
+
+7. Open points
+--------------
+
+-   The hardware cursor (XFree86 mach32curs.c).
+-   A test on a real Mach32 card.

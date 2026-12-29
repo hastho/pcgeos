@@ -1,0 +1,226 @@
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+	Copyright (c) 2026 GeoWorks Community -- All Rights Reserved
+
+PROJECT:	PC GEOS
+MODULE:		ATI Mach32 Video Driver
+FILE:		m32Constant.def
+
+AUTHOR:		GeoWorks Community
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial revision
+
+DESCRIPTION:
+	Constants for the ATI Mach32 driver: the VGA16 constants, the
+	switches for the shared hooks, and the Mach32 registers.
+
+	Sources of the hardware values:
+	[XF]	XFree86 3.3.6, xc/programs/Xserver/hw/xfree86/accel/mach32/
+		regmach32.h, mach32init.c, mach32im.c, mach32mem.c
+	[AP]	ATIPROBE 0.5 on 86Box 6.0: Mach32 ISA, VLB and PCI with
+		ATI's VVESA.COM 2.22
+
+	$Id$
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+
+; The 64K-colour driver (M3216) defines M32_BPP16 and starts from the VGA16
+; constants.  The sources keep the 256-colour cases of the S3 driver they
+; come from, but there is no 256-colour Mach32 driver: in 86Box the VESA
+; window of VVESA's 256-colour modes does not show the engine's video RAM
+; (m32.dox).
+
+ifdef	M32_BPP16
+include vga16Constant.def
+else
+include vga8Constant.def
+endif
+
+;----------------------------------------------------------------------------
+;	Switches for the shared sources
+;
+;	ACC_HW_POINTER selects the accelerated driver's mode set routine
+;	(VidSetAcc) and device names; ACC_ENGINE the engine hooks in VGA16
+;	and VidCom.  ACC_DEVICE_M32 selects the Mach32 device names.
+;----------------------------------------------------------------------------
+
+ACC_HW_POINTER		=	TRUE
+ACC_ENGINE		=	TRUE
+ACC_DEVICE_M32		=	TRUE
+
+;----------------------------------------------------------------------------
+;	ATI BIOS
+;----------------------------------------------------------------------------
+
+ATI_ROM_SEGMENT		=	0xC000
+ATI_ROM_SIGNATURE	=	0x30	; " 761295520" at C000:0030 [XF]
+ATI_ROM_SIGNATURE_LEN	=	10
+
+;----------------------------------------------------------------------------
+;	Acceleration policy (screen0::atiAcceleration)
+;----------------------------------------------------------------------------
+
+M32ACCEL_SOFTWARE	=	0	; VidCom draws everything
+M32ACCEL_HARDWARE	=	2	; the engine, if it passes its tests
+
+M32_INI_VALUE_SIZE	=	8	; "fill", "blt", "line", "mono"
+
+; Which operations the engine may do.  "true" allows all; "fill", "blt",
+; "line" and "mono" allow one, to find which one is wrong on a card.
+AccEngineOps		record
+    :4,
+    AEO_EXPAND:1,		; 1-bit data expanded by the engine: text
+    AEO_LINE:1,		; solid 1-pixel line (VidDrawLine, VidPolyline)
+    AEO_BLT:1,			; screen-to-screen BitBLT (BltSimpleLine)
+    AEO_FILL:1,		; solid rectangle fill (DrawOptRect)
+AccEngineOps		end
+
+;----------------------------------------------------------------------------
+;	8514/A registers, at (index shl 12) or 2E8h, 16-bit [XF]
+;----------------------------------------------------------------------------
+
+M32_ADDR_SUBSYS_CNTL	=	0x42E8	; subsystem control
+M32_ADDR_CUR_Y		=	0x82E8	; current Y, source Y of a BitBLT
+M32_ADDR_CUR_X		=	0x86E8	; current X, source X of a BitBLT
+M32_ADDR_DESTY		=	0x8AE8	; destination Y of a BitBLT
+M32_ADDR_DESTX		=	0x8EE8	; destination X of a BitBLT
+M32_ADDR_AXSTP		=	0x8AE8	; a line: axial step, 2 * minor
+M32_ADDR_DIASTP		=	0x8EE8	; a line: diagonal step, 2 * (minor -
+					;  major)
+M32_ADDR_ERR_TERM	=	0x92E8	; a line: error term
+M32_ADDR_MAJ_AXIS_PCNT	=	0x96E8	; width - 1; a line: pixels - 1
+M32_ADDR_GE_CMD		=	0x9AE8	; command (write), GP_STAT (read)
+M32_ADDR_BKGD_COLOR	=	0xA2E8	; background colour
+M32_ADDR_FRGD_COLOR	=	0xA6E8	; foreground colour
+M32_ADDR_WRT_MASK	=	0xAAE8	; plane write mask
+M32_ADDR_RD_MASK	=	0xAEE8	; plane read mask
+M32_ADDR_BKGD_MIX	=	0xB6E8	; background mix
+M32_ADDR_FRGD_MIX	=	0xBAE8	; foreground mix
+M32_ADDR_MULTIFUNC	=	0xBEE8	; indexed: bits 15-12 select
+M32_ADDR_PIX_TRANS	=	0xE2E8	; data from the CPU (word)
+
+M32_MF_PIX_CNTL		=	0xA000	; mix select: always the foreground mix
+M32_FSS_FRGDCOL		=	0x0020	; colour source: foreground colour
+M32_FSS_BITBLT		=	0x0060	; colour source: video memory
+M32_MIX_SRC		=	0x0007	; mix: new = source
+M32_MIX_DST		=	0x0003	; mix: leave the screen alone
+M32_MIX_MASK		=	0x001F	; the mix bits of a mix register
+
+M32_CMD_LINE		=	0x2000	; command: Bresenham line
+M32_CMD_RECT		=	0x4000	; command: rectangle
+M32_CMD_BITBLT		=	0xC000	; command: BitBLT
+M32_CMD_INC_Y		=	0x0080	; Y increases
+M32_CMD_YMAJAXIS	=	0x0040	; a line: y is the major axis
+M32_CMD_INC_X		=	0x0020	; X increases
+M32_CMD_DRAW		=	0x0010	; draw (write pixels)
+M32_CMD_PLANAR		=	0x0002	; across the plane (packed pixels)
+M32_CMD_WRTDATA		=	0x0001	; write
+M32_CMD_RECT_FILL	=	M32_CMD_RECT or M32_CMD_INC_Y or M32_CMD_INC_X \
+				or M32_CMD_DRAW or M32_CMD_PLANAR or \
+				M32_CMD_WRTDATA
+M32_CMD_BITBLT_BASE	=	M32_CMD_BITBLT or M32_CMD_DRAW or \
+				M32_CMD_PLANAR or M32_CMD_WRTDATA
+M32_CMD_LINE_BASE	=	M32_CMD_LINE or M32_CMD_DRAW or \
+				M32_CMD_PLANAR or M32_CMD_WRTDATA
+
+; GP_STAT: bit 9 set while a command runs, bit 0 while the FIFO is not
+; empty (WaitIdleEmpty [XF]).  Bits 7-0 show used FIFO entries of the 8514/A
+; FIFO: bit (8 - n) clear means n entries are free.
+M32_GE_BUSY		=	0x0201
+GE_FIFO_4_FREE		=	0x0010
+GE_FIFO_7_FREE		=	0x0002
+
+;----------------------------------------------------------------------------
+;	Mach32 registers, at (index shl 12) or 2EEh, 16-bit [XF]
+;----------------------------------------------------------------------------
+
+M32_ADDR_CONFIG_STATUS_1 =	0x12EE	; bus, memory, DAC (read)
+M32_ADDR_ROM_ADDR_1	=	0x52EE	; ROM address; read/write on ATI chips
+M32_ADDR_GE_OFFSET_LO	=	0x6EEE	; engine start address, low
+M32_ADDR_GE_OFFSET_HI	=	0x72EE	; engine start address, high
+M32_ADDR_GE_PITCH	=	0x76EE	; engine pitch, in units of 8 pixels
+M32_ADDR_R_EXT_GE_CONFIG =	0x8EEE	; EXT_GE_CONFIG (read)
+M32_ADDR_EXT_FIFO_STATUS =	0x9AEE	; 16-entry FIFO (read)
+M32_ADDR_DEST_X_START	=	0xA6EE	; rectangle: left
+M32_ADDR_DEST_X_END	=	0xAAEE	; rectangle: right + 1
+M32_ADDR_DEST_Y_END	=	0xAEEE	; rectangle: bottom + 1; starts it
+M32_ADDR_ALU_BG_FN	=	0xB6EE	; background mix (bits 4-0)
+M32_ADDR_ALU_FG_FN	=	0xBAEE	; foreground mix (bits 4-0)
+M32_ADDR_DP_CONFIG	=	0xCEEE	; data path configuration
+M32_ADDR_READ_SRC_X	=	0xDAEE	; (read) on the Mach32 only
+M32_ADDR_EXT_SCISSOR_L	=	0xDAEE	; clip left (write)
+M32_ADDR_EXT_SCISSOR_T	=	0xDEEE	; clip top
+M32_ADDR_EXT_SCISSOR_R	=	0xE2EE	; clip right
+M32_ADDR_EXT_SCISSOR_B	=	0xE6EE	; clip bottom
+M32_ADDR_CHIP_ID	=	0xFAEE	; chip code (read)
+
+; EXT_GE_CONFIG bits 5-4: the pixel size of engine and display [XF]
+M32_GE_PIXEL_WIDTH_MASK	=	0x0030
+ifdef	M32_BPP16
+M32_GE_PIXEL_WIDTH	=	0x0020	; 16 bits
+else
+M32_GE_PIXEL_WIDTH	=	0x0010	; 8 bits
+endif
+
+; EXT_FIFO_STATUS bit (16 - n) set: fewer than n entries are free [XF]
+M32_FIFO_16_FREE	=	0x0001	; clear: the FIFO is empty
+M32_FIFO_ENTRIES	=	16
+
+; DP_CONFIG for a colour expansion: foreground FRGD_COLOR (bits 15-13 = 1),
+; the low byte first (bit 12), 16-bit data (bit 9), background BKGD_COLOR
+; (bits 8-7 = 0), mono source host data (bits 6-5 = 2), draw (bit 4),
+; write (bit 0) [XF, AP]
+M32_DP_EXPAND		=	0x3251
+
+M32_COORD_LIMIT		=	1024	; the engine's coordinates: 11 bits
+					;  with sign [XF]
+VESA_TOTAL_MEM		=	0x12	; VbeInfoBlock TotalMemory, 64 KiB blocks
+
+;----------------------------------------------------------------------------
+;	Pixel size
+;----------------------------------------------------------------------------
+
+ifdef	M32_BPP16
+M32_BITS_PER_PIXEL	=	16
+M32_PIXEL_SHIFT		=	1	; bytes = pixels shl M32_PIXEL_SHIFT
+M32_PROBE_COLOR1	=	0xA55A	; colours of the engine probe
+M32_PROBE_COLOR2	=	0x5AA5
+else
+M32_BITS_PER_PIXEL	=	8
+M32_PIXEL_SHIFT		=	0
+M32_PROBE_COLOR1	=	0x5A
+M32_PROBE_COLOR2	=	0xA5
+endif
+M32_PROBE_LINE_X	=	96	; the line test: (96,L-1) to (98,L)
+M32_PROBE_EXPAND_X	=	112	; the expansion test: 16 pixels
+
+; M32ByteToPix reg: a byte count or offset in a line -> pixels
+M32ByteToPix	macro	reg
+ifdef	M32_BPP16
+		shr	reg, 1
+endif
+endm
+
+; M32LoadColor: ax = the current colour as an engine colour
+M32LoadColor	macro
+ifdef	M32_BPP16
+		mov	ax, cs:[currentColor]
+else
+		mov	al, cs:[currentColor]
+		clr	ah
+endif
+endm
+
+;----------------------------------------------------------------------------
+;	Limits
+;----------------------------------------------------------------------------
+
+M32_MIX_SOFTWARE	=	0xFF	; the mix table: the CPU draws
+M32_FBF_KERN_SORTED	=	0x20	; FontBufFlags bit 5 (AccKernFind)
+M32_ENGINE_MIN_PIXELS	=	64	; smaller fills stay with the CPU
+M32_EXPAND_MAX_WIDTH	=	32	; wider characters: the CPU
+M32_MONO_MIN_PIXELS	=	8	; a narrower bitmap line: the CPU
+M32_WAIT_LOOPS_HIGH	=	16	; M32EngWait: 16 * 65536 status reads
