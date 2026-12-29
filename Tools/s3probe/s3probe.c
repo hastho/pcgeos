@@ -1,18 +1,23 @@
 /*
- * S3PROBE.EXE - can the 2D engine of this S3 card draw in a VESA 8-bpp mode?
+ * S3PROBE.EXE - can the 2D engine of this S3 card draw in a VESA mode with
+ * 8, 15 or 16 bits per pixel?
  *
  * A bring-up and benchmark tool for the PC/GEOS S3 video driver
  * (Driver/Video/VGAlike/S3).  It does, in this order:
  *
  *   1. Identify the chip: unlock CR38/CR39, read CR30 (and CR2D/CR2E/CR2F on
  *      Trio-era chips, CR30 >= E0h).
- *   2. Ask the VESA BIOS for the mode (default 103h, 800x600x8) and set it.
+ *   2. List the modes of the VESA BIOS, then ask it for the mode (default
+ *      103h, 800x600x8) and set it.
  *   3. Prepare the engine the way the XFree86 3.3.6 S3 server did for the
  *      86C911/924/801/805/928 (xc/programs/Xserver/hw/xfree86/accel/s3/
  *      s3init.c): CR40 bit 0 (enhanced register access, plus bit 3 on the
  *      911/924), the line pitch (CR13/CR51, and CR50 on 801 and later), and
  *      ADVFUNC_CNTL.  The 911 and 924 engine knows only a 1024-pixel pitch,
  *      so the line pitch is set to 1024 bytes there; /P does it on any chip.
+ *      In a 15 or 16-bit mode CR50 bits 5-4 select 2-byte pixels, as
+ *      XFree86 does for the 801 and later; the 911 and 924 have no 16-bit
+ *      engine.
  *   4. Draw with the engine and read the pixels back through the VESA
  *      window: a solid rectangle fill, then a screen-to-screen BitBLT in
  *      each of the four directions (overlapping copies).
@@ -26,7 +31,7 @@
  * end, ADVFUNC_CNTL is cleared and CR38/CR39/CR40 are put back.
  *
  * Usage:  S3PROBE [mode] [/P] [/N]
- *         mode  VESA mode in hex, 8 bits per pixel (default 103)
+ *         mode  VESA mode in hex, 8, 15 or 16 bits per pixel (default 103)
  *         /P    force a 1024-byte line pitch on every chip
  *         /N    do not set the pitch at all, keep what the BIOS set
  *
@@ -125,6 +130,7 @@ static word     cur_bank = 0xFFFF;
 static word     gran_shift;             /* bank = offset >> 16, times 64/gran */
 static word     winseg;
 static word     pitch;                  /* bytes per line in use */
+static word     bypp = 1;               /* bytes per pixel: 1 or 2 */
 
 static int vbe_call(word ax, word bx, word cx, void far *buf)
 {
@@ -150,16 +156,31 @@ static void set_bank(word b)
 
 static byte far *pix(word x, word y)
 {
-    dword o = (dword) y * pitch + x;
+    dword o = (dword) y * pitch + (dword) x * bypp;
     set_bank((word) (o >> 16));
     return (byte far *) MK_FP(winseg, (word) o);
+}
+
+/* One pixel, 8 or 16 bits; a 2-byte pixel never crosses a bank (even
+ * offsets, 64 KiB banks) */
+static word get_px(word x, word y)
+{
+    byte far *p = pix(x, y);
+    return bypp == 2 ? *(word far *) p : *p;
+}
+
+static void put_px(word x, word y, word c)
+{
+    byte far *p = pix(x, y);
+    if (bypp == 2) *(word far *) p = c; else *p = (byte) c;
 }
 
 /* Move one line part between the window and a near buffer; the line may
  * cross a bank boundary.  to_vram: buffer -> screen. */
 static void line_io(word x, word y, word w, byte *buf, int to_vram)
 {
-    dword o = (dword) y * pitch + x;
+    dword o = (dword) y * pitch + (dword) x * bypp;
+    w *= bypp;
     while (w) {
         word off = (word) o, run = w;
         if ((dword) off + run > 0x10000UL) run = (word) (0x10000UL - off);
@@ -170,22 +191,27 @@ static void line_io(word x, word y, word w, byte *buf, int to_vram)
     }
 }
 
-static void cpu_fill(word x, word y, word w, word h, byte c)
+static void cpu_fill(word x, word y, word w, word h, word c)
 {
     for (; h; h--, y++) {
-        dword o = (dword) y * pitch + x;
-        word  n = w;
+        dword o = (dword) y * pitch + (dword) x * bypp;
+        word  n = w * bypp;
         while (n) {
             word off = (word) o, run = n;
             if ((dword) off + run > 0x10000UL) run = (word) (0x10000UL - off);
             set_bank((word) (o >> 16));
-            _fmemset(MK_FP(winseg, off), c, run);
+            if (bypp == 1) _fmemset(MK_FP(winseg, off), (byte) c, run);
+            else {
+                word far *q = (word far *) MK_FP(winseg, off);
+                word k;
+                for (k = run / 2; k; k--) *q++ = c;
+            }
             o += run; n -= run;
         }
     }
 }
 
-static byte line_buf[1024];
+static byte line_buf[2048];
 
 /* What a software BitBLT has to do with one 64 KiB window: read a line into
  * system memory, write it back.  Top to bottom, no overlap handling. */
@@ -218,7 +244,7 @@ static void wait_queue(int slots)
         if (!--n) { idle_timeouts++; return; }
 }
 
-static void eng_fill(word x, word y, word w, word h, byte c)
+static void eng_fill(word x, word y, word w, word h, word c)
 {
     wait_queue(7);
     outpw(FRGD_COLOR, c);
@@ -256,7 +282,7 @@ static void eng_copy(word sx, word sy, word dx, word dy, word w, word h)
  * bias 0: the diagonal step on e >= 0 (data book); bias 1: on e >=
  * MAJ_AXIS_PCNT (86Box), so the length is added to e.
  */
-static void eng_line(int x1, int y1, int x2, int y2, int skip, int bias, byte c)
+static void eng_line(int x1, int y1, int x2, int y2, int skip, int bias, word c)
 {
     word cmd = CMD_LINE | DRAW | PLANAR | WRTDATA;
     int adx, ady, maj, min, back, e, k1, k2;
@@ -341,9 +367,59 @@ static const char *family(byte id)
     return "unknown";
 }
 
-static int  check_rect(word x, word y, word w, word h, byte c, const char *what);
+/* The chips with CR30 = E1h tell themselves apart in CR2D/CR2E (the PCI
+ * device ID); names and IDs from regs3.h of XFree86 3.3.6 */
+static const char *device(byte d, byte e, byte rev)
+{
+    word id = ((word) d << 8) | e;
+    switch (id) {
+    case 0x8810: return "Trio32";
+    case 0x8811: return rev & 0x40 ? "Trio64V+" : "Trio64";
+    case 0x8812: return "Aurora64V+";
+    case 0x8814: return "Trio64UV+";
+    case 0x8880: return "Vision866";
+    case 0x8890: return "Vision868";
+    case 0x88B0: return "86C928PCI";
+    case 0x88F0: return "Vision968";
+    case 0x8901: return "Trio64V2";
+    case 0x8902: return "PLATO/PX";
+    case 0x5631: return "ViRGE (not for this driver)";
+    case 0x883D: return "ViRGE/VX (not for this driver)";
+    case 0x8A01: return "ViRGE/DX/GX (not for this driver)";
+    }
+    return "unknown";
+}
 
-static byte  pat(word x, word y) { return (byte) ((x * 7 + y * 13) & 0xFF) | 1; }
+/* All modes of the VESA BIOS with more than 4 bits per pixel, four to a
+ * line: number, size, bits (15 for a 16-bit mode with 5 green bits) */
+static void list_modes(void)
+{
+    word far *m = *(word far * far *) (vbeinfo + 14);
+    int n = 0, k;
+    char item[24];
+
+    for (k = 0; k < 128 && *m != 0xFFFF; k++, m++) {
+        word bits;
+        if (vbe_call(0x4F01, 0, *m, &mi) != 0x004F || !(mi.attr & 1)) continue;
+        if (!(mi.attr & 2) || mi.bpp < 8) continue;
+        bits = mi.bpp;
+        if (bits == 16 && mi.pad[2] == 5) bits = 15;   /* green mask size */
+        sprintf(item, "%03Xh %ux%ux%u", *m, mi.xres, mi.yres, bits);
+        say("%s%-19s", n % 4 ? "" : n ? "\n         " : "modes    ", item);
+        n++;
+    }
+    say(n ? "\n" : "modes    none with mode information\n");
+}
+
+static int  check_rect(word x, word y, word w, word h, word c, const char *what);
+
+static word  pat(word x, word y)
+{
+    word p = ((x * 7 + y * 13) & 0xFF) | 1;
+    return bypp == 2 ? (p | (word) ((x * 3 + y * 5) & 0x7F) << 8) : p;
+}
+#define FILL_COLOR      (bypp == 2 ? 0xA55A : 0x5A)
+#define LINE_COLOR      (bypp == 2 ? 0x7C1F : 0x3C)
 
 int main(int argc, char **argv)
 {
@@ -360,7 +436,7 @@ int main(int argc, char **argv)
         else mode = (word) strtoul(argv[i], NULL, 16);
     }
     logf = fopen("S3PROBE.TXT", "w");
-    say("S3PROBE 1.2  mode %03Xh%s%s\n", mode, force ? " /P" : "", keep ? " /N" : "");
+    say("S3PROBE 1.3  mode %03Xh%s%s\n", mode, force ? " /P" : "", keep ? " /N" : "");
 
     /* 1. identify */
     c38 = cr_in(0x38); c39 = cr_in(0x39);
@@ -368,9 +444,10 @@ int main(int argc, char **argv)
     id = cr_in(0x30);
     old = id < 0xE0;
     say("chip     CR30=%02X  %s\n", id, family(id));
-    if (!old)
-        say("         CR2D=%02X CR2E=%02X CR2F=%02X\n",
-            cr_in(0x2D), cr_in(0x2E), cr_in(0x2F));
+    if (!old) {
+        byte d = cr_in(0x2D), e = cr_in(0x2E), f = cr_in(0x2F);
+        say("         CR2D=%02X CR2E=%02X CR2F=%02X  %s\n", d, e, f, device(d, e, f));
+    }
     say("         CR36=%02X (memory/bus straps)  CR38/39 were %02X/%02X\n",
         cr_in(0x36), c38, c39);
     if ((id & 0xF0) < 0x80 || id == 0xFF) {
@@ -386,6 +463,7 @@ int main(int argc, char **argv)
     }
     say("vesa     version %X.%X, %u KiB\n", vbeinfo[5], vbeinfo[4],
         *(word *) (vbeinfo + 18) * 64);
+    list_modes();
     if (vbe_call(0x4F01, 0, mode, &mi) == 0x004F && (mi.attr & 1) && !(mi.attr & 2)) {
         /* VBE 1.0 may leave out the resolution fields (attribute bit 1
          * clear); the standard mode numbers define them */
@@ -395,15 +473,24 @@ int main(int argc, char **argv)
         for (i = 0; i < 5; i++)
             if (std[i][0] == mode) {
                 mi.xres = std[i][1]; mi.yres = std[i][2]; mi.bpp = 8; mi.bpl = 0;
+                mi.pad[2] = 0;
                 say("vesa     no extended mode info, standard mode %03Xh assumed\n", mode);
             }
     }
-    if (!(mi.attr & 1) || mi.bpp != 8) {
-        say("mode %03Xh not available in 8 bpp (attr %04X bpp %u)\n", mode, mi.attr, mi.bpp);
+    if (!(mi.attr & 1) || (mi.bpp != 8 && mi.bpp != 15 && mi.bpp != 16)) {
+        say("mode %03Xh not available in 8, 15 or 16 bpp (attr %04X bpp %u)\n", mode, mi.attr, mi.bpp);
         goto done;
     }
-    say("mode     %ux%u, %u bytes/line, window %u KiB gran %u KiB at %04X\n",
-        mi.xres, mi.yres, mi.bpl, mi.size, mi.gran, mi.segA);
+    if (mi.bpp != 8) {
+        bypp = 2;
+        if (mi.bpp == 16 && mi.pad[2] == 5) mi.bpp = 15;
+        if ((id & 0xF0) == 0x80) {
+            say("mode %03Xh: the 911/924 engine has no 2-byte pixels - stop\n", mode);
+            goto done;
+        }
+    }
+    say("mode     %ux%ux%u, %u bytes/line, window %u KiB gran %u KiB at %04X\n",
+        mi.xres, mi.yres, mi.bpp, mi.bpl, mi.size, mi.gran, mi.segA);
     if (mi.gran == 0 || 64 % mi.gran) { say("odd granularity - stop\n"); goto done; }
     for (gran_shift = 0; (64 >> gran_shift) != mi.gran; gran_shift++) ;
     winseg = mi.segA ? mi.segA : 0xA000;
@@ -428,34 +515,36 @@ int main(int argc, char **argv)
     else                     cr_out(0x40, (c40 & 0xF6) | 0x01);
 
     pitch = mi.bpl;
-    if (!keep && (force || (id & 0xF0) == 0x80 || mi.bpl != 1024)) {
+    if (!keep && (force || (id & 0xF0) == 0x80 || mi.bpl != 1024 * bypp)) {
         word w = 1024;
         byte b50;
         if ((id & 0xF0) != 0x80 && !force) {
             /* 801/805/928 and later: the engine width can follow the mode */
-            switch (mi.bpl) {
+            switch (mi.bpl / bypp) {
             case 640:  b50 = 0x40; w = 640;  break;
             case 800:  b50 = 0x80; w = 800;  break;
             case 1280: b50 = 0xC0; w = 1280; break;
             default:   b50 = 0x00; w = 1024; break;
             }
         } else b50 = 0x00;
-        if (w != mi.bpl) {
-            cr_out(0x13, (byte) (w >> 3));
-            cr_out(0x51, (byte) ((c51 & ~0x30) | ((w >> 7) & 0x30)));
+        if (w * bypp != mi.bpl) {
+            word wb = w * bypp;
+            cr_out(0x13, (byte) (wb >> 3));
+            cr_out(0x51, (byte) ((c51 & ~0x30) | ((wb >> 7) & 0x30)));
             cr_out(0x43, (byte) (c43 & ~0x04));
         }
         if ((id & 0xF0) != 0x80) {
-            cr_out(0x50, (byte) ((c50 & ~0xF1) | b50));
+            cr_out(0x50, (byte) ((c50 & ~0xF1) | b50 | (bypp == 2 ? 0x10 : 0)));
             cr_out(0x31, (byte) (c31 & ~0x02));
         }
-        pitch = w;
-    }
-    outpw(ADVFUNC_CNTL, pitch == 1024 ? 0x0007 : 0x0003);
+        pitch = w * bypp;
+    } else if (bypp == 2 && !keep)          /* the width is right: pixel size only */
+        cr_out(0x50, (byte) ((c50 & ~0x30) | 0x10));
+    outpw(ADVFUNC_CNTL, pitch == 1024 * bypp ? 0x0007 : 0x0003);
     outpw(SUBSYS_CNTL, 0x9000);
     outpw(SUBSYS_CNTL, 0x5000);
     say("engine   CR40=%02X CR13=%02X CR50=%02X CR51=%02X, pitch %u, GP_STAT=%04X\n",
-        cr_in(0x40), cr_in(0x13), cr_in(0x50), cr_in(0x51), pitch, inpw(GP_STAT));
+        cr_in(0x40), cr_in(0x13), cr_in(0x50), cr_in(0x51), pitch / bypp, inpw(GP_STAT));
 
     wait_queue(8);
     outpw(MULTIFUNC_CNTL, SCISSORS_T | 0);
@@ -469,9 +558,9 @@ int main(int argc, char **argv)
 
     /* 4. correctness */
     cpu_fill(0, 0, mi.xres, mi.yres, 0);
-    eng_fill(13, 7, 101, 37, 0x5A);
+    eng_fill(13, 7, 101, 37, FILL_COLOR);
     if (!wait_idle()) say("fill     engine stays busy\n");
-    fails += check_rect(13, 7, 101, 37, 0x5A, "fill");
+    fails += check_rect(13, 7, 101, 37, FILL_COLOR, "fill");
     fails += check_rect(13, 44, 101, 1, 0x00, "fill below");
     fails += check_rect(114, 7, 1, 37, 0x00, "fill right");
     fails += check_rect(12, 7, 1, 37, 0x00, "fill left");
@@ -479,8 +568,7 @@ int main(int argc, char **argv)
     /* a pattern to copy */
     for (i = 0; i < 64; i++) {
         word x;
-        byte far *p;
-        for (x = 0; x < 96; x++) { p = pix(200 + x, 100 + i); *p = pat(x, i); }
+        for (x = 0; x < 96; x++) put_px(200 + x, 100 + i, pat(x, i));
     }
     {
         static const short d[4][2] = { {5, 3}, {-5, -3}, {7, -2}, {-6, 4} };
@@ -492,11 +580,11 @@ int main(int argc, char **argv)
             word dx = sx + d[k][0], dy = sy + d[k][1];
             /* fresh source each time, in a clean area */
             cpu_fill(180, 80, 140, 110, 0);
-            for (y = 0; y < 64; y++) for (x = 0; x < 96; x++) *pix(sx + x, sy + y) = pat(x, y);
+            for (y = 0; y < 64; y++) for (x = 0; x < 96; x++) put_px(sx + x, sy + y, pat(x, y));
             eng_copy(sx, sy, dx, dy, 96, 64);
             if (!wait_idle()) say("%s engine stays busy\n", nm[k]);
             for (y = 0; y < 64; y++) for (x = 0; x < 96; x++)
-                if (*pix(dx + x, dy + y) != pat(x, y)) bad++;
+                if (get_px(dx + x, dy + y) != pat(x, y)) bad++;
             say("%-10s %s (%u of 6144 pixels wrong)\n", nm[k], bad ? "FAIL" : "ok", bad);
             if (bad) fails++;
         }
@@ -522,10 +610,10 @@ int main(int argc, char **argv)
                 cpu_fill(ox, oy, w, w, 0);
                 memset(map, 0, sizeof(map));
                 ref_line(cx, cy, x2, y2, skip, map, ox, oy, w);
-                eng_line(cx, cy, x2, y2, skip, bias, 0x3C);
+                eng_line(cx, cy, x2, y2, skip, bias, LINE_COLOR);
                 if (!wait_idle()) say("line     engine stays busy\n");
                 for (y = 0; y < w; y++) for (x = 0; x < w; x++)
-                    if ((*pix(ox + x, oy + y) == 0x3C) != map[y * w + x]) wrong++;
+                    if ((get_px(ox + x, oy + y) == LINE_COLOR) != map[y * w + x]) wrong++;
                 lines++;
                 if (wrong) {
                     if (!bad_lines)
@@ -549,11 +637,11 @@ int main(int argc, char **argv)
 
         t0 = ticks(); while (ticks() == t0) ;
         t0 = ticks(); n = 0;
-        do { cpu_fill(0, 0, w, h, (byte) n); n++; } while ((word) (ticks() - t0) < 18);
+        do { cpu_fill(0, 0, w, h, n); n++; } while ((word) (ticks() - t0) < 18);
         cpu_f = (dword) n * 1820 / 18;          /* fills per 100 s */
         t0 = ticks(); while (ticks() == t0) ;
         t0 = ticks(); n = 0;
-        do { eng_fill(0, 0, w, h, (byte) n); wait_idle(); n++; } while ((word) (ticks() - t0) < 18);
+        do { eng_fill(0, 0, w, h, n); wait_idle(); n++; } while ((word) (ticks() - t0) < 18);
         eng_f = (dword) n * 1820 / 18;
         t0 = ticks(); while (ticks() == t0) ;
         t0 = ticks(); n = 0;
@@ -585,13 +673,13 @@ done:
     return fails ? 1 : 0;
 }
 
-static int check_rect(word x, word y, word w, word h, byte c, const char *what)
+static int check_rect(word x, word y, word w, word h, word c, const char *what)
 {
     word i, j, bad = 0;
-    byte got = c;
+    word got = c;
     for (j = 0; j < h; j++)
         for (i = 0; i < w; i++) {
-            byte v = *pix(x + i, y + j);
+            word v = get_px(x + i, y + j);
             if (v != c) { if (!bad) got = v; bad++; }
         }
     say("%-10s %s", what, bad ? "FAIL" : "ok");
