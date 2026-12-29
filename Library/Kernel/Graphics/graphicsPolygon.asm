@@ -986,6 +986,8 @@ REVISION HISTORY:
 PolygonAfterTrans	proc	near
 	uses	es
 	.enter
+	call	ConvexRegion			;a convex polygon is quicker
+	jnc	done
 	clr	GPL_local.GPL_handleET		;incase never allocated
 
 	call	BuildET
@@ -994,11 +996,496 @@ EC < 	call	ECMemVerifyHeapHighEC				>
 	call	ScanLineCon		; do scan line conversion 
 	call	DelBuffer		; delete buffer for ET
 EC < 	call	ECMemVerifyHeapHighEC				>
+done:
 	mov	dx,ds			;return segment of region
 	.leave
 	ret
 
 PolygonAfterTrans	endp
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		ConvexRegion
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Make the region of a convex polygon without the edge table
+
+CALLED BY:	INTERNAL
+		PolygonAfterTrans
+
+PASS:		ss:bp	- GPL_local stack frame (GetBounds is done)
+		ds	- segment of the points
+
+RETURN:		carry set if the polygon is not convex: nothing done
+		carry clear: as PolygonAfterTrans, region in a new block
+			GPL_handleReg	- its handle
+			ds	- its segment
+			si	- offset of the final EOREGREC
+
+DESTROYED:	ax, bx, cx, dx, di, es
+
+PSEUDO CODE/STRATEGY:
+		On each scan line, a convex polygon covers one span: from
+		the leftmost to the rightmost pixel of all its edges there.
+		That is what the edge table code makes of it too, so each
+		edge is stepped with the same Bresenham as in YRoutine and
+		XRoutine, and one record per line keeps the outer pixels.
+		Equal neighbouring lines are joined as GenRegDef joins them.
+
+		The frame fields of the edge table code are free here:
+			GPL_curBucket	- incr1	    GPL_handleAEL - incr2
+			GPL_regSize	- x step    GPL_offsetReg - bottom x
+			GPL_prevLine	- bottom y
+			GPL_genFlag, GPL_curScanLine, GPL_status - packing
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+CONVEX_MAX_COORD	equ	2000h
+CONVEX_FIRST_LINE	equ	12		; after bounds and "yMin-1"
+CONVEX_NO_LEFT		equ	7fffh
+CONVEX_NO_RIGHT		equ	8000h
+
+ConvexRegion	proc	near
+	cmp	GPL_local.GPL_numDisjointPolylines, 1
+	jne	notConvex
+	mov	si, GPL_local.GPL_offsetToPoints
+	call	IsConvexPolygon		; cx = number of points
+	jc	exit
+	push	cx
+
+	; a block with a record [y, left, right, EOREGREC] for each line
+
+	mov	ax, GPL_local.GPL_boundYMax
+	sub	ax, GPL_local.GPL_boundYMin
+	inc	ax
+	shl	ax, 1
+	shl	ax, 1
+	shl	ax, 1
+	add	ax, CONVEX_FIRST_LINE + 2
+	mov	cx, ALLOC_DYNAMIC_NO_ERR or (mask HAF_LOCK shl 8)
+	call	MemAllocFar
+	mov	GPL_local.GPL_handleReg, bx
+	mov	es, ax
+	clr	di
+	mov	ax, GPL_local.GPL_boundXMin
+	stosw
+	mov	ax, GPL_local.GPL_boundYMin
+	mov	bx, ax
+	stosw
+	mov	ax, GPL_local.GPL_boundXMax
+	stosw
+	mov	ax, GPL_local.GPL_boundYMax
+	mov	dx, ax
+	stosw
+	mov	ax, bx
+	dec	ax			; nothing up to this line
+	stosw
+	mov	ax, EOREGREC
+	stosw
+initLine:
+	mov	ax, bx
+	stosw
+	mov	ax, CONVEX_NO_LEFT
+	stosw
+	mov	ax, CONVEX_NO_RIGHT
+	stosw
+	mov	ax, EOREGREC
+	stosw
+	inc	bx
+	cmp	bx, dx
+	jle	initLine
+
+	; step every edge, the closing one too
+
+	pop	cx
+	mov	di, GPL_local.GPL_offsetToPoints
+edgeLoop:
+	push	cx, di
+	mov	ax, ds:[di].P_x
+	mov	bx, ds:[di].P_y
+	add	di, size Point
+	cmp	{word} ds:[di], SEPARATOR
+	jne	haveNext
+	mov	di, GPL_local.GPL_offsetToPoints
+haveNext:
+	mov	cx, ds:[di].P_x
+	mov	dx, ds:[di].P_y
+	call	ConvexEdge
+	pop	cx, di
+	add	di, size Point
+	loop	edgeLoop
+
+	; pack the records: a line like the one before only moves the
+	; y of that one down
+
+	mov	si, CONVEX_FIRST_LINE
+	mov	di, si
+	mov	cx, GPL_local.GPL_boundYMax
+	sub	cx, GPL_local.GPL_boundYMin
+	inc	cx
+	mov	GPL_local.GPL_status, 0	; no record written yet
+packLoop:
+	mov	ax, es:[si+2]		; left
+	mov	bx, es:[si+4]		; right
+	cmp	ax, CONVEX_NO_LEFT
+	jne	haveSpan
+	mov	bx, ax			; an empty line
+haveSpan:
+	cmp	GPL_local.GPL_status, 0
+	je	newRecord
+	cmp	ax, GPL_local.GPL_genFlag
+	jne	newRecord
+	cmp	bx, GPL_local.GPL_curScanLine
+	jne	newRecord
+	mov	ax, es:[si]		; the same: last line of the band
+	mov	bx, GPL_local.GPL_status
+	mov	es:[bx], ax
+	jmp	nextRecord
+newRecord:
+	mov	GPL_local.GPL_genFlag, ax
+	mov	GPL_local.GPL_curScanLine, bx
+	mov	GPL_local.GPL_status, di
+	mov	dx, es:[si]
+	mov	es:[di], dx		; y
+	inc	di
+	inc	di
+	cmp	ax, CONVEX_NO_LEFT
+	je	endRecord
+	mov	es:[di], ax		; on
+	mov	es:[di+2], bx		; off
+	add	di, 4
+endRecord:
+	mov	{word} es:[di], EOREGREC
+	inc	di
+	inc	di
+nextRecord:
+	add	si, 8
+	loop	packLoop
+	mov	{word} es:[di], EOREGREC ; end of the region
+	mov	si, di
+	segmov	ds, es
+	clc
+exit:
+	ret
+notConvex:
+	stc
+	ret
+ConvexRegion	endp
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		ConvexEdge
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Widen the line records by the pixels of one edge
+
+CALLED BY:	INTERNAL
+		ConvexRegion
+
+PASS:		(ax, bx), (cx, dx) - the ends of the edge
+		es	- line records (see ConvexRegion)
+		ss:bp	- GPL_local stack frame
+
+RETURN:		nothing
+
+DESTROYED:	ax, bx, cx, dx, si, di
+
+PSEUDO CODE/STRATEGY:
+		As InitBresError, YRoutine and XRoutine do it, from the top
+		end down.  A horizontal edge is left out: its pixels lie
+		between the ends of the edges next to it.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+ConvexEdge	proc	near
+	cmp	bx, dx
+	je	done			; horizontal
+	jl	topFirst
+	xchg	ax, cx
+	xchg	bx, dx
+topFirst:
+	mov	GPL_local.GPL_offsetReg, cx	; bottom x
+	mov	GPL_local.GPL_prevLine, dx	; bottom y
+	sub	dx, bx			; dx = delta y
+	sub	cx, ax			; cx = delta x
+	mov	di, 1
+	jns	haveStep
+	neg	cx
+	neg	di
+haveStep:
+	mov	GPL_local.GPL_regSize, di	; x step
+	cmp	dx, cx
+	jl	xMajor
+
+	; |delta y| >= |delta x|: one pixel on each line
+
+	shl	cx, 1
+	mov	GPL_local.GPL_curBucket, cx	; incr1 = 2dx
+	sub	cx, dx
+	mov	si, cx				; d = 2dx-dy
+	sub	cx, dx
+	mov	GPL_local.GPL_handleAEL, cx	; incr2 = 2(dx-dy)
+	mov	cx, ax
+yLine:
+	call	ConvexLine
+	cmp	bx, GPL_local.GPL_prevLine
+	je	done
+	inc	bx
+	tst	si
+	jg	yStep
+	add	si, GPL_local.GPL_curBucket
+	jmp	yLine
+yStep:
+	add	ax, GPL_local.GPL_regSize
+	mov	cx, ax
+	add	si, GPL_local.GPL_handleAEL
+	jmp	yLine
+
+	; |delta y| < |delta x|: a run on each line
+
+xMajor:
+	shl	dx, 1
+	mov	GPL_local.GPL_curBucket, dx	; incr1 = 2dy
+	sub	dx, cx
+	mov	si, dx				; d = 2dy-dx
+	sub	dx, cx
+	mov	GPL_local.GPL_handleAEL, dx	; incr2 = 2(dy-dx)
+	mov	cx, ax				; left = right = top x
+	jmp	xCount
+xLine:
+	cmp	bx, GPL_local.GPL_prevLine
+	je	xLast
+	cmp	GPL_local.GPL_regSize, 0
+	jl	xStartLeft
+	inc	cx				; start after the last run
+	mov	ax, cx
+	jmp	xCount
+xStartLeft:
+	dec	ax
+	mov	cx, ax
+xCount:
+	clr	dx
+	tst	si
+	jg	xCounted
+xCountLoop:
+	inc	dx
+	add	si, GPL_local.GPL_curBucket
+	tst	si
+	jle	xCountLoop
+xCounted:
+	add	si, GPL_local.GPL_handleAEL
+	cmp	GPL_local.GPL_regSize, 0
+	jl	xGoLeft
+	add	cx, dx
+	jmp	xRun
+xGoLeft:
+	sub	ax, dx
+xRun:
+	call	ConvexLine
+	inc	bx
+	jmp	xLine
+xLast:
+	cmp	GPL_local.GPL_regSize, 0	; the last run ends at the
+	jl	xLastLeft			;  bottom x
+	inc	cx
+	mov	ax, cx
+	mov	cx, GPL_local.GPL_offsetReg
+	jmp	xLastRun
+xLastLeft:
+	dec	ax
+	mov	cx, ax
+	mov	ax, GPL_local.GPL_offsetReg
+xLastRun:
+	call	ConvexLine
+done:
+	ret
+ConvexEdge	endp
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		ConvexLine
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Widen the record of one line by a run of pixels
+
+CALLED BY:	INTERNAL
+		ConvexEdge
+
+PASS:		bx	- line
+		ax, cx	- left and right end of the run (a run at the end
+			  of an edge may have them the other way round: as
+			  in GetOnOff, only ax widens the left side and cx
+			  the right side)
+		es	- line records, ss:bp - GPL_local stack frame
+
+RETURN:		nothing
+
+DESTROYED:	di
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+ConvexLine	proc	near
+	mov	di, bx
+	sub	di, GPL_local.GPL_boundYMin
+	jl	done			; above the window
+	cmp	bx, GPL_local.GPL_boundYMax
+	jg	done			; below the window
+	shl	di, 1
+	shl	di, 1
+	shl	di, 1
+	cmp	ax, es:[di+CONVEX_FIRST_LINE+2]
+	jge	checkRight
+	mov	es:[di+CONVEX_FIRST_LINE+2], ax
+checkRight:
+	cmp	cx, es:[di+CONVEX_FIRST_LINE+4]
+	jle	done
+	mov	es:[di+CONVEX_FIRST_LINE+4], cx
+done:
+	ret
+ConvexLine	endp
+
+IsConvexPolygon	proc	near
+	uses	bp
+firstPt		local	word		; the first point
+lastPt		local	word		; the last point
+count		local	word		; number of points
+prevDX		local	word		; the last edge that is not empty
+prevDY		local	word
+turn		local	word		; 0 or the sign of the turns
+dySign		local	word		; sign of the last dy that is not 0
+changes		local	word		; changes of the y direction
+crossLow	local	word
+crossHigh	local	word
+	.enter
+	mov	ss:[firstPt], si
+	clr	cx
+	mov	di, si
+countLoop:
+	mov	ax, ds:[di].P_x
+	cmp	ax, SEPARATOR
+	je	counted
+	add	ax, CONVEX_MAX_COORD
+	cmp	ax, 2 * CONVEX_MAX_COORD
+	jae	notConvex
+	mov	ax, ds:[di].P_y
+	add	ax, CONVEX_MAX_COORD
+	cmp	ax, 2 * CONVEX_MAX_COORD
+	jae	notConvex
+	add	di, size Point
+	inc	cx
+	jmp	countLoop
+counted:
+	cmp	{word} ds:[di+2], SEPARATOR	; a single polygon only
+	jne	notConvex
+	cmp	cx, 3
+	jb	notConvex
+	mov	ss:[count], cx
+	sub	di, size Point
+	mov	ss:[lastPt], di
+	clr	ax
+	mov	ss:[prevDX], ax
+	mov	ss:[prevDY], ax
+	mov	ss:[turn], ax
+	mov	ss:[dySign], ax
+	mov	ss:[changes], ax
+	shl	cx, 1			; go round twice: the second round
+					;  checks every vertex once
+edgeLoop:
+	mov	di, si
+	add	di, size Point
+	cmp	di, ss:[lastPt]
+	jbe	haveNext
+	mov	di, ss:[firstPt]
+haveNext:
+	mov	bx, ds:[di].P_x
+	sub	bx, ds:[si].P_x		; bx = edge dx
+	mov	ax, ds:[di].P_y
+	sub	ax, ds:[si].P_y
+	mov	si, di
+	mov	di, ax			; di = edge dy
+	or	ax, bx
+	jz	nextEdge		; the same point twice
+
+	; the y direction
+	tst	di
+	jz	checkTurn
+	mov	ax, 1
+	jns	haveSign
+	neg	ax
+haveSign:
+	xchg	ax, ss:[dySign]
+	tst	ax
+	jz	checkTurn
+	cmp	ax, ss:[dySign]
+	je	checkTurn
+	cmp	cx, ss:[count]		; counts in the second round only
+	ja	checkTurn
+	inc	ss:[changes]
+
+	; the turn: prevDX * dy - prevDY * dx
+checkTurn:
+	cmp	cx, ss:[count]
+	ja	saveEdge
+	tst	ss:[prevDX]
+	jnz	haveEdge
+	tst	ss:[prevDY]
+	jz	saveEdge
+haveEdge:
+	mov	ax, ss:[prevDY]
+	imul	bx			; dx:ax = prevDY * dx
+	mov	ss:[crossLow], ax
+	mov	ss:[crossHigh], dx
+	mov	ax, ss:[prevDX]
+	imul	di			; dx:ax = prevDX * dy
+	sub	ax, ss:[crossLow]
+	sbb	dx, ss:[crossHigh]	; dx:ax = the cross product
+	js	haveTurn
+	or	ax, dx
+	jnz	haveTurn
+	; a straight on edge: it must not turn back
+	mov	ax, ss:[prevDX]
+	xor	ax, bx
+	js	notConvex
+	mov	ax, ss:[prevDY]
+	xor	ax, di
+	js	notConvex
+	jmp	saveEdge
+haveTurn:
+	mov	ax, 1
+	tst	dx			; the sign of the cross product
+	jns	haveTurnSign
+	neg	ax
+haveTurnSign:
+	xchg	ax, ss:[turn]
+	tst	ax
+	jz	saveEdge
+	cmp	ax, ss:[turn]
+	jne	notConvex
+saveEdge:
+	mov	ss:[prevDX], bx
+	mov	ss:[prevDY], di
+nextEdge:
+	loop	edgeLoop
+	cmp	ss:[changes], 2
+	ja	notConvex
+	mov	cx, ss:[count]
+	clc
+exit:
+	.leave
+	ret
+notConvex:
+	stc
+	jmp	exit
+IsConvexPolygon	endp
 
 
 
