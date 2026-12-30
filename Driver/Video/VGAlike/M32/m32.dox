@@ -149,9 +149,15 @@ clock.
 	Mach32 ISA, 486		640x480	  8.56	  24.62	  28.12 RPM
 
 With the hardware cursor the check pictures are the same as without
-it, except the clock.  The pointer at the left and top edges, where
-the skip registers are used, is not tested: the test set-up cannot
-move the mouse of 86Box.
+it, except the clock.
+
+The pointer at the screen edges was tested on the PCI card at 1024x768
+under Swat: ImPtrJump moved the pointer, and cursorHotX/Y were set to
+10 to put the shape above and left of the screen.  At (2,3) with the
+hot spot 0, at (2,3) and (600,4) with the hot spot 10, and at
+(1020,764), the pictures were the same as with the software pointer,
+except the clock.  At (2,3) with the hot spot 10 the driver skipped 16
+columns and 7 lines (HORZ/VERT_CURSOR_OFFSET 0710h), as expected.
 
 Mach32 PCI, 1024x768, time per operation in ms:
 
