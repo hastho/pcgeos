@@ -673,8 +673,14 @@ DIR (ENVAR(layoutCoreRoot)) {
 			Driver/Video/VGAlike/VGA/vga{ec}.geo GFS LOCALPC
 			Driver/Video/VGAlike/VGA8/vga8{ec}.geo GFS LOCALPC
 			Driver/Video/VGAlike/S3/s3{ec}.geo GFS LOCALPC
+			Driver/Video/VGAlike/M64/m64{ec}.geo GFS LOCALPC
+			Driver/Video/VGAlike/W32/w32{ec}.geo GFS LOCALPC
 			Driver/Video/VGAlike/VGA15/{dbcs}/vga15{ec}.geo GFS LOCALPC
 			Driver/Video/VGAlike/VGA16/{dbcs}/vga16{ec}.geo GFS LOCALPC
+			Driver/Video/VGAlike/S316/s316{ec}.geo GFS LOCALPC
+			Driver/Video/VGAlike/M6416/m6416{ec}.geo GFS LOCALPC
+			Driver/Video/VGAlike/M3216/m3216{ec}.geo GFS LOCALPC
+			Driver/Video/VGAlike/W3216/w3216{ec}.geo GFS LOCALPC
 			Driver/Video/VGAlike/VGA24/{dbcs}/vga24{ec}.geo GFS LOCALPC
 			# }
 		}
