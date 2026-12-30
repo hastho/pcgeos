@@ -1250,7 +1250,7 @@ PSEUDO CODE/STRATEGY:
 		S3ReleaseEnhanced hands back what was taken.
 
 		s3AccelMode is not consulted here.  The cursor checks run only
-		when screen0::s3HardwareCursor is true (the default is false).
+		when screen0::hardwareCursor is true (the default is false).
 		S3EngineSetup, called last, makes its own chip check and reads
 		s3AccelMode, so the engine does not depend on the cursor.
 
@@ -1283,7 +1283,7 @@ S3Setup		proc	far
 		clr	cs:[s3Caps]
 		clr	cs:[s3Status]
 
-		tst	cs:[s3IniCursor]	; screen0::s3HardwareCursor
+		tst	cs:[s3IniCursor]	; screen0::hardwareCursor
 		jz	done
 
 		call	S3CheckChip

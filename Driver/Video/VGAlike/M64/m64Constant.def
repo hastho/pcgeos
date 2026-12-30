@@ -225,9 +225,9 @@ M64_MIX_SOFTWARE	=	0xFF	; not an engine mix: the CPU draws
 M64_FIFO_ENTRIES	=	16	; FIFO_STAT bits 15-0, one per used entry
 
 ;----------------------------------------------------------------------------
-;	Ini options, in the [screen 0] section like s3Acceleration
+;	Ini options, in the [screen 0] section like acceleration
 ;
-;		atiAcceleration = true | false | fill | blt | line | mono
+;		acceleration = true | false | fill | blt | line | mono
 ;----------------------------------------------------------------------------
 
 M64_INI_VALUE_SIZE	=	16

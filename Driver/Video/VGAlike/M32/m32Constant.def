@@ -60,7 +60,7 @@ ATI_ROM_SIGNATURE	=	0x30	; " 761295520" at C000:0030 [XF]
 ATI_ROM_SIGNATURE_LEN	=	10
 
 ;----------------------------------------------------------------------------
-;	Acceleration policy (screen0::atiAcceleration)
+;	Acceleration policy (screen0::acceleration)
 ;----------------------------------------------------------------------------
 
 M32ACCEL_SOFTWARE	=	0	; VidCom draws everything

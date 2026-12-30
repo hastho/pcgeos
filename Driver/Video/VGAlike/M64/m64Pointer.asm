@@ -48,7 +48,7 @@ DESCRIPTION:
 	and keeps the software pointer here, and the others take the
 	colours from CUR_CLR0/1 as the later chips do.
 
-	screen0::atiHardwareCursor = true switches the hardware cursor on;
+	screen0::hardwareCursor = true switches the hardware cursor on;
 	the default is the software pointer.
 
 	$Id$

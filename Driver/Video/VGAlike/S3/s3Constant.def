@@ -567,11 +567,11 @@ VESA_TOTAL_MEM		=	0x12	; TotalMemory field, in 64 KiB blocks
 ;
 ;	Both keys are in the "screen0" category, like screen0::bigMousePointer:
 ;
-;		screen0::s3HardwareCursor = true | false   (default false)
-;		screen0::s3Acceleration = false | diagnostic | true
+;		screen0::hardwareCursor = true | false   (default false)
+;		screen0::acceleration = false | diagnostic | true
 ;					   (default true)
 ;
-;	s3HardwareCursor is read as a boolean.  s3Acceleration is read as a
+;	hardwareCursor is read as a boolean.  acceleration is read as a
 ;	boolean first, so true, on and 1 all ask for the hardware and false, off
 ;	and 0 ask for software; a value the boolean reader refuses is then read
 ;	as a string, where "diagnostic" (or "emulated") selects the diagnostic
@@ -610,7 +610,7 @@ S3_INI_VALUE_SIZE	=	16	; room for one ini string value
 ;
 ;	The hardware cursor is not acceleration: it is display hardware, it is
 ;	checked for by S3CheckChip and S3CheckEnhanced, and screen0::
-;	s3HardwareCursor switches it.
+;	hardwareCursor switches it.
 ;----------------------------------------------------------------------------
 
 S3ACCEL_SOFTWARE	=	0	; VidCom draws everything

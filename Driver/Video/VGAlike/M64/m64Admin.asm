@@ -22,7 +22,7 @@ DESCRIPTION:
 	The device set routine of the Mach64 driver: VGA8's VidSetVESA,
 	with the engine handed back before and set up after it.
 
-	screen0::atiAcceleration = true | false | fill | blt | line | mono
+	screen0::acceleration = true | false | fill | blt | line | mono
 	(default true): "fill", "blt", "line" and "mono" allow one kind of
 	operation only, to find which one is wrong on a card.
 
@@ -33,8 +33,8 @@ DESCRIPTION:
 VidSegment	Misc
 
 m64IniCategory	char	"screen0",0
-m64AccelKey	char	"atiAcceleration",0
-m64CursorKey	char	"atiHardwareCursor",0
+m64AccelKey	char	"acceleration",0
+m64CursorKey	char	"hardwareCursor",0
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		VidSetAcc
@@ -60,7 +60,7 @@ VidSetAcc	proc	near
 	.enter
 	call	far ptr M64Release
 	call	VidSetVESA
-	mov	ss:[m64IniCursor], 0	; screen0::atiHardwareCursor, off
+	mov	ss:[m64IniCursor], 0	; screen0::hardwareCursor, off
 	mov	cx, cs			;  unless the ini file says true
 	mov	dx, offset m64CursorKey
 	mov	ds, cx

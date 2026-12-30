@@ -12,8 +12,8 @@ the S3 chips.  The sources are in M32; M3216 has only the manager file.
 	driver = m3216.geo
 	device = ATI Mach32 Accelerated SuperVGA: 1024x768 64K-color
 
-	screen0::atiAcceleration = true | false | fill | blt | line | mono
-	screen0::atiHardwareCursor = true | false (default false)
+	screen0::acceleration = true | false | fill | blt | line | mono
+	screen0::hardwareCursor = true | false (default false)
 
 GEOS compares category names without spaces, so screen0 and
 "screen 0" are one category: put the keys in the [screen 0] section
@@ -81,7 +81,7 @@ and each BIOS mode set sets them again.
 m32Pointer.asm.  vga16Pointer.asm keeps the pointer bookkeeping and
 calls AccPtrShapeChanged, AccPtrHwDraw and AccPtrHwErase while
 accCursorUsable is set, as with S316.  The cursor is off unless
-screen0::atiHardwareCursor is true, because no real Mach32 has run it
+screen0::hardwareCursor is true, because no real Mach32 has run it
 yet.
 
 -   The map is 64 x 64 pixels, 2 bits a pixel, 16 bytes a line: 00

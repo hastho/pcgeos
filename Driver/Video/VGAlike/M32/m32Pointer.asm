@@ -42,7 +42,7 @@ DESCRIPTION:
 	the driver keeps no copy.  After a mode set it is built again from
 	the pointer buffers.
 
-	screen0::atiHardwareCursor = true switches the hardware cursor on;
+	screen0::hardwareCursor = true switches the hardware cursor on;
 	the default is the software pointer, as with the S3 driver.
 
 	$Id$

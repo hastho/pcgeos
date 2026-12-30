@@ -38,7 +38,7 @@ DESCRIPTION:
 	bigMousePointer key that VidSetVESA reads.  GEOS ignores spaces
 	in category names, so that is the [screen 0] section with the
 	driver= key; a separate [screen0] section is not read.  A missing
-	key means the default.  screen0::s3Acceleration is stored as
+	key means the default.  screen0::acceleration is stored as
 	s3AccelMode, which selects the engine operations.  See the
 	acceleration policy block of s3Constant.def and s3.dox.
 
@@ -53,8 +53,8 @@ DESCRIPTION:
 VidSegment	Misc
 
 s3IniCategory	char	"screen0",0
-s3HwCursorKey	char	"s3HardwareCursor",0
-s3AccelKey	char	"s3Acceleration",0
+s3HwCursorKey	char	"hardwareCursor",0
+s3AccelKey	char	"acceleration",0
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		VidSetAcc
@@ -115,7 +115,7 @@ VidSetAcc	proc	near
 
 	call	VidSetVESA
 
-	; --- screen0::s3HardwareCursor, off unless the ini file says
+	; --- screen0::hardwareCursor, off unless the ini file says
 	; otherwise.  The 86C928 path programs a Bt485 RAMDAC, and a 928 card
 	; with a different RAMDAC would get a wrong pointer (s3.dox 7.7).
 
@@ -129,7 +129,7 @@ VidSetAcc	proc	near
 	mov	ss:[s3IniCursor], al
 cursorDefault:
 
-	; --- screen0::s3Acceleration, the engine unless the ini file says
+	; --- screen0::acceleration, the engine unless the ini file says
 	; otherwise: the user chose the S3 driver for its engine, and the
 	; engine is used only if the chip passes the check in S3EngineSetup.
 	; Read as a boolean first, because true and false are how the key is

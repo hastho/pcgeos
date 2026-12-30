@@ -230,10 +230,16 @@ category "screen0".  GEOS ignores spaces and case in section names, so
 section: GEOS reads only the first section of a name, so either the keys
 or the driver= line are lost.
 
-With s3HardwareCursor false and s3Acceleration false, the driver never
+The key names are the same in all accelerated drivers (S3, S316, M64,
+M6416, M3216, W32, W3216): acceleration and hardwareCursor.  Only one
+driver serves screen 0, so a driver-specific name is not necessary.  A
+value that a driver does not know, or an operation that its engine does
+not do, gives the software path.
+
+With hardwareCursor false and acceleration false, the driver never
 touches an S3 register and behaves like VGA8.
 
-screen0::s3Acceleration selects the 2D engine.  The driver reads it as a
+screen0::acceleration selects the 2D engine.  The driver reads it as a
 boolean first, then as text:
 
 	false, off, 0		software drawing
@@ -253,7 +259,7 @@ accEngineUsable is zero unless the chip check set S3CAP_ENGINE.  Section 8 has
 the details.
 
 The default, with neither key present, is: the engine on if the chip passes
-the check in S3EngineSetup, the hardware cursor off.  s3HardwareCursor = true
+the check in S3EngineSetup, the hardware cursor off.  hardwareCursor = true
 turns the cursor on if the chip is a Trio64 or an 86C928 in Enhanced mode with
 memory to spare (sections 7 and 7.7).
 
@@ -619,7 +625,7 @@ After every mode change, VidSetAcc runs, and then S3Setup, in this order:
 	   the BIOS mode call (the paragraph after this list); then VidSetVESA;
 	   then the two ini keys; then S3Setup.
 	1. accCursorUsable = 0, s3Caps and s3Status cleared.
-	2. screen0::s3HardwareCursor was already read by VidSetAcc.  If it is
+	2. screen0::hardwareCursor was already read by VidSetAcc.  If it is
 	   not true, go to S3EngineSetup: no cursor register is written.
 	3. S3CheckChip:
 		in  0x3D5 after out 0x3D4, CR38, CR39	keep for SWAT only
@@ -864,7 +870,7 @@ Checked on 2026-12-23:
 Not checked: an 86C928 without a Bt485 (S3CK_928), and 928 cards with other
 RAMDACs that use CR55 bits 5 and 3 (for example the TI 3020).  Such a card
 gets Bt485 register writes.  That is why the hardware cursor is off by
-default: screen0::s3HardwareCursor = true switches it on.
+default: screen0::hardwareCursor = true switches it on.
 
 
 ===============================================================================
@@ -977,7 +983,7 @@ emulated S3 card that has a VESA BIOS:
 	86C928	Metheus VLB and ISA, SPEA V7-Mercury BIOS 4.01 with V7MERVBE.EXE
 	Trio64	Phoenix VLB
 
-GEOS (EC, 800x600, s3Acceleration = true) came up with a correct desktop on
+GEOS (EC, 800x600, acceleration = true) came up with a correct desktop on
 all of these.  On the Orchid 911 the BIOS sets 800x600 with pitch 800, so the
 engine refuses and the driver draws in software.  The "Melt" screen saver made
 332017 engine copies on the 928 without a visible fault.
@@ -988,7 +994,7 @@ figures must come from real hardware (S3PROBE.EXE prints them).
 
 The first GEOS test found a fault that the DOS probe could not find:
 AccDrawOptRect overwrote x with the colour, so every fill started at x = 0.
-The splash screen showed it at once.  With s3Acceleration = fill and = blt the
+The splash screen showed it at once.  With acceleration = fill and = blt the
 fault was isolated in one run each.
 
 8.5 Lines
@@ -1039,7 +1045,7 @@ Results (2026-12-23, 86Box 6.0):
   - GeoTach with [geotach] check = true draws a fixed test picture after the
     run (fan in all octants, short and clipped lines, polyline, polygon,
     rectangles, ellipses, arcs, a wide and an XOR line).  The screens with
-    s3Acceleration = fill (software lines) and = true are equal.
+    acceleration = fill (software lines) and = true are equal.
   - Diagonal line: 7.22 ms to 0.84 ms on the 486DX2-66, 24.7 ms to
     0.75 ms on the 386DX-25.  0.75 ms is now the cost of one graphics call
     on the 386, the same as a small fill.
@@ -1135,8 +1141,8 @@ Seconds per test (word / CAD / spreadsheet / paint), RPM against C8:
 
   VGA8, before these changes    23.20 41.28 34.55 33.11   RPM 2.17
   VGA8, with 8.6 and 8.7        21.23 33.03 29.76 23.80   RPM 2.62
-  S3, s3Acceleration false      21.25 32.88 29.81 23.70   RPM 2.62
-  S3, s3Acceleration true        6.45 31.40 10.21 22.18   RPM 5.59
+  S3, acceleration false      21.25 32.88 29.81 23.70   RPM 2.62
+  S3, acceleration true        6.45 31.40 10.21 22.18   RPM 5.59
 
 One line scroll in the word test: 396 ms in software, 50 ms with the
 engine; a spreadsheet graph: 318 ms to 76 ms.  The check picture,
@@ -1264,7 +1270,7 @@ and what could not be checked that way.
 	     resume.  After the way back, the pointer is still there and correct
 	     (this is the VidSetAcc and S3Setup path, and the map reload, because
 	     the mode call clears video RAM).
-	[x ] With screen0::s3HardwareCursor = false: the pointer is the VGA8
+	[x ] With screen0::hardwareCursor = false: the pointer is the VGA8
 	     software pointer (the same arrow, in black and white, drawn by the
 	     software path), and nothing in the hardware path runs at all.  The
 	     system is otherwise identical.  S3Setup does nothing in that case, so
@@ -1306,7 +1312,7 @@ making, and DB014-B stays the authority.
 	[  ] Rapid motion: watch for tearing between X and Y, which is what the
 	     once-per-frame note on p.129 warns about and section 7.4 explains
 	     the driver's answer to.
-	[  ] Acceleration, when section 8 exists, with screen0::s3Acceleration
+	[  ] Acceleration, when section 8 exists, with screen0::acceleration
 	     set to diagnostic and every operation compared against the software
 	     path pixel for pixel.
 
@@ -1464,7 +1470,7 @@ focus, so interactive testing has to leave the window alone between moves.
     Orchid 911 BIOS sets 800x600 with pitch 800, so it gets no engine there.
   - The engine speed is measured on one real card only, the SPEA Mercury
     (section 8.7).
-  - The hardware cursor is off by default.  With s3HardwareCursor = true,
+  - The hardware cursor is off by default.  With hardwareCursor = true,
     the Bt485 cursor is used on every 86C928 whose BIOS set CR55 bit 5 or 3;
     on a card with a different RAMDAC the pointer can be wrong (section 7.7).
   - The cursor encoding is confirmed in Basebox, not on a Trio64.  Section 7.6
@@ -1521,7 +1527,7 @@ miro 964, IBM RGB528 on the 968 cards), which the driver cannot identify.
   - GeoTach check pictures 1 and 2, 1024x768: S3 (256 colours) and S316 (64K
     colours) give the same pixels as the software drivers on all 13 cards
     from 801 to 928pci.
-  - Swat, s3HardwareCursor = true, 1024x768x256: accCursorUsable = 1 with the
+  - Swat, hardwareCursor = true, 1024x768x256: accCursorUsable = 1 with the
     expected kind on 801, 805, 928, 928pci (CR0E/CR0F), mercury (Bt485),
     864, 868 (VISION), trio32, trio64, trio64vp, trio64v2 (stacks); 0 on
     964, 968 and the ViRGE.  The pointer looks the same on all of them.
@@ -1557,7 +1563,7 @@ bytes and doubles each pattern bit in 16-bit modes, with colours through the
 palette (86Box vid_s3.c); S316 does not program that, so those chips keep
 the software pointer.  The Bt485 cursor does not depend on the pixel depth.
 
-Swat, 1024x768x64K, s3HardwareCursor = true: accCursorUsable = 1 on trio64,
+Swat, 1024x768x64K, hardwareCursor = true: accCursorUsable = 1 on trio64,
 trio32, trio64vp, trio64v2 (stacks), 864, 868 (VISION), mercury and 928
 (Bt485: the 928 BIOS switches the RAMDAC cursor on in this mode); 0 on 805
 and 928pci, which show the software pointer.  The pointer looks the same as
@@ -1582,10 +1588,10 @@ set in the middle of a copy, so DF is the likely cause.
 11.5 Speed (GeoTach, NC, 1024x768x64K, test size C, overall RPM / C24)
 
 	card		machine		old VGA16  VGA16+cache  S316
-	trio64		486DX2-66 VLB	40.7	   44.0		73.9
-	868		Pentium 100 PCI	65.3	   71.9		145.2
-	trio64v2	Pentium 100 PCI	-	   -		138.0
-	928pci		Pentium 100 PCI	69.5	   81.5		146-180
+	trio64		486DX2-66 VLB	27.1	   29.3		49.3
+	868		Pentium 100 PCI	43.5	   47.9		96.8
+	trio64v2	Pentium 100 PCI	-	   -		92.0
+	928pci		Pentium 100 PCI	46.3	   54.3		97-120
 
 The 928pci numbers vary by up to a factor of 2 per test between runs in
 86Box; the others vary by a few percent.  S3 in 256 colours on the same

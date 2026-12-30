@@ -45,14 +45,14 @@ In GEOS.INI:
 	driver = m64.geo
 	device = ATI Mach64 Accelerated SuperVGA: 1024x768 256-color
 
-	atiAcceleration = true
-	atiHardwareCursor = true
+	acceleration = true
+	hardwareCursor = true
 
 Put the keys in the [screen 0] section.  The driver reads them as
 screen0::..., but GEOS compares category names without spaces, so a
 separate [screen0] section after [screen 0] is never read.
 
-atiAcceleration (default true):
+acceleration (default true):
 
 	true		the engine draws everything in section 1
 	false		VGA8 drawing only
@@ -62,7 +62,7 @@ atiAcceleration (default true):
 
 The engine is used only if the check in M64EngineSetup passes (section 4).
 
-atiHardwareCursor (default false): true lets the chip draw the pointer
+hardwareCursor (default false): true lets the chip draw the pointer
 (section 6.2).
 
 
@@ -253,7 +253,7 @@ compare with the 256-colour ones.
 6.2 The hardware cursor (m64Pointer.asm)
 ===============================================================================
 
-M64 and M6416 use the Mach64 hardware cursor when atiHardwareCursor is
+M64 and M6416 use the Mach64 hardware cursor when hardwareCursor is
 true, linked to the pointer code by AccPtrShapeChanged, AccPtrHwDraw and
 AccPtrHwErase, as in S3 and M32.  No real Mach64 has run it yet, so it is
 off by default.
