@@ -23,6 +23,7 @@ type	driver, single, system
 #
 # Import kernel routine definitions
 #
+platform geos201
 library	geos
 #
 # Desktop-related things

@@ -17,6 +17,7 @@ class    GTProcessClass
 appobj   GTApp
 heapspace 3500
 
+platform geos201
 library	geos
 library	ui
 library	ansic		# 32-bit division and multiplication helpers

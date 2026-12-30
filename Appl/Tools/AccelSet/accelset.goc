@@ -1,0 +1,501 @@
+/***********************************************************************
+ *
+ * PROJECT:	GeoAccelerator Pack
+ * FILE:	accelset.goc
+ *
+ * DESCRIPTION:
+ *	Settings of the accelerated video drivers.  The program edits these
+ *	keys of the ini file; the drivers read them when GEOS starts:
+ *
+ *	    [screen 0]
+ *	    horizSync = 30-50		line rates of the monitor, kHz
+ *	    vertRefresh = 50-90		refresh rates of the monitor, Hz
+ *	    acceleration = true		drawing engine of the card
+ *	    hardwareCursor = false	mouse pointer of the card
+ *
+ *	The driver refuses a video mode outside the monitor limits, and GEOS
+ *	starts with the plain VGA driver.  The window must therefore fit on
+ *	a 640x480 screen with 16 colors: that is where the user comes to
+ *	correct the limits.
+ *
+ *	Only what the user changed is written.  "acceleration" can also hold
+ *	a word for fault finding (fill, blt, line, mono, diagnostic), which
+ *	stays until the user clicks the option.
+ *
+ ***********************************************************************/
+
+@include <stdapp.goh>
+#include <initfile.h>
+#include <system.h>
+#include <Ansi/string.h>
+
+/* GEOS ignores spaces in section names: this is also [screen 0] */
+#define INI_SCREEN	"screen0"
+#define INI_DRIVER	"driver"
+#define INI_DEVICE	"device"
+#define INI_HORIZ	"horizSync"
+#define INI_VERT	"vertRefresh"
+#define INI_ACCEL	"acceleration"
+#define INI_CURSOR	"hardwareCursor"
+
+#define RATE_LEN	40		/* longest list of rates */
+#define DEVICE_LEN	80
+#define MAX_RATE	255		/* kHz or Hz */
+
+/* options in ASAccelGroup */
+#define AO_ENGINE	0x01
+#define AO_CURSOR	0x02
+
+/* monitor types: index in monitors[] */
+#define MON_NONE	0
+#define MON_CUSTOM	7
+
+typedef struct {
+    char	*horiz;
+    char	*vert;
+} MonitorType;
+
+/*
+ * 1% more is accepted by the drivers.  Only the interlaced type lets a
+ * refresh rate of 87 Hz pass: a BIOS often shows 1024x768 like that.
+ */
+static const MonitorType monitors[MON_CUSTOM] = {
+    { "",	"" },			/* no limits */
+    { "31.5",	"60-70" },		/* VGA */
+    { "30-38",	"50-75" },		/* 800x600 */
+    { "30-38",	"50-90" },		/* 1024x768 interlaced */
+    { "30-49",	"50-76" },		/* 1024x768, 60 Hz */
+    { "30-61",	"50-76" },		/* 1024x768, 75 Hz */
+    { "30-65",	"50-76" }		/* 1280x1024, 60 Hz */
+};
+
+/* the options as they were loaded, to see what the user changed */
+static word loadedOptions;
+
+@class ASProcessClass, GenProcessClass;
+    @message void MSG_AS_MONITOR_TYPE(word type = cx);
+    @message void MSG_AS_RATES_EDITED();
+    @message void MSG_AS_SAVE();
+    @message void MSG_AS_RESET();
+    @message void MSG_AS_RESTART();
+@endc
+@classdecl ASProcessClass, neverSaved;
+
+/* a text field that tells the process when the user starts to edit it */
+@class ASRateTextClass, GenTextClass;
+@endc
+@classdecl ASRateTextClass;
+
+@start ASStrings, data;
+@chunk char ASBadRates[] = "Please enter the rates as numbers, for example \
+30-50 or 31.5, 35.5.  Leave a field empty for no limit.";
+@chunk char ASRestartQuestion[] = "Save the settings and restart GEOS now?";
+@chunk char ASNoDevice[] = "(unknown)";
+@end ASStrings
+
+@start AppResource;
+@object GenApplicationClass ASApp = {
+    GI_visMoniker = list { @ASTextMoniker };
+    GI_comp = @ASPrimary;
+    gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS) = @ASPrimary;
+}
+@visMoniker ASTextMoniker = "Accelerator Settings";
+@end AppResource
+
+@start Interface;
+@object GenPrimaryClass ASPrimary = {
+    GI_comp = @ASDevice, @ASMonitorBox, @ASAccelGroup, @ASNote, @ASButtons;
+    HINT_SIZE_WINDOW_AS_DESIRED;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_LEFT_JUSTIFY_CHILDREN;
+}
+
+@object GenGlyphClass ASDevice = {
+    GI_visMoniker = "Video device";
+}
+
+@object GenInteractionClass ASMonitorBox = {
+    GI_visMoniker = "Monitor";
+    GI_comp = @ASMonitorList, @ASHoriz, @ASVert;
+    HINT_DRAW_IN_BOX;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_LEFT_JUSTIFY_MONIKERS;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+@object GenItemGroupClass ASMonitorList = {
+    GI_visMoniker = 'T', "Type:";
+    GI_comp = @ASMon0, @ASMon1, @ASMon2, @ASMon3, @ASMon4, @ASMon5,
+	      @ASMon6, @ASMon7;
+    GIGI_selection = MON_NONE;
+    GIGI_applyMsg = MSG_AS_MONITOR_TYPE;
+    GIGI_destination = process;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass ASMon0 = {
+    GI_visMoniker = "Unknown, no limits";
+    GII_identifier = 0;
+}
+@object GenItemClass ASMon1 = {
+    GI_visMoniker = "VGA, 640 x 480 only";
+    GII_identifier = 1;
+}
+@object GenItemClass ASMon2 = {
+    GI_visMoniker = "Super VGA, 800 x 600";
+    GII_identifier = 2;
+}
+@object GenItemClass ASMon3 = {
+    GI_visMoniker = "Super VGA, 1024 x 768 interlaced";
+    GII_identifier = 3;
+}
+@object GenItemClass ASMon4 = {
+    GI_visMoniker = "1024 x 768 at 60 Hz";
+    GII_identifier = 4;
+}
+@object GenItemClass ASMon5 = {
+    GI_visMoniker = "1024 x 768 at 75 Hz";
+    GII_identifier = 5;
+}
+@object GenItemClass ASMon6 = {
+    GI_visMoniker = "1280 x 1024 at 60 Hz";
+    GII_identifier = 6;
+}
+@object GenItemClass ASMon7 = {
+    GI_visMoniker = "Custom";
+    GII_identifier = MON_CUSTOM;
+}
+@object ASRateTextClass ASHoriz = {
+    GI_visMoniker = 'H', "Horizontal (kHz):";
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    GTXI_maxLength = RATE_LEN - 1;
+    HINT_INITIAL_SIZE = { SST_AVG_CHAR_WIDTHS | 24, 0, 0 };
+}
+@object ASRateTextClass ASVert = {
+    GI_visMoniker = 'V', "Vertical (Hz):";
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    GTXI_maxLength = RATE_LEN - 1;
+    HINT_INITIAL_SIZE = { SST_AVG_CHAR_WIDTHS | 24, 0, 0 };
+}
+
+@object GenBooleanGroupClass ASAccelGroup = {
+    GI_visMoniker = "Acceleration";
+    GI_comp = @ASEngine, @ASCursor;
+    HINT_DRAW_IN_BOX;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_PLACE_MONIKER_ABOVE;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+@object GenBooleanClass ASEngine = {
+    GI_visMoniker = 'D', "Draw with the graphics card";
+    GBI_identifier = AO_ENGINE;
+}
+@object GenBooleanClass ASCursor = {
+    GI_visMoniker = 'p', "Mouse pointer from the graphics card";
+    GBI_identifier = AO_CURSOR;
+}
+
+@object GenGlyphClass ASNote = {
+    GI_visMoniker = "Changes take effect when GEOS starts again.";
+}
+
+@object GenInteractionClass ASButtons = {
+    GI_comp = @ASSave, @ASRestart, @ASReset;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+}
+@object GenTriggerClass ASSave = {
+    GI_visMoniker = 'S', "Save";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_AS_SAVE;
+}
+@object GenTriggerClass ASRestart = {
+    GI_visMoniker = 'R', "Restart GEOS...";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_AS_RESTART;
+}
+@object GenTriggerClass ASReset = {
+    GI_visMoniker = 'e', "Reset";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_AS_RESET;
+}
+@end Interface
+
+/***********************************************************************
+ *		Helpers
+ ***********************************************************************/
+
+/* the string of a key in [screen 0]; empty if there is none */
+static void ReadKey(const char *key, char *buf, word size)
+{
+    word len;
+
+    buf[0] = 0;
+    if (InitFileReadStringBuffer(INI_SCREEN, key, buf,
+			IFCC_INTACT << IFRF_CHAR_CONVERT_OFFSET | size, &len)) {
+	buf[0] = 0;
+    }
+}
+
+static const char *SkipSpaces(const char *s)
+{
+    while (*s == ' ') {
+	s++;
+    }
+    return s;
+}
+
+/* Read a number with an optional decimal, in tenths like the drivers do.
+   Returns the text after it and its spaces, NULL if it is not a rate. */
+static const char *ReadRate(const char *s, word *rate)
+{
+    word n = 0;
+
+    s = SkipSpaces(s);
+    if (*s < '0' || *s > '9') {
+	return NULL;
+    }
+    for (; *s >= '0' && *s <= '9'; s++) {
+	n = n * 10 + (*s - '0');
+	if (n > MAX_RATE) {
+	    return NULL;
+	}
+    }
+    n *= 10;
+    if (*s == '.') {
+	s++;
+	if (*s < '0' || *s > '9') {
+	    return NULL;
+	}
+	n += *s - '0';
+	while (*s >= '0' && *s <= '9') {
+	    s++;
+	}
+    }
+    *rate = n;
+    return n == 0 ? NULL : SkipSpaces(s);
+}
+
+/* empty, or a list of rates and ranges: 31.5, 35.5, 48-57 */
+static Boolean RatesOK(const char *s)
+{
+    word low, high;
+
+    s = SkipSpaces(s);
+    if (*s == 0) {
+	return TRUE;
+    }
+    for (;;) {
+	s = ReadRate(s, &low);
+	if (s == NULL) {
+	    return FALSE;
+	}
+	if (*s == '-') {
+	    s = ReadRate(s + 1, &high);
+	    if (s == NULL || high < low) {
+		return FALSE;
+	    }
+	}
+	if (*s == 0) {
+	    return TRUE;
+	}
+	if (*s != ',') {
+	    return FALSE;
+	}
+	s++;
+    }
+}
+
+static word FindMonitor(const char *horiz, const char *vert)
+{
+    word i;
+
+    for (i = 0; i < MON_CUSTOM; i++) {
+	if (strcmp(horiz, monitors[i].horiz) == 0
+		&& strcmp(vert, monitors[i].vert) == 0) {
+	    return i;
+	}
+    }
+    return MON_CUSTOM;
+}
+
+static void SetRates(const char *horiz, const char *vert)
+{
+    @call ASHoriz::MSG_VIS_TEXT_REPLACE_ALL_PTR(horiz, 0);
+    @call ASHoriz::MSG_VIS_TEXT_SET_NOT_USER_MODIFIED();
+    @call ASVert::MSG_VIS_TEXT_REPLACE_ALL_PTR(vert, 0);
+    @call ASVert::MSG_VIS_TEXT_SET_NOT_USER_MODIFIED();
+}
+
+/*
+ * The options that the driver of the ini file has.  The names are the
+ * same in the EC version, with "ec" before the point.
+ */
+static word DriverOptions(const char *driver)
+{
+    if (strncmp(driver, "s3", 2) == 0 || strncmp(driver, "m64", 3) == 0
+	    || strncmp(driver, "m3216", 5) == 0) {
+	return AO_ENGINE | AO_CURSOR;
+    }
+    if (strncmp(driver, "w32", 3) == 0) {
+	return AO_ENGINE;
+    }
+    return 0;
+}
+
+static void LoadSettings(void)
+{
+    char	horiz[RATE_LEN], vert[RATE_LEN], text[DEVICE_LEN];
+    word	options, state, len;
+    Boolean	b;
+
+    ReadKey(INI_HORIZ, horiz, sizeof(horiz));
+    ReadKey(INI_VERT, vert, sizeof(vert));
+    SetRates(horiz, vert);
+    @call ASMonitorList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
+					FindMonitor(horiz, vert), FALSE);
+
+    text[0] = 0;
+    if (InitFileReadStringBuffer(INI_SCREEN, INI_DRIVER, text,
+		IFCC_DOWNCASE << IFRF_CHAR_CONVERT_OFFSET | sizeof(text),
+		&len)) {
+	text[0] = 0;
+    }
+    options = DriverOptions(text);
+
+    /* the defaults of the drivers: engine on, pointer off */
+
+    state = AO_ENGINE;
+    b = TRUE;
+    if (!InitFileReadBoolean(INI_SCREEN, INI_ACCEL, &b) && !b) {
+	state = 0;
+    }
+    b = FALSE;
+    if (!InitFileReadBoolean(INI_SCREEN, INI_CURSOR, &b) && b) {
+	state |= AO_CURSOR;
+    }
+    loadedOptions = state & options;
+    @call ASAccelGroup::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(
+							loadedOptions, 0);
+    if (options & AO_ENGINE) {
+	@call ASEngine::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+	@call ASEngine::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+    if (options & AO_CURSOR) {
+	@call ASCursor::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+	@call ASCursor::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+
+    ReadKey(INI_DEVICE, text, sizeof(text));
+    if (text[0] == 0) {
+	MemLock(OptrToHandle(@ASNoDevice));
+	strcpy(text, LMemDeref(@ASNoDevice));
+	MemUnlock(OptrToHandle(@ASNoDevice));
+    }
+    @call ASDevice::MSG_GEN_REPLACE_VIS_MONIKER_TEXT(text, VUM_NOW);
+}
+
+static void WriteRates(const char *key, const char *value)
+{
+    char old[RATE_LEN];
+
+    ReadKey(key, old, sizeof(old));
+    if (strcmp(old, value) == 0) {
+	return;
+    }
+    if (value[0] == 0) {
+	InitFileDeleteEntry(INI_SCREEN, key);
+    } else {
+	InitFileWriteString(INI_SCREEN, key, value);
+    }
+}
+
+/* returns FALSE if the user has to correct something */
+static Boolean SaveSettings(void)
+{
+    char	horiz[RATE_LEN], vert[RATE_LEN];
+    word	changed, state;
+
+    @call ASHoriz::MSG_VIS_TEXT_GET_ALL_PTR(horiz);
+    @call ASVert::MSG_VIS_TEXT_GET_ALL_PTR(vert);
+    if (!RatesOK(horiz) || !RatesOK(vert)) {
+	UserStandardDialogOptr(NullOptr, NullOptr, NullOptr, NullOptr,
+		@ASBadRates, (CDT_ERROR << CDBF_DIALOG_TYPE_OFFSET)
+		| (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
+	return FALSE;
+    }
+    if (*SkipSpaces(horiz) == 0) {
+	horiz[0] = 0;
+    }
+    if (*SkipSpaces(vert) == 0) {
+	vert[0] = 0;
+    }
+    WriteRates(INI_HORIZ, horiz);
+    WriteRates(INI_VERT, vert);
+
+    state = @call ASAccelGroup::
+			MSG_GEN_BOOLEAN_GROUP_GET_SELECTED_BOOLEANS();
+    changed = state ^ loadedOptions;
+    if (changed & AO_ENGINE) {
+	InitFileWriteBoolean(INI_SCREEN, INI_ACCEL,
+				(state & AO_ENGINE) ? TRUE : FALSE);
+    }
+    if (changed & AO_CURSOR) {
+	InitFileWriteBoolean(INI_SCREEN, INI_CURSOR,
+				(state & AO_CURSOR) ? TRUE : FALSE);
+    }
+    InitFileCommit();
+    LoadSettings();
+    return TRUE;
+}
+
+/***********************************************************************
+ *		ASProcessClass
+ ***********************************************************************/
+
+@method ASProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
+{
+    @callsuper();
+    LoadSettings();
+}
+
+@method ASProcessClass, MSG_AS_MONITOR_TYPE
+{
+    if (type < MON_CUSTOM) {
+	SetRates(monitors[type].horiz, monitors[type].vert);
+    }
+}
+
+@method ASProcessClass, MSG_AS_RATES_EDITED
+{
+    @call ASMonitorList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
+							MON_CUSTOM, FALSE);
+}
+
+/* the text object sends this to itself at the first edit after
+   MSG_VIS_TEXT_SET_NOT_USER_MODIFIED */
+@method ASRateTextClass, MSG_META_TEXT_USER_MODIFIED
+{
+    @callsuper();
+    @send process::MSG_AS_RATES_EDITED();
+}
+
+@method ASProcessClass, MSG_AS_SAVE
+{
+    SaveSettings();
+}
+
+@method ASProcessClass, MSG_AS_RESET
+{
+    LoadSettings();
+}
+
+@method ASProcessClass, MSG_AS_RESTART
+{
+    if (UserStandardDialogOptr(NullOptr, NullOptr, NullOptr, NullOptr,
+		@ASRestartQuestion, (CDT_QUESTION << CDBF_DIALOG_TYPE_OFFSET)
+		| (GIT_AFFIRMATION << CDBF_INTERACTION_TYPE_OFFSET))
+		== IC_YES && SaveSettings()) {
+	SysShutdown(SST_RESTART);
+    }
+}

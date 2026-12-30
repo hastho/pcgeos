@@ -151,7 +151,7 @@ VidSegment	Misc
 vidTestRoutines	label	nptr
 		nptr    offset VidTestVGA16             ; VD_VESA_640x480_16
 		nptr    offset VidTestSVGA16            ; VD_VESA_800x600_16
-ifdef ACC_HW_POINTER
+ifdef VESA16_FOUR_MODES
 		nptr    offset VidTestUVGA16            ; VD_VESA_1Kx768_16
 		nptr    offset VidTestHVGA16            ; VD_VESA_1280x1K_16
 else
@@ -196,19 +196,26 @@ ifndef PRODUCT_WIN_DEMO
 		nptr    offset VidTestVESA_DPI96_16	; VD_VESA_DPI96_16
 		nptr    offset VidTestVESA_DPI120_16	; VD_VESA_DPI120_16
 endif
-endif	; ACC_HW_POINTER
+endif	; VESA16_FOUR_MODES
 
 	; this table holds the offsets to the test routines for the devices
 	; The S3 driver (S316) sets the same VESA modes through VidSetAcc,
 	; which calls VidSetVESA and then works out which S3 hardware the new
 	; mode can use (s3Admin.asm).
 
-ifdef ACC_HW_POINTER
+ifdef VESA16_FOUR_MODES
 vidSetRoutines	label	nptr
+ifdef ACC_HW_POINTER
 		nptr    offset VidSetAcc                 ; VD_VESA_640x480_16
 		nptr    offset VidSetAcc                 ; VD_VESA_800x600_16
 		nptr    offset VidSetAcc                 ; VD_VESA_1Kx768_16
 		nptr    offset VidSetAcc                 ; VD_VESA_1280x1K_16
+else
+		nptr    offset VidSetVESA                ; VD_VESA_640x480_16
+		nptr    offset VidSetVESA                ; VD_VESA_800x600_16
+		nptr    offset VidSetVESA                ; VD_VESA_1Kx768_16
+		nptr    offset VidSetVESA                ; VD_VESA_1280x1K_16
+endif
 else
 vidSetRoutines	label	nptr
 		nptr    offset VidSetVESA               ; VD_VESA_640x480_16
@@ -254,7 +261,7 @@ ifndef PRODUCT_WIN_DEMO
 		nptr    offset VidSetVESA		; VD_VESA_DPI96_16
 		nptr    offset VidSetVESA		; VD_VESA_DPI120_16
 endif
-endif	; ACC_HW_POINTER
+endif	; VESA16_FOUR_MODES
 
 VidEnds		Misc
 

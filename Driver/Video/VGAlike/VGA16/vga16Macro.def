@@ -17,6 +17,13 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 
+; VESA16_FOUR_MODES: only the four modes with a standard VESA number, and no
+; Basebox host interface (the hostif library).  The accelerated drivers and
+; VESA16 are built like that.
+ifdef ACC_HW_POINTER
+VESA16_FOUR_MODES	=	TRUE
+endif
+
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		SetVSeg
