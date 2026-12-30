@@ -306,6 +306,15 @@ move the mouse of 86Box.
 - The hardware cursor on a real card, and at the left and top edges.
 - The hardware cursor on the GX and CX (cursor colours in the RAMDAC).
 - Bank switching through MEM_VGA_WP_SEL/RP_SEL directly, instead of the
-  VESA BIOS call in VESASetBank.
+  VESA BIOS call in VESASetBank: tried in 12/2026 and removed again.  A
+  hook in VESASetBank called AccSetBank, which wrote both 32 KiB pages of
+  a bank (2b, 2b+1) with one store; M64BankSetup found the mapping by
+  moving each window with the BIOS (window A moves WP_SEL, window B
+  RP_SEL on the CT).  It was active and the check pictures were right,
+  but GeoTach showed no gain: CT 1024x768 64K colours 103.50 RPM against
+  102.29, the same primitive times within 0.05 ms, VT2 800x600 256
+  colours within the run-to-run variance.  VESASetBank already skips a
+  call when the bank is the same, and the engine does nearly all the
+  drawing, so the BIOS is rarely called.  The code cost 352 bytes.
 - Real hardware: tested in 86Box only.
 - The 86Box Mach64 GX has an empty EEPROM: its BIOS offers only 640x480.
