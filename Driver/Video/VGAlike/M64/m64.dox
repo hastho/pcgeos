@@ -299,16 +299,22 @@ the cursor except the clock:
 	GX, 640x480 256 colours		9.35 (6)	9.12 (ATI68860)
 
 The differences are the run-to-run variance of "word processing" (2.15
-to 2.98 s on the CT in 64K colours, with or without the cursor).  The
-pointer at the left and top edges is not tested: the test set-up cannot
-move the mouse of 86Box.
+to 2.98 s on the CT in 64K colours, with or without the cursor).
+
+The pointer at the screen edges was tested on the CT at 1024x768 64K
+colours under Swat: ImPtrJump moved the pointer, and cursorHotX/Y were
+set to 10 to put the shape above and left of the screen.  At (2,3) with
+the hot spot 0, at (2,3) and (600,4) with the hot spot 10, and at
+(1020,764), the pictures were the same as with the software pointer,
+except the clock.  At (2,3) with the hot spot 10 the driver skipped 8
+columns and 7 lines (CUR_HORZ_VERT_OFF 00070008h), as expected.
 
 
 ===============================================================================
 7. Open points
 ===============================================================================
 
-- The hardware cursor on a real card, and at the left and top edges.
+- The hardware cursor on a real card.
 - The hardware cursor with an IBM RGB514 RAMDAC (GX, CX): it has a cursor
   of its own; the driver keeps the software pointer there.
 - Bank switching through MEM_VGA_WP_SEL/RP_SEL directly, instead of the
