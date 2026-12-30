@@ -1,0 +1,53 @@
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+	Copyright (c) 2026 GeoWorks Community -- All Rights Reserved
+
+PROJECT:	PC GEOS
+MODULE:		Tseng ET4000/W32 Video Driver
+FILE:		w32Variable.def
+
+AUTHOR:		GeoWorks Community
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial revision
+
+DESCRIPTION:
+	Driver variables of the W32 driver.  The VGA8 (or VGA16) variables
+	come first: every VGA path stays as the fall back.
+
+	$Id$
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+
+ifdef	W32_BPP16
+include vga16Variable.def	; the 64K-colour driver (W3216)
+else
+include vga8Variable.def
+endif
+
+w32AccelMode	byte	?	; screen0::acceleration, W32ACCEL_ value
+w32AccelOps	AccEngineOps <>	; operations the ini file allows
+w32IniValue	byte	W32_INI_VALUE_SIZE dup (?)
+
+w32Type		byte	?	; IMA ECh bits 7-4, 0FFh: no W32 found
+w32IsW32p	byte	?	; nonzero: the W32p register layout
+w32Crtc		word	?	; CRTC index port, 3D4h or 3B4h
+w32MmuSet	byte	?	; nonzero: the driver set CRTC 36h bit 3
+
+accEngineUsable	AccEngineOps <>	; operations the hooks give to the engine
+accCursorUsable	byte	?	; the hardware cursor: not on the W32
+w32Pitch	word	?	; bytes in a line
+w32LastLine	word	?	; the last whole line below the scratch area
+w32Scratch	dword	?	; video RAM address of the scratch area
+w32Color	word	?	; the colour in the scratch area
+w32ColorValid	byte	?	; nonzero: w32Color is in the scratch area
+accLineDDA	fptr.far ?	; VidLineDDA in the locked VideoLine: VidPolygon
+				;  calls it without ResourceCallInt
+ifndef	W32_BPP16	; the bank fast path: VGA8 only
+w32WinPage	word	?	; bank whose whole lines are known
+w32WinFirstY	word	?	; first and last line wholly in w32WinPage
+w32WinLastY	word	?
+w32WinFirstOff	word	?	; offset of line w32WinFirstY in the bank
+endif

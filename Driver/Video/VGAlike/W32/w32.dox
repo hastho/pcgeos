@@ -1,0 +1,166 @@
+Tseng ET4000/W32 accelerated video drivers (w32.geo, w3216.geo)
+================================================================
+
+1. What it is
+-------------
+
+w32.geo is the VGA8 driver (256 colours, VESA modes) with the
+accelerator of the Tseng Labs ET4000/W32, W32i and W32p below the Acc*
+hooks of the S3 driver.  w3216.geo is the same for the VGA16 driver
+(64K colours).  The sources are in W32; W3216 has only the manager file
+and defines W32_BPP16.
+
+	[screen 0]
+	driver = w32.geo
+	device = Tseng W32 Accelerated SuperVGA: 800x600 256-color
+
+	screen0::acceleration = true | false | fill | blt
+
+GEOS compares category names without spaces, so screen0 and
+"screen 0" are one category: put the key in the [screen 0] section
+that holds the driver.  "fill" and "blt" allow only one kind of
+operation, to find which one is wrong on a card.  Any other value
+(also "line" and "mono", which the S3 and ATI drivers know) gives the
+software path.  The drivers have no hardware cursor, so they ignore
+screen0::hardwareCursor.
+
+The driver needs a VESA BIOS.  The 86Box W32, W32i ISA and W32p BIOSes
+have one (VBE 1.2); the W32i VLB BIOS (Hercules Dynamite) has none.
+
+
+2. Finding the chip
+-------------------
+
+As XFree86 3.3.6 finds it [XF]:
+
+1.  The ET4000 key: 03h to port 3BFh, A0h to 3D8h (3B8h with the mono
+    CRTC).
+2.  CRTC 33h must be writable: an ET4000.
+3.  The segment register 3CBh must be writable: a W32.
+4.  IMA port 217Ah index ECh, bits 7-4: 0 W32, 1 W32i, 3 W32i rev b,
+    11 W32i rev c, 2 W32p rev a, 5 W32p rev b, 6 W32p rev d, 7 W32p
+    rev c.  W32p rev b, c and d have the W32p register layout; the W32p
+    rev a is treated as a W32i, as XFree86 does.
+
+Each test register gets its old value back.
+
+
+3. The registers
+----------------
+
+A real mode driver cannot use the linear frame buffer, so it uses the
+memory-mapped registers at BFF00h.  CRTC 36h bit 3 switches them on,
+with the three 8 KiB MMU apertures at B8000h, BA000h and BC000h, while
+GR06 maps 64 KiB at A0000h [XF, 86].  The VESA BIOSes of the 86Box
+cards already set bit 3 in their VESA modes (CRTC 36h 6Bh or ABh).
+The driver sets it only when it is clear, and clears it again before
+the next mode set.  At exit, the BIOS text mode resets CRTC 36h.
+
+The driver writes the registers with 16-bit stores.  Writing the high
+byte of the destination address (A3h) starts an operation; on the W32
+and W32i, an OSR value of 09h after the address is needed as well.
+
+
+4. The engine
+-------------
+
+The driver uses the accelerator for solid fills and screen-to-screen
+copies (AccDrawOptRect, AccBltLine, AccBltRect).  Each operation waits
+until the engine is idle (status register 36h, bits 1-2), so the CPU
+may draw at once.  Fills of fewer than 512 pixels and fewer than 32
+lines stay with the CPU, as in the S3 driver.  The other hooks return
+carry set: the CPU draws.
+
+Fill: the colour, repeated to 8 bytes, is in a scratch area in the
+last KiB of video RAM.  The CPU writes it through MMU aperture 0, which
+points there, only when the colour changes.  The source wrap repeats
+the 8 bytes [XF]:
+
+	source address	scratch, Y offset 3
+	source wrap	12h (W32, W32i), 02h (W32p)
+	raster op	CCh (source)
+	x count		W32p: (width - 1) * bytes per pixel
+			W32, W32i: width * bytes per pixel - 1
+	y count		height - 1
+	destination	y * pitch + x * bytes per pixel
+
+Copy: source wrap 77h (none), source Y offset pitch - 1.  When the
+rectangles overlap, the engine walks bottom to top if the destination
+is below the source, and right to left if it is on the same lines and
+right of it.  Then both addresses are those of the last line, and of
+the last byte of a pixel.
+
+Not used:
+
+-   Colour expansion (text, draw masks, mono bitmaps): XFree86 3.3.6
+    keeps it off on all W32 chips "until it's fixed".
+-   Lines: only the W32p has them.  A test would have to show that
+    they set the same pixels as the GEOS DDA, and the RAM rule says to
+    keep only code that gives a real gain.
+-   A hardware cursor: the W32 has a sprite engine, but the driver
+    keeps the software pointer.
+
+Set-up after each mode set (W32EngineSetup):
+
+1.  The mode must have 64 KiB windows with 64 KiB granularity (the
+    hooks turn a bank and an offset into x and y), the bits per pixel
+    of the driver, and a pitch of at most 4096 bytes.
+2.  The scratch area is the last KiB of video RAM (VESA total memory).
+    The probe line is the last whole line below it; it must be below
+    the visible screen.
+3.  The engine is reset as in tseng_init_acl [XF]: terminate a busy
+    operation, clear the interrupts, then the start values of the W32p
+    or of the W32 and W32i.
+4.  Probe on the last line: fill 32 pixels with colour 1, copy 16 of
+    them to x = 64, fill 32 pixels at x = 32 with colour 2, and read
+    all of them back.  Only if all are right does the driver use the
+    engine.
+
+If the engine does not become idle in time, the driver stops using it
+for the rest of the mode.
+
+
+5. Test results
+---------------
+
+W32PROBE (Tools/w32probe, a DOS test of fills, copies in all four
+directions and W32p lines) passed on the 86Box W32 VLB (modes 101h and
+111h), W32i ISA (101h) and W32p rev d (101h and 117h).  The 86Box
+engine needs no time for an operation.
+
+GeoTach in 86Box 6.0, 486DX2-66 VLB, overall RPM:
+
+	card		mode		VGA8/VGA16	W32/W3216
+	W32 VLB		800x600x256	6.42 (B8)	9.05 (B8)
+	W32p VLB	1024x768x64K	15.69 (C16)	24.48 (C16)
+	W32i ISA	640x480x256	-		7.99 (A8)
+
+Times per operation (ms):
+
+	primitive		VGA8	W32	VGA16	W3216
+	fill 100x100		1.27	0.19	2.08	0.19
+	fill window		31.03	0.49	80.68	0.55
+	copy 100x100		5.98	0.67	6.04	0.66
+	scroll vertical		127.10	0.88	208.37	0.95
+	text 10pt		1.13	1.07	1.42	1.37
+
+The check picture of GeoTach is the same as with VGA8 and VGA16 on the
+same card, except the clock.
+
+On the W32p, the plain VGA16 driver first showed grey as purple: its
+VESA mode search took mode 116h (5:5:5), which this BIOS lists as
+16 bits per pixel before 117h (5:6:5).  VGA16 now skips modes whose
+green mask is not 6 bits (fix/vga16-565-mode); W3216 asks for the
+standard mode numbers and was not affected.
+
+Not tested yet: a real W32 card.
+
+
+6. Sources
+----------
+
+[XF]	XFree86 3.3.6, xc/programs/Xserver/hw/xfree86/vga256/drivers/
+	et4000 (et4_driver.c, et4_accel.c, tseng_acl.c, tseng_acl.h,
+	tseng_colexp.c) and accel/et4000w32
+[86]	86Box 6.0, src/video/vid_et4000w32.c
+[WP]	W32PROBE 0.1 (Tools/w32probe) on 86Box 6.0

@@ -99,6 +99,12 @@ VGA16StringTable lptr.char \
 			HVGAString,                     ; VD_VESA_1280x1K_16
 			0				; table terminator
 
+ifdef ACC_DEVICE_W32
+LocalDefString VGAString <"Tseng W32 Accelerated SuperVGA: 640x480 64K-color",0>
+LocalDefString SVGAString <"Tseng W32 Accelerated SuperVGA: 800x600 64K-color",0>
+LocalDefString UVGAString <"Tseng W32 Accelerated SuperVGA: 1024x768 64K-color",0>
+LocalDefString HVGAString <"Tseng W32 Accelerated SuperVGA: 1280x1024 64K-color",0>
+else
 ifdef ACC_DEVICE_M32
 LocalDefString VGAString <"ATI Mach32 Accelerated SuperVGA: 640x480 64K-color",0>
 LocalDefString SVGAString <"ATI Mach32 Accelerated SuperVGA: 800x600 64K-color",0>
@@ -115,6 +121,7 @@ LocalDefString VGAString <"S3 Accelerated SuperVGA: 640x480 64K-color",0>
 LocalDefString SVGAString <"S3 Accelerated SuperVGA: 800x600 64K-color",0>
 LocalDefString UVGAString <"S3 Accelerated SuperVGA: 1024x768 64K-color",0>
 LocalDefString HVGAString <"S3 Accelerated SuperVGA: 1280x1024 64K-color",0>
+endif
 endif
 endif
 else

@@ -1,0 +1,243 @@
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+	Copyright (c) 2026 GeoWorks Community -- All Rights Reserved
+
+PROJECT:	PC GEOS
+MODULE:		Tseng ET4000/W32 Video Driver
+FILE:		w32Constant.def
+
+AUTHOR:		GeoWorks Community
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial revision
+
+DESCRIPTION:
+	Constants for the Tseng ET4000/W32 driver: the VGA8 (or VGA16)
+	constants, the switches for the shared hooks, and the W32
+	registers.
+
+	Sources of the hardware values:
+	[XF]	XFree86 3.3.6, xc/programs/Xserver/hw/xfree86/vga256/drivers/
+		et4000: et4_driver.c, tseng_acl.c, tseng_acl.h, tseng_inline.h,
+		et4_accel.c
+	[86]	86Box 6.0, src/video/vid_et4000w32.c
+	[WP]	W32PROBE 0.1 on 86Box 6.0: W32 (ISA, VLB), W32i rev b (ISA),
+		W32p rev d (VLB, Diamond Stealth 32), 8 and 16 bits a pixel
+
+	$Id$
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+
+; The driver is the VGA8 8-bit VESA driver plus the W32 engine.  The
+; 64K-colour driver (W3216) defines W32_BPP16 and starts from the VGA16
+; constants instead.
+
+ifdef	W32_BPP16
+include vga16Constant.def
+else
+include vga8Constant.def
+endif
+
+;----------------------------------------------------------------------------
+;	Switches for the shared sources
+;	ACC_HW_POINTER selects the accelerated driver's mode set routine
+;	(VidSetAcc) and device names in VGA8 and VGA16; ACC_ENGINE the
+;	engine hooks in VGA8, VGA16 and VidCom.  ACC_DEVICE_W32 selects the
+;	Tseng device names.
+;----------------------------------------------------------------------------
+
+ACC_HW_POINTER		=	TRUE
+ACC_ENGINE		=	TRUE
+ACC_DEVICE_W32		=	TRUE
+
+;----------------------------------------------------------------------------
+;	Finding the chip [XF et4_driver.c ET4000Probe]
+;	An ET4000 has a writable CRTC 33h after the "key" (03h to 3BFh,
+;	A0h to 3D8h); a W32 also has a writable segment register 3CBh.  The
+;	IMA port 217Ah index ECh gives the W32 type in bits 7-4.
+;----------------------------------------------------------------------------
+
+W32_KEY_PORT		=	0x3BF
+W32_KEY_VALUE		=	0x03
+W32_MODE_PORT		=	0x3D8	; colour CRTC; 3B8h with the mono CRTC
+W32_MODE_KEY		=	0xA0
+W32_SEGMENT_HIGH	=	0x3CB	; segment select bits 5-4
+W32_IMA_INDEX		=	0x217A
+W32_IMA_DATA		=	0x217B
+W32_IMA_TYPE		=	0xEC	; bits 7-4: the chip type
+
+CRTC_EXT_TEST		=	0x33	; ET4000 extended start address
+CRTC_VSCONF1		=	0x36	; video system configuration 1
+VSCONF1_MMU		=	0x08	; the MMU and the memory-mapped engine
+					;  registers [XF, 86]
+
+; W32 types (IMA ECh bits 7-4) [XF]; 86Box emulates 0, 3, 5, 6, 7.  The
+; W32p rev b, c and d have the W32p register layout [86]; the W32p rev a
+; (2) has the W32i layout in 86Box, and the driver treats it so.
+W32_TYPE_W32		=	0
+W32_TYPE_W32I		=	1
+W32_TYPE_W32P_A		=	2
+W32_TYPE_W32I_B		=	3
+W32_TYPE_W32P_B		=	5
+W32_TYPE_W32P_D		=	6
+W32_TYPE_W32P_C		=	7
+W32_TYPE_W32I_C		=	11
+
+GC_INDEX		=	0x3CE	; VGA graphics controller
+GC_DATA			=	0x3CF
+GC_MISC			=	6	; GR06
+GC_MISC_MAP_MASK	=	0x0C	; bits 3-2: memory map
+GC_MISC_MAP_64K		=	0x04	; 01: 64 KiB at A0000
+
+;----------------------------------------------------------------------------
+;	The memory-mapped registers
+;	With CRTC 36h bit 3 and GR06 mapping 64 KiB at A0000, the three MMU
+;	apertures are at B8000, BA000 and BC000 (8 KiB each) and the engine
+;	registers at BFF00 [XF tseng_init_acl, 86 recalcmapping].  Register r
+;	is at W32_REG_SEGMENT:(W32_REG_BASE + r).  Aperture 0 points at the
+;	scratch area for the fill colour.
+;----------------------------------------------------------------------------
+
+W32_REG_SEGMENT		=	0xB000
+W32_REG_BASE		=	0xFF00
+W32_MMU0_SEGMENT	=	0xB800
+
+; register offsets [XF tseng_acl.c]
+W32R_MMU_BASE0		=	0x00	; dword: video RAM address of aperture 0
+W32R_MMU_CONTROL	=	0x13
+W32R_SUSPEND		=	0x30
+W32R_OSR		=	0x31	; operation state
+W32R_SYNC		=	0x32
+W32R_INT_MASK		=	0x34
+W32R_INT_STATUS		=	0x35
+W32R_STATUS		=	0x36	; accelerator status
+W32R_NQ_X		=	0x38	; W32p: non-queued x and y position
+W32R_NQ_Y		=	0x3A
+W32R_SRC_ADDR		=	0x84	; dword
+W32R_SRC_YOFF		=	0x8A	; source pitch - 1
+W32R_DST_YOFF		=	0x8C	; destination pitch - 1
+W32R_VBS		=	0x8E	; W32, W32i: virtual bus size
+W32R_PIX_DEPTH		=	0x8E	; W32p: pixel depth
+W32R_XY_DIR		=	0x8F
+W32R_SRC_WRAP		=	0x92
+W32R_X_POS		=	0x94	; W32, W32i: x and y position
+W32R_Y_POS		=	0x96
+W32R_X_COUNT		=	0x98	; bytes - 1 (W32p: see W32XCount)
+W32R_Y_COUNT		=	0x9A	; lines - 1
+W32R_ROUTING		=	0x9C
+W32R_RELOAD		=	0x9D
+W32R_FG_ROP		=	0x9F
+W32R_DST_ADDR		=	0xA0	; dword: writing byte A3h starts
+
+; values [XF]
+W32_STATUS_BUSY		=	0x06	; RDST (busy) or XYST (block running)
+W32_ROP_SRC		=	0xCC	; foreground ROP: copy the source
+W32_SRC_WRAP_NONE	=	0x77
+W32_SRC_WRAP_COLOR	=	0x12	; W32, W32i: 8 bytes of colour
+W32P_SRC_WRAP_COLOR	=	0x02	; W32p: 4 bytes of colour
+W32_COLOR_YOFF		=	3	; colour source "pitch" - 1
+W32_MMU_LINEAR		=	0x70	; MMU control: apertures linear, none
+					;  routed to the engine
+W32_OSR_START		=	0x09	; W32, W32i: start after the address
+W32P_OSR_START		=	0x10	; W32p: the address write starts
+W32_DIR_X_DOWN		=	0x01	; XY direction: right to left
+W32_DIR_Y_DOWN		=	0x02	;  bottom to top
+W32_INT_CLEAR		=	0x0E
+W32_INT_DEADLOCK	=	0x04	; interrupts off, deadlock exit on
+
+W32_SCRATCH_SIZE	=	1024	; the last KiB of video RAM: the colour
+
+;----------------------------------------------------------------------------
+;	Pixels
+;----------------------------------------------------------------------------
+
+ifdef	W32_BPP16
+W32_BITS_PER_PIXEL	=	16
+W32_PIXEL_SHIFT		=	1	; bytes = pixels shl W32_PIXEL_SHIFT
+W32P_PIX_DEPTH_VALUE	=	0x10	; W32p pixel depth: 2 bytes [XF]
+else
+W32_BITS_PER_PIXEL	=	8
+W32_PIXEL_SHIFT		=	0
+W32P_PIX_DEPTH_VALUE	=	0x00
+endif
+
+;----------------------------------------------------------------------------
+;	Ini option, in the [screen 0] section like acceleration
+;		acceleration = true | false | fill | blt
+;----------------------------------------------------------------------------
+
+W32_INI_VALUE_SIZE	=	16
+
+W32ACCEL_SOFTWARE	=	0
+W32ACCEL_HARDWARE	=	2
+
+; The operations the hooks may give to the engine (accEngineUsable); the
+; field names are the ones VGA8 and VidCom test.  The W32 driver uses
+; AEO_FILL and AEO_BLT.
+AccEngineOps		record
+    :4,
+    AEO_EXPAND:1,		; 1-bit data expanded by the engine: text
+    AEO_LINE:1,			; solid 1-pixel line
+    AEO_BLT:1,			; screen-to-screen BitBLT
+    AEO_FILL:1,			; solid rectangle fill
+AccEngineOps		end
+
+;----------------------------------------------------------------------------
+;	Engine use
+;----------------------------------------------------------------------------
+
+W32_ENGINE_MIN_PIXELS	=	512	; smaller fills stay with the CPU,
+W32_ENGINE_MIN_LINES	=	32	;  unless they have this many lines
+W32_WAIT_LOOPS_HIGH	=	16	; 16 * 65536 status reads, then give up
+W32_MAX_X_BYTES		=	4096	; the x count has 12 bits [XF]
+
+ACC_FBF_KERN_SORTED	=	0x20	; FontBufFlags bit 5: sorted kerning
+					;  pairs (see s3Constant.def)
+
+ifdef	W32_BPP16
+W32_PROBE_COLOR1	=	0xF81F
+W32_PROBE_COLOR2	=	0x07E0
+else
+W32_PROBE_COLOR1	=	0x5A
+W32_PROBE_COLOR2	=	0xA5
+endif
+
+VESA_TOTAL_MEM		=	0x12	; TotalMemory field, in 64 KiB blocks
+
+; W32LoadColor: ax = the current colour as a pixel value
+W32LoadColor	macro
+ifdef	W32_BPP16
+		mov	ax, cs:[currentColor]
+else
+		mov	al, cs:[currentColor]
+		clr	ah
+endif
+endm
+
+; W32ByteToPix reg: a byte offset in a line -> pixels
+W32ByteToPix	macro	reg
+ifdef	W32_BPP16
+		shr	reg, 1
+endif
+endm
+
+; W32PixToByte reg: pixels -> bytes
+W32PixToByte	macro	reg
+ifdef	W32_BPP16
+		shl	reg, 1
+endif
+endm
+
+; W32Out8/W32Out16 reg, value: write an engine register; es =
+; W32_REG_SEGMENT.  The registers decode single bytes: a dword is two
+; word writes, low word first, so that the byte that starts the engine
+; comes last [86].
+W32Out8		macro	reg, val
+		mov	{byte} es:[W32_REG_BASE + reg], val
+endm
+
+W32Out16	macro	reg, val
+		mov	{word} es:[W32_REG_BASE + reg], val
+endm
