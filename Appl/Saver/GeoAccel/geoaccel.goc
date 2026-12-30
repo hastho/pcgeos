@@ -1,0 +1,300 @@
+/***********************************************************************
+ *
+ * PROJECT:	GeoAccelerator Pack
+ * FILE:	geoaccel.goc
+ *
+ * DESCRIPTION:
+ *	Screen saver: the logo of the pack glides over the screen.
+ *
+ *	The logo is drawn once, inside a black border of GA_BORDER pixels.
+ *	A step copies this block with GrBitBlt to its next place, which is
+ *	never farther away than the border is wide.  So the border covers
+ *	what is left of the old picture, and nothing has to be erased or
+ *	drawn again.  An accelerated driver gives the copy to the graphics
+ *	chip.
+ *
+ ***********************************************************************/
+
+@include <stdapp.goh>
+@include <saver.goh>
+#include <graphics.h>
+#include <font.h>
+#include <fontID.h>
+#include <timer.h>
+
+#define GA_BORDER	8		/* pixels; the longest step */
+#define GA_MAX_TICKS	4		/* a late step does not get longer */
+
+extern Boolean _pascal GAWaitRetrace(void);	/* garetrace.asm */
+
+/* the logo in its own units, before scaling */
+#define LOGO_HEIGHT	80
+#define GLOBE_X		96
+#define GLOBE_Y		40
+#define GLOBE_R		32
+#define TEXT_X		138
+#define TEXT_Y		14
+#define TEXT_SIZE	38
+#define TEXT_END	10		/* the italic text leans out */
+#define BAR_Y		60
+#define BAR_HEIGHT	6
+#define BAR_PARTS	16
+#define NUM_STREAKS	5
+#define STREAK_PARTS	8
+
+@class GAApplicationClass, SaverApplicationClass;
+    @message void MSG_GA_APP_STEP();
+
+    @instance TimerHandle	GAI_timer = NullHandle;
+    @instance word		GAI_timerID = 0;
+    @instance dword		GAI_lastTime = 0;	/* of the last step */
+    @instance Boolean		GAI_drawn = FALSE;
+    @instance Boolean		GAI_retrace = TRUE;	/* wait for it */
+    @instance sword		GAI_x = 0;		/* the block */
+    @instance sword		GAI_y = 0;
+    @instance word		GAI_width = 0;
+    @instance word		GAI_height = 0;
+    @instance sword		GAI_maxX = 0;		/* last place */
+    @instance sword		GAI_maxY = 0;
+    @instance sword		GAI_dx = 0;		/* pixels a tick */
+    @instance sword		GAI_dy = 0;
+@endc
+@classdecl GAApplicationClass;
+
+@class GAProcessClass, GenProcessClass;
+@endc
+@classdecl GAProcessClass, neverSaved;
+
+@start AppResource;
+@object GAApplicationClass GAApp = {
+    GI_visMoniker = list { @GATextMoniker };
+}
+@visMoniker GATextMoniker = "Screen Saver";
+@end AppResource
+
+static const char logoText[] = "GeoAccelerator";
+
+/* left end, y and height of the streaks behind the globe */
+static const sword streaks[NUM_STREAKS][3] = {
+    { 34, 14, 4 },
+    { 14, 26, 5 },
+    {  0, 38, 6 },
+    { 18, 51, 5 },
+    { 40, 63, 4 }
+};
+
+/***********************************************************************
+ *		Drawing
+ ***********************************************************************/
+
+/* a tapered bar whose color changes from one end to the other */
+static void DrawBar(GStateHandle gs, sword x1, sword x2, sword y,
+		    sword height, word parts, const byte *from, const byte *to)
+{
+    Point	p[4];
+    word	i;
+    sword	h1, h2;
+
+    for (i = 0; i < parts; i++) {
+	GrSetAreaColor(gs, CF_RGB,
+	    from[0] + ((sword) to[0] - from[0]) * (sword) i / (sword) parts,
+	    from[1] + ((sword) to[1] - from[1]) * (sword) i / (sword) parts,
+	    from[2] + ((sword) to[2] - from[2]) * (sword) i / (sword) parts);
+	h1 = height * (sword) i / (sword) parts;
+	h2 = height * (sword) (i + 1) / (sword) parts;
+	p[0].P_x = p[3].P_x = x1 + (x2 - x1) * (sword) i / (sword) parts;
+	p[1].P_x = p[2].P_x = x1 + (x2 - x1) * (sword) (i + 1) / (sword) parts;
+	p[0].P_y = y - h1 / 2;
+	p[1].P_y = y - h2 / 2;
+	p[2].P_y = p[1].P_y + h2 + 1;
+	p[3].P_y = p[0].P_y + h1 + 1;
+	GrFillPolygon(gs, ODD_EVEN, p, 4);
+    }
+}
+
+static void DrawGlobe(GStateHandle gs)
+{
+    sword	r;
+    static const sword half[3] = { 32, 20, 7 };	/* width of the meridians */
+    word	i;
+
+    /* three circles, the brighter ones up and to the front: a round body */
+
+    GrSetAreaColor(gs, CF_RGB, 0, 60, 160);
+    GrFillEllipse(gs, GLOBE_X - GLOBE_R, GLOBE_Y - GLOBE_R,
+		      GLOBE_X + GLOBE_R, GLOBE_Y + GLOBE_R);
+    GrSetAreaColor(gs, CF_RGB, 0, 100, 210);
+    r = 24;
+    GrFillEllipse(gs, GLOBE_X + 5 - r, GLOBE_Y - 5 - r,
+		      GLOBE_X + 5 + r, GLOBE_Y - 5 + r);
+    GrSetAreaColor(gs, CF_RGB, 60, 160, 255);
+    r = 13;
+    GrFillEllipse(gs, GLOBE_X + 9 - r, GLOBE_Y - 10 - r,
+		      GLOBE_X + 9 + r, GLOBE_Y - 10 + r);
+
+    GrSetLineColor(gs, CF_RGB, 170, 230, 255);
+    for (i = 0; i < 3; i++) {
+	GrDrawEllipse(gs, GLOBE_X - half[i], GLOBE_Y - GLOBE_R,
+			  GLOBE_X + half[i], GLOBE_Y + GLOBE_R);
+    }
+    GrDrawLine(gs, GLOBE_X - 32, GLOBE_Y, GLOBE_X + 32, GLOBE_Y);
+    GrDrawLine(gs, GLOBE_X - 28, GLOBE_Y - 16, GLOBE_X + 28, GLOBE_Y - 16);
+    GrDrawLine(gs, GLOBE_X - 28, GLOBE_Y + 16, GLOBE_X + 28, GLOBE_Y + 16);
+}
+
+static void SetLogoFont(GStateHandle gs)
+{
+    GrSetFont(gs, FID_DTC_URW_ROMAN, MakeWWFixed(TEXT_SIZE));
+    GrSetTextStyle(gs, TS_BOLD | TS_ITALIC, 0);
+}
+
+/* textWidth: width of the text in units of the logo */
+static void DrawLogo(GStateHandle gs, sword x, sword y,
+		     WWFixedAsDWord scale, word textWidth)
+{
+    static const byte	darkBlue[3] = { 0, 0, 90 };
+    static const byte	cyan[3] = { 110, 230, 255 };
+    static const byte	red[3] = { 200, 0, 0 };
+    static const byte	yellow[3] = { 255, 230, 60 };
+    word		i;
+
+    GrSetDefaultTransform(gs);
+    GrApplyTranslation(gs, MakeWWFixed(x), MakeWWFixed(y));
+    GrApplyScale(gs, scale, scale);
+    GrSetMixMode(gs, MM_COPY);
+    GrSetAreaColorMap(gs, CMT_CLOSEST);
+    GrSetLineColorMap(gs, CMT_CLOSEST);
+    GrSetTextColorMap(gs, CMT_CLOSEST);
+
+    for (i = 0; i < NUM_STREAKS; i++) {
+	DrawBar(gs, streaks[i][0], GLOBE_X, streaks[i][1], streaks[i][2],
+						STREAK_PARTS, darkBlue, cyan);
+    }
+    DrawGlobe(gs);
+
+    SetLogoFont(gs);
+    GrSetTextColor(gs, CF_RGB, 255, 255, 255);
+    GrDrawText(gs, TEXT_X, TEXT_Y, logoText, 0);
+    DrawBar(gs, TEXT_X, TEXT_X + textWidth, BAR_Y, BAR_HEIGHT, BAR_PARTS,
+							red, yellow);
+    GrSetDefaultTransform(gs);
+}
+
+/***********************************************************************
+ *		GAApplicationClass
+ ***********************************************************************/
+
+static void StartTimer(optr oself)
+{
+    GAApplicationInstance *pself = ObjDerefGen(oself);
+    TimerHandle	timer;
+    word	id;
+
+    timer = TimerStart(TIMER_EVENT_ONE_SHOT, oself, 1, MSG_GA_APP_STEP, 0,
+									&id);
+    pself = ObjDerefGen(oself);
+    pself->GAI_timer = timer;
+    pself->GAI_timerID = id;
+}
+
+/* a window to save the screen with: draw the logo and start to move */
+@method GAApplicationClass, MSG_SAVER_APP_SET_WIN
+{
+    GStateHandle	gs;
+    word		winWidth, winHeight, textWidth, logoWidth;
+    WWFixedAsDWord	scale;
+    dword		now;
+
+    @callsuper();
+    pself = ObjDerefGen(oself);
+    gs = pself->SAI_curGState;
+    if (gs == NullHandle) {
+	return;
+    }
+    winWidth = pself->SAI_bounds.R_right - pself->SAI_bounds.R_left;
+    winHeight = pself->SAI_bounds.R_bottom - pself->SAI_bounds.R_top;
+
+    /* the logo is half as wide as the screen */
+
+    GrSetDefaultTransform(gs);
+    SetLogoFont(gs);
+    textWidth = GrTextWidth(gs, logoText, 0);
+    logoWidth = TEXT_X + textWidth + TEXT_END;
+    scale = ((dword) winWidth << 15) / logoWidth;
+
+    pself->GAI_width = winWidth / 2 + 2 * GA_BORDER;
+    pself->GAI_height = (word) ((scale * LOGO_HEIGHT) >> 16)
+						+ 1 + 2 * GA_BORDER;
+    if (pself->GAI_width >= winWidth || pself->GAI_height >= winHeight) {
+	return;				/* a tiny window: stay black */
+    }
+    pself->GAI_maxX = winWidth - pself->GAI_width;
+    pself->GAI_maxY = winHeight - pself->GAI_height;
+
+    now = TimerGetCount();
+    pself->GAI_x = (word) now % (pself->GAI_maxX + 1);
+    pself->GAI_y = (word) (now >> 3) % (pself->GAI_maxY + 1);
+    pself->GAI_dx = (now & 1) ? 2 : -2;
+    pself->GAI_dy = (now & 2) ? 1 : -1;
+
+    DrawLogo(gs, pself->GAI_x + GA_BORDER, pself->GAI_y + GA_BORDER,
+							scale, textWidth);
+    pself = ObjDerefGen(oself);
+    pself->GAI_drawn = TRUE;
+    pself->GAI_lastTime = TimerGetCount();
+    StartTimer(oself);
+}
+
+@method GAApplicationClass, MSG_GA_APP_STEP
+{
+    dword	now;
+    word	ticks;
+    sword	x, y;
+
+    if (!pself->GAI_drawn || pself->SAI_curGState == NullHandle) {
+	return;				/* an old timer event */
+    }
+
+    /* the same speed on every computer: as far as the time that is over */
+
+    now = TimerGetCount();
+    ticks = (now - pself->GAI_lastTime > GA_MAX_TICKS) ? GA_MAX_TICKS
+				: (word) (now - pself->GAI_lastTime);
+    if (ticks != 0) {
+	pself->GAI_lastTime = now;
+	x = pself->GAI_x + pself->GAI_dx * (sword) ticks;
+	y = pself->GAI_y + pself->GAI_dy * (sword) ticks;
+	if (x <= 0) {
+	    x = 0;
+	    pself->GAI_dx = -pself->GAI_dx;
+	} else if (x >= pself->GAI_maxX) {
+	    x = pself->GAI_maxX;
+	    pself->GAI_dx = -pself->GAI_dx;
+	}
+	if (y <= 0) {
+	    y = 0;
+	    pself->GAI_dy = -pself->GAI_dy;
+	} else if (y >= pself->GAI_maxY) {
+	    y = pself->GAI_maxY;
+	    pself->GAI_dy = -pself->GAI_dy;
+	}
+	if (pself->GAI_retrace) {
+	    pself->GAI_retrace = GAWaitRetrace();
+	}
+	GrBitBlt(pself->SAI_curGState, pself->GAI_x, pself->GAI_y, x, y,
+		 pself->GAI_width, pself->GAI_height, BLTM_COPY);
+	pself->GAI_x = x;
+	pself->GAI_y = y;
+    }
+    StartTimer(oself);
+}
+
+@method GAApplicationClass, MSG_SAVER_APP_UNSET_WIN
+{
+    pself->GAI_drawn = FALSE;
+    if (pself->GAI_timer != NullHandle) {
+	TimerStop(pself->GAI_timer, pself->GAI_timerID);
+	pself->GAI_timer = NullHandle;
+    }
+    return @callsuper();
+}
