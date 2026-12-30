@@ -4,10 +4,10 @@
 # If you edit it, you will lose your changes, should it be regenerated.
 #
 GEODE           = accelset
-ASM_TO_OBJS     =
+ASM_TO_OBJS     = asdriver.asm
 UI_TO_RDFS      =
-SRCS            = accelset.goc
-OBJS            = accelset.obj
+SRCS            = accelset.goc asdriver.asm
+OBJS            = accelset.obj asdriver.obj
 LOBJS           =
 
 SYSMAKEFILE     = geode.mk

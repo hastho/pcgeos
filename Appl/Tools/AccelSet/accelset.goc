@@ -12,6 +12,9 @@
  *	    vertRefresh = 50-90		refresh rates of the monitor, Hz
  *	    acceleration = true		drawing engine of the card
  *	    hardwareCursor = false	mouse pointer of the card
+ *	    monitorStandby = 10		minutes without input, 0 = never;
+ *	    monitorSuspend = 20		read by the Monitor Power program
+ *	    monitorOff = 30
  *
  *	The driver refuses a video mode outside the monitor limits, and GEOS
  *	starts with the plain VGA driver.  The window must therefore fit on
@@ -37,9 +40,22 @@
 #define INI_VERT	"vertRefresh"
 #define INI_ACCEL	"acceleration"
 #define INI_CURSOR	"hardwareCursor"
+#define INI_STANDBY	"monitorStandby"
+#define INI_SUSPEND	"monitorSuspend"
+#define INI_OFF		"monitorOff"
+
+/* where GEOS keeps the list of programs to start */
+#define INI_UI		"ui"
+#define INI_EXEC	"execOnStartup"
+#ifdef DO_ERROR_CHECKING
+#define POWER_PROGRAM	"EC Monitor Power"
+#else
+#define POWER_PROGRAM	"Monitor Power"
+#endif
 
 #define RATE_LEN	40		/* longest list of rates */
 #define DEVICE_LEN	80
+#define MAX_MINUTES	999
 #define MAX_RATE	255		/* kHz or Hz */
 
 /* options in ASAccelGroup */
@@ -68,6 +84,9 @@ static const MonitorType monitors[MON_CUSTOM] = {
     { "30-61",	"50-76" },		/* 1024x768, 75 Hz */
     { "30-65",	"50-76" }		/* 1280x1024, 60 Hz */
 };
+
+/* the power states of the monitor that the card has, 0 for none (asdriver.asm) */
+extern word _pascal ASPowerStates(void);
 
 /* the options as they were loaded, to see what the user changed */
 static word loadedOptions;
@@ -104,7 +123,8 @@ static word loadedOptions;
 
 @start Interface;
 @object GenPrimaryClass ASPrimary = {
-    GI_comp = @ASDevice, @ASMonitorBox, @ASAccelGroup, @ASNote, @ASButtons;
+    GI_comp = @ASDevice, @ASMonitorBox, @ASAccelGroup, @ASPowerBox, @ASNote,
+	      @ASButtons;
     HINT_SIZE_WINDOW_AS_DESIRED;
     HINT_ORIENT_CHILDREN_VERTICALLY;
     HINT_LEFT_JUSTIFY_CHILDREN;
@@ -192,6 +212,33 @@ static word loadedOptions;
 @object GenBooleanClass ASCursor = {
     GI_visMoniker = 'p', "Mouse pointer from the graphics card";
     GBI_identifier = AO_CURSOR;
+}
+
+@object GenInteractionClass ASPowerBox = {
+    GI_visMoniker = "Monitor sleeps after minutes (0 = never)";
+    GI_comp = @ASStandby, @ASSuspend, @ASOff;
+    HINT_DRAW_IN_BOX;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_LEFT_JUSTIFY_MONIKERS;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+@object GenValueClass ASStandby = {
+    GI_visMoniker = 't', "Standby:";
+    GVLI_minimum = MakeWWFixed(0);
+    GVLI_maximum = MakeWWFixed(MAX_MINUTES);
+    GVLI_displayFormat = GVDF_INTEGER;
+}
+@object GenValueClass ASSuspend = {
+    GI_visMoniker = 'u', "Suspend:";
+    GVLI_minimum = MakeWWFixed(0);
+    GVLI_maximum = MakeWWFixed(MAX_MINUTES);
+    GVLI_displayFormat = GVDF_INTEGER;
+}
+@object GenValueClass ASOff = {
+    GI_visMoniker = 'O', "Off:";
+    GVLI_minimum = MakeWWFixed(0);
+    GVLI_maximum = MakeWWFixed(MAX_MINUTES);
+    GVLI_displayFormat = GVDF_INTEGER;
 }
 
 @object GenGlyphClass ASNote = {
@@ -341,6 +388,81 @@ static word DriverOptions(const char *driver)
     return 0;
 }
 
+static word ReadMinutes(const char *key)
+{
+    word n = 0;
+
+    if (InitFileReadInteger(INI_SCREEN, key, &n)) {
+	n = 0;
+    }
+    return n > MAX_MINUTES ? MAX_MINUTES : n;
+}
+
+static void LoadPower(void)
+{
+    @call ASStandby::MSG_GEN_VALUE_SET_INTEGER_VALUE(
+					ReadMinutes(INI_STANDBY), FALSE);
+    @call ASSuspend::MSG_GEN_VALUE_SET_INTEGER_VALUE(
+					ReadMinutes(INI_SUSPEND), FALSE);
+    @call ASOff::MSG_GEN_VALUE_SET_INTEGER_VALUE(
+					ReadMinutes(INI_OFF), FALSE);
+    if (ASPowerStates() != 0) {
+	@call ASPowerBox::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+	@call ASPowerBox::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+}
+
+static void WriteMinutes(const char *key, word n)
+{
+    if (n == ReadMinutes(key)) {
+	return;
+    }
+    if (n == 0) {
+	InitFileDeleteEntry(INI_SCREEN, key);
+    } else {
+	InitFileWriteInteger(INI_SCREEN, key, n);
+    }
+}
+
+/* put the Monitor Power program into the list of programs that GEOS
+   starts, or take it out */
+static void SetAutostart(Boolean start)
+{
+    char	name[FILE_LONGNAME_BUFFER_SIZE];
+    word	i, len;
+
+    for (i = 0; !InitFileReadStringSectionBuffer(INI_UI, INI_EXEC, i, name,
+		IFCC_INTACT << IFRF_CHAR_CONVERT_OFFSET | sizeof(name),
+		&len); i++) {
+	if (strcmp(name, POWER_PROGRAM) == 0) {
+	    if (!start) {
+		InitFileDeleteStringSection(INI_UI, INI_EXEC, i);
+	    }
+	    return;
+	}
+    }
+    if (start) {
+	InitFileWriteStringSection(INI_UI, INI_EXEC, POWER_PROGRAM);
+    }
+}
+
+static void SavePower(void)
+{
+    word	standby, suspend, off;
+
+    if (ASPowerStates() == 0) {
+	return;
+    }
+    standby = @call ASStandby::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    suspend = @call ASSuspend::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    off = @call ASOff::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    WriteMinutes(INI_STANDBY, standby);
+    WriteMinutes(INI_SUSPEND, suspend);
+    WriteMinutes(INI_OFF, off);
+    SetAutostart(standby != 0 || suspend != 0 || off != 0);
+}
+
 static void LoadSettings(void)
 {
     char	horiz[RATE_LEN], vert[RATE_LEN], text[DEVICE_LEN];
@@ -385,6 +507,8 @@ static void LoadSettings(void)
     } else {
 	@call ASCursor::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
     }
+
+    LoadPower();
 
     ReadKey(INI_DEVICE, text, sizeof(text));
     if (text[0] == 0) {
@@ -444,6 +568,7 @@ static Boolean SaveSettings(void)
 	InitFileWriteBoolean(INI_SCREEN, INI_CURSOR,
 				(state & AO_CURSOR) ? TRUE : FALSE);
     }
+    SavePower();
     InitFileCommit();
     LoadSettings();
     return TRUE;

@@ -27,9 +27,13 @@ DESCRIPTION:
 ;		Escape Function Table
 ;----------------------------------------------------------------------------
 
-DefEscapeTable	2
+include	vidcomPower.asm			; power states of the monitor
+
+DefEscapeTable	3
 
     DefEscape	VidQEscape, 	DRV_ESC_QUERY_ESC
     				; query esc capability
     DefEscape	VidEscSetDeviceAgain,	VID_ESC_UPDATE_DEVICE
 				; update device for changed display size
+    DefEscape	VidEscMonitorPower,	VID_ESC_MONITOR_POWER
+				; DPMS

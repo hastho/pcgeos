@@ -1,0 +1,28 @@
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+PROJECT:	GeoAccelerator Pack
+FILE:		monPower.def
+
+DESCRIPTION:
+	Power states of the monitor (VESA DPMS).  The video drivers of the
+	pack offer them as an escape function, the Monitor Power program
+	uses it.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+
+; An escape code from the range for private use (videoDr.def).  Ask with
+; DRV_ESC_QUERY_ESC first: other video drivers do not have it.
+;
+;	PASS:		di	- VID_ESC_MONITOR_POWER
+;			ax	- MONITOR_POWER_QUERY or a MONITOR_POWER state
+;	RETURN:		ax	- query: the states that the card has, as bits;
+;				  0 if the BIOS cannot do it
+;	DESTROYS:	nothing
+
+VID_ESC_MONITOR_POWER	=	0xc4d0
+
+MONITOR_POWER_QUERY	=	0xffff
+MONITOR_POWER_ON	=	0
+MONITOR_POWER_STANDBY	=	1
+MONITOR_POWER_SUSPEND	=	2
+MONITOR_POWER_OFF	=	4

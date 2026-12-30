@@ -1,0 +1,21 @@
+/***********************************************************************
+ *
+ * PROJECT:	GeoAccelerator Pack
+ * FILE:	monpower.ui
+ *
+ * DESCRIPTION:
+ *	The application object.  The program has no window.
+ *
+ ***********************************************************************/
+
+#include	<generic.uih>
+
+start AppResource;
+
+MPApp	= GenApplication {
+	moniker = list { "Monitor Power"; }
+	genAttributes = default -targetable;
+	appState = default +notUserInteractable, -focusable, -modelable;
+}
+
+end AppResource;
