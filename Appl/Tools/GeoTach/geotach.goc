@@ -70,6 +70,7 @@
 
 @include <stdapp.goh>
 #include <initfile.h>
+#include <driver.h>
 #include <timer.h>
 #include <timedate.h>
 #include <file.h>
@@ -256,6 +257,10 @@ static WWFixedAsDWord lineScale = 0x10000L;	/* 1 / viewScale */
  * size A (the kernel draws wider lines as polygons). */
 #define LineW(n)	GrMulWWFixed(MakeWWFixed(n), lineScale)
 static word bitsPerPixel;
+/* VDI_nColors in VideoDriverInfo (Internal/videoDr.def): after the
+ * DriverExtendedInfoStruct (10 bytes), VDI_tech (word), the version (2),
+ * five words of resolution */
+#define VDI_N_COLORS_OFFSET	24
 static word reportLines;
 #define NO_RESULT	0xffffffffUL
 static dword rpmRes[NUM_APP_TESTS + 1];	/* RPM in 1/100, the last one is
@@ -545,6 +550,32 @@ static void GetDisplay(void)
 	case DC_CF_RGB:  bitsPerPixel = 24; break;
 	default:	 bitsPerPixel = 0; break;
     }
+    /* The display class says only "RGB" for both 16 and 24 bits a pixel:
+     * the video driver's VDI_nColors (bits of colour) tells them apart. */
+    {
+	GeodeHandle vh = GeodeGetDefaultDriver(GDDT_VIDEO);
+	byte n;
+
+	if (vh) {
+	    n = ((byte *)GeodeInfoDriver(vh))[VDI_N_COLORS_OFFSET];
+	    if (n == 15 || n == 16 || n == 24 || n == 32) bitsPerPixel = n;
+	}
+    }
+}
+
+/* Is the screen 0 driver one of the accelerated ones (S3, S316, M64,
+ * M6416, M3216, W32, W3216)?  They all read screen0::acceleration. */
+static Boolean AccelDriver(void)
+{
+    char buf[40];
+
+    PutIni(buf, "screen 0", "driver");
+    buf[0] |= 0x20;
+    if (buf[0] == 's' && buf[1] == '3') return TRUE;
+    buf[1] |= 0x20;
+    return ((buf[0] == 'm' && buf[1] == '3' && buf[2] == '2')
+	    || (buf[0] == 'm' && buf[1] == '6' && buf[2] == '4')
+	    || (buf[0] == 'w' && buf[1] == '3' && buf[2] == '2'));
 }
 
 /***********************************************************************
@@ -595,15 +626,20 @@ static void MakeReport(void)
 
     p = PutStr(buf, "Driver ");
     p = PutIni(p, "screen 0", "driver");
-    p = PutStr(p, ", s3Acceleration ");
-    p = PutIni(p, "screen0", "s3Acceleration");
+    if (AccelDriver()) {
+	p = PutStr(p, ", acceleration ");
+	p = PutIni(p, "screen0", "acceleration");
+	p = PutStr(p, ", hardwareCursor ");
+	p = PutIni(p, "screen0", "hardwareCursor");
+    }
     *p = 0;
     AddLine(buf);
     AddLine("");
 
-    /* test area relative to 480x360 with 8 bits, in 1/1000 */
+    /* test area relative to 480x360 with 8 bits, in 1/1000; a 15-bit
+     * pixel takes 2 bytes, as a 16-bit one */
     scale = (dword)viewW * viewH * 1000 / ((dword)VIEW_W * VIEW_H)
-	    * bitsPerPixel / 8;
+	    * (bitsPerPixel == 15 ? 16 : bitsPerPixel) / 8;
     for (t = 0; t < NUM_APP_TESTS; t++) { ticks[t] = 0; failed[t] = FALSE; }
     for (i = 0; i < NUM_PHASES; i++) {
 	ticks[phases[i].test] += phaseTicks[i];
@@ -1898,17 +1934,18 @@ static void DrawStart(GStateHandle gs)
 		    case 2:  p = PutStr(p, "4"); break;
 		    case 4:  p = PutStr(p, "16"); break;
 		    case 8:  p = PutStr(p, "256"); break;
+		    case 15: p = PutStr(p, "32768"); break;
+		    case 16: p = PutStr(p, "65536"); break;
 		    default: p = PutStr(p, "16.7 million"); break;
 		}
 		break;
 	    case 4:
 		StCentre(gs, ST_RIGHT_L, VIEW_W - 8, y, ST_STR(@gtsAccel));
-		PutIni(p, "screen 0", "driver")[0] = 0;
-		if ((p[0] | 0x20) != 's' || p[1] != '3') {
-		    p = PutStr(p, "none");	/* not the S3 driver */
+		if (!AccelDriver()) {
+		    p = PutStr(p, "none");	/* not an accelerated driver */
 		    break;
 		}
-		p = PutIni(p, "screen0", "s3Acceleration");
+		p = PutIni(p, "screen0", "acceleration");
 		break;
 	    default:
 		StCentre(gs, ST_RIGHT_L, VIEW_W - 8, y, ST_STR(@gtsTestSize));
