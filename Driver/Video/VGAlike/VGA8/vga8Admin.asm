@@ -374,6 +374,12 @@ checkLoop:
 		test	es:[di].VMI_modeAttr, mask VMA_SUPPORTED
 		jz	notPresent
 
+		; now see if the monitor is.  (This overwrites the mode
+		; info.)
+
+		call	MonitorTestMode		; es:di = buffer
+		jc	notPresent
+
 		; passed the acid test.  Use it.
 
  		mov	ax, DP_PRESENT		; yep, it's there
@@ -389,6 +395,8 @@ notPresent:
 		mov	ax, DP_NOT_PRESENT	; 
 		jmp	done
 VidTestVESA	endp
+
+include	vidcomMonitor.asm		; monitor limits of the ini file
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

@@ -609,6 +609,8 @@ checkLoop:
 		jz	notPresent
 		cmp	es:[di].VMI_bitsPerPixel, 16
 		jne	notPresent
+		call	MonitorTestMode		; es:di = buffer
+		jc	notPresent
 		mov	ax, DP_PRESENT
 done:
 		call	MemFree			; bx = block handle
@@ -756,6 +758,11 @@ colorOK:
 		pop	ax
 		mov	ss:[vesaMode], ax	; remember the VESA mode
 
+		; can the monitor show it ?
+		clr	di			; es:di = buffer
+		call	MonitorTestMode
+		jc	notPresent
+
 		; passed the acid test.  Use it.
 		mov	ax, DP_PRESENT		; yep, it's there
 
@@ -783,6 +790,11 @@ notPresent::
 		jmp	done
 VidTestVESA	endp
 endif	; not ACC_HW_POINTER
+
+if not NT_DRIVER
+MONITOR_BPP16	=	TRUE
+include	vidcomMonitor.asm		; monitor limits of the ini file
+endif
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
