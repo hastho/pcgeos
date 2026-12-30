@@ -652,6 +652,18 @@ checkLoop:
 		mov	al, es:[di].VMI_bitsPerPixel
 		cmp	al, 16
 		jne	checkNext
+
+		; The driver draws 5:6:5 pixels.  Some BIOSes (Tseng W32p)
+		; give their 5:5:5 modes as 16 bits per pixel too, and list
+		; them first (116h before 117h): skip a mode that reports a
+		; green mask that is not 6 bits.  A VBE 1.0/1.1 BIOS gives
+		; no masks (0): take its mode as before.
+		mov	al, es:[di].VMI_greenMaskSize
+		tst	al
+		jz	colorOK
+		cmp	al, 6
+		jne	checkNext
+colorOK:
 		
 		; check for resolution
 		mov	bx, ss:[vesaMode]

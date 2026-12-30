@@ -157,6 +157,15 @@ VESAModeInfo	struct
     VMI_nbanks		byte		; number of memory banks
     VMI_memModel	VESAMemModel	; memory model
     VMI_backSize	byte		; bank size, KB
+    ; VBE 1.2 and later; 0 from older BIOSes
+    VMI_imagePages	byte		; number of image pages - 1
+    VMI_reserved	byte
+    VMI_redMaskSize	byte		; bits of red in a direct colour pixel
+    VMI_redFieldPos	byte
+    VMI_greenMaskSize	byte		; bits of green: 6 for 5:6:5
+    VMI_greenFieldPos	byte
+    VMI_blueMaskSize	byte
+    VMI_blueFieldPos	byte
 
 	align		256		; pad out to 256 bytes
 VESAModeInfo	ends
