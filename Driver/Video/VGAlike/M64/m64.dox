@@ -242,11 +242,15 @@ M64_BPP16 (M6416/m6416Manager.asm), as S316 is to S3.  The differences:
 	scroll vertical		591.78		4.86
 	text 10pt		0.52		0.19
 	bitmap mono 32		1.02		0.71
-	Overall (RPM)		40.41		110.14
+	Overall (RPM)		26.94		73.43
 
 The check picture is the same as with VGA16, except the clock.  GeoTach
-gives 16-bit modes their own RPM scale (C24), so these values do not
+gives 16-bit modes their own RPM scale (C16), so these values do not
 compare with the 256-colour ones.
+
+GeoTach before 2026-12-30 scaled 16-bit modes as 24-bit ones (C24),
+and gave RPM values 1.5 times too high; the values here are corrected
+to C16 (two thirds of the measured ones).
 
 
 ===============================================================================
@@ -294,7 +298,7 @@ pointer on the 86Box GX (ATI68860): the hardware draws it.
 the cursor except the clock:
 
 	card, mode			cursor off	cursor on
-	CT, 1024x768 64K colours	102.29		104.50, 101.78
+	CT, 1024x768 64K colours	68.19		69.67, 67.85 (C16)
 	CT, 1024x768 256 colours	39.65 (6)	36.17
 	GX, 640x480 256 colours		9.35 (6)	9.12 (ATI68860)
 
@@ -323,8 +327,8 @@ columns and 7 lines (CUR_HORZ_VERT_OFF 00070008h), as expected.
   a bank (2b, 2b+1) with one store; M64BankSetup found the mapping by
   moving each window with the BIOS (window A moves WP_SEL, window B
   RP_SEL on the CT).  It was active and the check pictures were right,
-  but GeoTach showed no gain: CT 1024x768 64K colours 103.50 RPM against
-  102.29, the same primitive times within 0.05 ms, VT2 800x600 256
+  but GeoTach showed no gain: CT 1024x768 64K colours 69.00 RPM against
+  68.19 (C16), the same primitive times within 0.05 ms, VT2 800x600 256
   colours within the run-to-run variance.  VESASetBank already skips a
   call when the bank is the same, and the engine does nearly all the
   drawing, so the BIOS is rarely called.  The code cost 352 bytes.

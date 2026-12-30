@@ -1585,7 +1585,7 @@ across the BIOS call (pushf/popf): without that, the check pictures at
 copies (Blt2Over*RS, vga16Raster.asm) call the window routines with DF
 set in the middle of a copy, so DF is the likely cause.
 
-11.5 Speed (GeoTach, NC, 1024x768x64K, test size C, overall RPM / C24)
+11.5 Speed (GeoTach, NC, 1024x768x64K, test size C, overall RPM / C16)
 
 	card		machine		old VGA16  VGA16+cache  S316
 	trio64		486DX2-66 VLB	27.1	   29.3		49.3
@@ -1596,4 +1596,8 @@ set in the middle of a copy, so DF is the likely cause.
 The 928pci numbers vary by up to a factor of 2 per test between runs in
 86Box; the others vary by a few percent.  S3 in 256 colours on the same
 card takes 10-20% less time than S316 (the RPM of the two depths are not
-comparable: C8 and C24 have different reference values).
+comparable: C8 and C16 have different reference values).
+
+GeoTach before 2026-12-30 scaled 16-bit modes as 24-bit ones (C24),
+and gave RPM values 1.5 times too high; the values here are corrected
+to C16 (two thirds of the measured ones).
