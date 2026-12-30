@@ -9,11 +9,24 @@
  ***********************************************************************/
 
 #include	<generic.uih>
+#include	"Art/mpIcon.ui"
 
 start AppResource;
 
+visMoniker MPTextMoniker = "Monitor Power";
+
 MPApp	= GenApplication {
-	moniker = list { "Monitor Power"; }
+	moniker = list {
+		MPTextMoniker,
+		MPLCMoniker,
+		MPLMMoniker,
+		MPSCMoniker,
+		MPSMMoniker,
+		MPYCMoniker,
+		MPYMMoniker,
+		MPTCMoniker,
+		MPTMMoniker
+	}
 	genAttributes = default -targetable;
 	appState = default +notUserInteractable, -focusable, -modelable;
 }

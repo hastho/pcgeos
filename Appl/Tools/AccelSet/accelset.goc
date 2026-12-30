@@ -34,6 +34,8 @@
 @include <stdapp.goh>
 #include <initfile.h>
 #include <system.h>
+#include <driver.h>
+#include <geode.h>
 #include <file.h>
 #include <Ansi/string.h>
 
@@ -63,6 +65,12 @@
 #else
 #define POWER_PROGRAM	"Monitor Power"
 #endif
+
+/* VideoDriverInfo (Internal/videoDr.def) has no C version.  These are the
+   offsets of VDI_pageH, VDI_pageW (words) and VDI_nColors (byte, bits) */
+#define VDI_PAGE_H	14
+#define VDI_PAGE_W	16
+#define VDI_N_COLORS	24
 
 #define RATE_LEN	40		/* longest list of rates */
 #define DEVICE_LEN	80
@@ -122,11 +130,18 @@ static word loadedPicture;
 30-50 or 31.5, 35.5.  Leave a field empty for no limit.";
 @chunk char ASRestartQuestion[] = "Save the settings and restart GEOS now?";
 @chunk char ASNoDevice[] = "(unknown)";
+@chunk char ASInUse[] = "In use now: ";
+@chunk char ASColors[] = " colors";
+@chunk char ASNotSet[] = " (not the mode set above)";
 @end ASStrings
+
+@include "Art/asIcon.goh"
 
 @start AppResource;
 @object GenApplicationClass ASApp = {
-    GI_visMoniker = list { @ASTextMoniker };
+    GI_visMoniker = list { @ASTextMoniker, @ASLCMoniker, @ASLMMoniker,
+			   @ASSCMoniker, @ASSMMoniker, @ASYCMoniker,
+			   @ASYMMoniker, @ASTCMoniker, @ASTMMoniker };
     GI_comp = @ASPrimary;
     gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS) = @ASPrimary;
 }
@@ -135,8 +150,8 @@ static word loadedPicture;
 
 @start Interface;
 @object GenPrimaryClass ASPrimary = {
-    GI_comp = @ASDevice, @ASMonitorBox, @ASAccelGroup, @ASPowerBox, @ASSaverList,
-	      @ASNote, @ASButtons;
+    GI_comp = @ASDevice, @ASRunning, @ASMonitorBox, @ASAccelGroup,
+	      @ASPowerBox, @ASSaverList, @ASNote, @ASButtons;
     HINT_SIZE_WINDOW_AS_DESIRED;
     HINT_ORIENT_CHILDREN_VERTICALLY;
     HINT_LEFT_JUSTIFY_CHILDREN;
@@ -144,6 +159,9 @@ static word loadedPicture;
 
 @object GenGlyphClass ASDevice = {
     GI_visMoniker = "Video device";
+}
+@object GenGlyphClass ASRunning = {
+    GI_visMoniker = "Mode in use";
 }
 
 @object GenInteractionClass ASMonitorBox = {
@@ -155,7 +173,6 @@ static word loadedPicture;
     HINT_EXPAND_WIDTH_TO_FIT_PARENT;
 }
 @object GenItemGroupClass ASMonitorList = {
-    GI_visMoniker = 'T', "Type:";
     GI_comp = @ASMon0, @ASMon1, @ASMon2, @ASMon3, @ASMon4, @ASMon5,
 	      @ASMon6, @ASMon7;
     GIGI_selection = MON_NONE;
@@ -538,6 +555,104 @@ static void SaveSaver(void)
     }
 }
 
+/* read a decimal number; returns the text after it */
+static const char *ReadNumber(const char *s, word *n)
+{
+    for (*n = 0; *s >= '0' && *s <= '9'; s++) {
+	*n = *n * 10 + (*s - '0');
+    }
+    return s;
+}
+
+/*
+ * Get the mode from the name of a device, "S3 Accelerated SuperVGA:
+ * 800x600 256-color".  Returns FALSE if the name does not tell it.
+ */
+static Boolean DeviceMode(const char *s, word *width, word *height, word *bits)
+{
+    word colors;
+
+    for (; *s != 0; s++) {
+	if (*s == ':') {
+	    break;
+	}
+    }
+    if (*s == 0) {
+	return FALSE;
+    }
+    s = ReadNumber(SkipSpaces(s + 1), width);
+    if (*s != 'x') {
+	return FALSE;
+    }
+    s = ReadNumber(s + 1, height);
+    s = ReadNumber(SkipSpaces(s), &colors);
+    if (*s == 'K') {
+	*bits = colors == 32 ? 15 : 16;
+    } else if (*s == 'M') {
+	*bits = 24;
+    } else {
+	for (*bits = 0; colors > 1; colors >>= 1) {
+	    (*bits)++;
+	}
+    }
+    return *width != 0 && *height != 0 && *bits != 0;
+}
+
+static void AddString(char *text, optr string)
+{
+    MemLock(OptrToHandle(string));
+    strcat(text, LMemDerefHandles(OptrToHandle(string), OptrToChunk(string)));
+    MemUnlock(OptrToHandle(string));
+}
+
+static void AddNumber(char *text, word n)
+{
+    char digits[UHTA_NULL_TERM_BUFFER_SIZE];
+
+    UtilHex32ToAscii(digits, n, UHTAF_NULL_TERMINATE);
+    strcat(text, digits);
+}
+
+/*
+ * Show the mode that the video driver has now.  It is not the one of the
+ * ini file if the driver refused that, or if the user has chosen another
+ * device and GEOS did not start again yet.
+ */
+static void ShowRunning(const char *device)
+{
+    char	text[DEVICE_LEN];
+    word	width, height, bits, setWidth, setHeight, setBits;
+    const byte	*info;
+    GeodeHandle	driver = GeodeGetDefaultDriver(GDDT_VIDEO);
+
+    if (driver == NullHandle) {
+	@call ASRunning::MSG_GEN_SET_NOT_USABLE(VUM_NOW);
+	return;
+    }
+    info = (const byte *) GeodeInfoDriver(driver);
+    width = *(const word *) (info + VDI_PAGE_W);
+    height = *(const word *) (info + VDI_PAGE_H);
+    bits = info[VDI_N_COLORS];
+
+    text[0] = 0;
+    AddString(text, @ASInUse);
+    AddNumber(text, width);
+    strcat(text, " x ");
+    AddNumber(text, height);
+    strcat(text, ", ");
+    if (bits <= 8) {
+	AddNumber(text, 1 << bits);
+    } else {
+	strcat(text, bits == 15 ? "32K" : bits == 16 ? "64K" : "16M");
+    }
+    AddString(text, @ASColors);
+    if (DeviceMode(device, &setWidth, &setHeight, &setBits)
+	    && (setWidth != width || setHeight != height || setBits != bits)) {
+	AddString(text, @ASNotSet);
+    }
+    @call ASRunning::MSG_GEN_REPLACE_VIS_MONIKER_TEXT(text, VUM_NOW);
+}
+
 static void LoadSettings(void)
 {
     char	horiz[RATE_LEN], vert[RATE_LEN], text[DEVICE_LEN];
@@ -593,6 +708,7 @@ static void LoadSettings(void)
 	MemUnlock(OptrToHandle(@ASNoDevice));
     }
     @call ASDevice::MSG_GEN_REPLACE_VIS_MONIKER_TEXT(text, VUM_NOW);
+    ShowRunning(text);
 }
 
 static void WriteRates(const char *key, const char *value)

@@ -24,4 +24,12 @@ library	geos
 library	ui
 
 resource AppResource ui-object
+resource MPLCMonikerResource lmem read-only shared
+resource MPLMMonikerResource lmem read-only shared
+resource MPSCMonikerResource lmem read-only shared
+resource MPSMMonikerResource lmem read-only shared
+resource MPYCMonikerResource lmem read-only shared
+resource MPYMMonikerResource lmem read-only shared
+resource MPTCMonikerResource lmem read-only shared
+resource MPTMMonikerResource lmem read-only shared
 resource MPFixed code fixed read-only shared
