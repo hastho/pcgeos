@@ -38,25 +38,25 @@ Sections 1 to 9 were written for the first version (Trio64 and 86C928
 cursor, no engine).  Where they say less than section 11, section 11 is
 the current state.
 
-Scope, deliberately:
+Scope:
 
-	In scope now
-	  - S3 Trio64 (86C764) and 86C928 hardware cursor, and the Bt485
-	    RAMDAC cursor on 86C928 cards, 64 x 64 two-plane pattern,
-	    clipping at the top and left screen edges.
-	  - Video RAM reservation for the cursor map and for a later engine
-	    scratch area, placed past the displayed screen.
-	  - Ini switches so any of it can be turned off without a rebuild.
+	What the drivers do
+	  - The 2D engine of all S3 chips from the 86C911 to the Trio64V2
+	    (sections 8 and 11): solid fills, screen copies, 1-pixel solid
+	    lines, and colour expansion for text, draw masks, mix modes and
+	    monochrome bitmaps (section 8.8).
+	  - The hardware cursor of the 801/805/928, the Vision864/868 and the
+	    Trio chips, and the Bt485 RAMDAC cursor on 86C928 cards (sections
+	    7 and 11).  It is off by default.
+	  - Video RAM past the displayed screen for the cursor map and for the
+	    engine test line.
+	  - Ini keys that switch each part off without a rebuild (section 3).
 
-	Out of scope now
-	  - 2D engine acceleration.  The design is in section 8, the register
-	    constants are not in the source, and nothing calls the engine.  The
-	    reason is in section 8: the engine cannot be tested in this
-	    environment, and an unverified bitBLT can corrupt the screen.
-	  - Trio32 (86C732), 86C911, ViRGE and every other S3 part.  They are
-	    detected as "not a verified Trio64" and left on the software paths.
-	  - Anything above 8 bits per pixel.  A 16-bit driver is a separate
-	    geode built on VGA16 the same way this one is built on VGA8.
+	What they do not do
+	  - The ViRGE chips: their engine is a different one.  The driver
+	    sets their modes as VESA modes and draws in software.
+	  - 15 and 24 bits per pixel.
+	  - The linear frame buffer: the driver uses the VESA window.
 
 Why it is built on VGA8 rather than written from scratch: the VGA8 driver is
 the 8-bit VESA driver in this tree, it already handles mode setting, the memory
@@ -172,7 +172,7 @@ there, not in the source directory:
 	cd ~/pcgeos/Installed/Driver/Video/VGAlike/S3
 	mkmf ../../../../Driver/Video/VGAlike/S3/s3.gp
 	pmake depend
-	~/pcgeos-tools/aihelp.py build Driver/Video/VGAlike/S3/s3Manager.asm
+	~/pcgeos-tools/bin/aihelp.py build Installed/Driver/Video/VGAlike/S3
 
 Neither generated file is edited by hand.  local.mk stays in the source
 directory: pmake finds it through the install directory that geos.mk puts on
@@ -185,7 +185,8 @@ forever, with no message at all.  s3.rev has the P line, which is why it
 builds.
 
 To ship the driver in a product install, s3 is in the video driver list of
-Tools/build/product/bbxensem/bbxensem.filetree, next to vga8.
+Tools/build/product/bbxensem/bbxensem.filetree, next to vga8, with m64 and
+w32; s316, m6416, m3216 and w3216 are next to vga16.
 
 To run it by hand, the geode goes into the video driver directory of the
 runtime tree and the screen driver line of the runtime ini file is changed.
@@ -271,6 +272,11 @@ check.
 4. Detection, and what happens when detection says no
 ===============================================================================
 
+This section describes the first version, which knew only the Trio64.
+S3IdentifyChip now knows all chips of section 11.1, and the Trio32 gets
+the same paths as the Trio64.  The locks and the capability bits are
+still as described here.
+
 Chip identification, in S3CheckChip, through the CRTC index and data ports at
 0x3D4 and 0x3D5.  The 0x3D6 / 0x3D7 pair is not the extended register path and
 is never used anywhere in this driver.
@@ -305,22 +311,25 @@ written again.  The routine ends by writing 0 to both, which is the documented
 way to relock; the values it read on the way in are not written back, for the
 reason in section 5.
 
-Capability bits, s3Caps:
+Capability bits, s3Caps (S3Capability in s3Constant.def):
 
-	S3CAP_TRIO64	the ID registers said Trio64
+	S3CAP_CHIP	S3IdentifyChip knows the chip, and the chip has a
+			cursor that the driver can use in this mode
 	S3CAP_REGS	the two lock registers answered as S3 locks do
-	S3CAP_MEMORY	the cursor map and scratch block were placed
-	S3CAP_CURSOR	the cursor registers are programmed and in use
-	S3CAP_CURSOR is the only one the driver acts on today.  accCursorUsable
-					is set from it, and it is what the
-					DrawCursor and EraseCursor guards test.
-	S3CAP_ENGINE	reserved for the 2D engine, never set by this version.
+	S3CAP_ENHANCED	Enhanced mode is on (section 5.1)
+	S3CAP_MEMORY	the cursor map and the scratch block were placed
+	S3CAP_CURSOR	the hardware cursor is programmed and in use.
+			accCursorUsable is set from it, and the DrawCursor
+			and EraseCursor guards test accCursorUsable.
+	S3CAP_ENGINE	the engine passed the test in S3EngineSetup
+			(section 8.2)
 
-s3Status records how far initialisation got, one bit per step, so a Swat dump
-of cs:[s3Status] says why a feature is off:
-
-	bit 0 chip recognised, bit 1 locks answered, bit 2 memory reserved,
-	bit 3 cursor in use, bit 4 engine (unused).
+s3Status has the same bits.  A bit is set in s3Status when that step was
+completed during the last mode set, so a Swat dump of cs:[s3Status] says
+why a feature is off.  s3Caps says what the driver uses now; the two
+differ only if a later step withdrew a capability.  S3CAP_CHIP is the
+highest bit: s3Caps = F000h means chip, locks, Enhanced mode and memory,
+without the cursor.
 
 Every step that fails leaves the driver on the software path, and no failure is
 fatal: the mode was already set by VidSetVESA before any S3 code ran, so a card
@@ -891,8 +900,8 @@ uses the register set of the 86C911.  The later chips keep it.
 	C0-E1	Vision/Trio	the same
 
 The values come from the XFree86 3.3.6 S3 server (s3init.c, s3blt.c,
-s3frect.c, regs3.h), which supports all of these chips.  A copy is in
-hastho/VGAlikeS3, vendor/xfree86.
+s3frect.c, regs3.h), which supports all of these chips: X336src-1.tgz,
+xc/programs/Xserver/hw/xfree86/accel/s3/.
 
 8.2 Setup, in S3EngineSetup (s3Engine.asm)
 
@@ -967,8 +976,10 @@ can overlap a command.
   resource, after RectSetupFar.  AccDrawLine draws the whole line with one
   engine command, see section 8.5.
 
-Everything else stays in software: patterns, dithers, mix modes other than
-GR_COPY, masks, bitmaps (PutBits), text, wide lines and clipped lines.
+Text, draw masks, mix modes and monochrome bitmaps go to the engine as
+colour expansions (section 8.8).  Everything else stays in software:
+dithers, colour bitmaps, GR_INVERT in 256 colours, wide lines and clipped
+lines.
 
 8.4 What the tests showed (2026-12-22, 86Box 6.0)
 
@@ -1154,6 +1165,52 @@ Measuring on the emulated 386: GeoTach's autorun waited 10 s, and the
 386 still starts the desktop then, so the first test (word) took 1-3 s
 too long.  [geotach] delay = 60 (harness: S3_DELAY=60) fixes that.
 
+8.8 Colour expansion: text, draw masks and monochrome bitmaps
+
+In a colour expansion the engine draws a rectangle, and the CPU selects
+its pixels with one bit each: it writes (width + 15) / 16 words for each
+line to PIX_TRANS.  A 1 bit takes FRGD_MIX, a 0 bit BKGD_MIX, which
+leaves the screen alone (PIX_CNTL selects the mix by the CPU data, the
+image stipple of the XFree86 S3 server).  S3EngExpandStart and
+S3EngExpandEnd (s3Engine.asm) start and end it.  The three hooks are
+under ifdef ACC_ENGINE in the VGA8 and VGA16 sources:
+
+  AccDrawChar, from FastCharCommon (vga8GenChar.asm, vga16GenChar.asm):
+  an unclipped character up to S3_EXPAND_MAX_WIDTH (32) pixels wide.  The
+  glyph lines have the bit order that the engine wants, the first byte at
+  the left and bit 7 first.  The colour, the mix and PIX_CNTL stay set
+  over a whole string (s3CharState).
+
+  AccDrawSpecialRect, from DrawSpecialRect (vga8Output.asm,
+  vga16Output.asm): a rectangle with a draw mask or a mix mode.  The 8x8
+  mask is aligned to the screen, so the same byte, turned by x and 7,
+  fills both halves of every word of a line.
+
+  AccMonoScan, from fillPutCommon (vga8Raster.asm, vga16Raster.asm), far:
+  one line of a monochrome bitmap, in black and white or in the current
+  colour and mix.
+  A line with a draw mask stays with the CPU.
+
+The engine mixes as the CPU does, except GR_INVERT in 256 colours, which
+maps each colour through NOTtable: the CPU draws it.  In 64K colours
+GR_INVERT is NOT of the pixel, which the engine can do.
+
+S3EngExpandTest checks the expansion in S3EngineSetup, after the fill and
+copy test: it expands the word 01C0h on the test line, and the pixels
+must be right in one of the two byte orders.  Otherwise AEO_EXPAND is
+cleared, and the CPU draws.  screen0::acceleration = mono allows only the
+expansion.
+
+Results: the optimisation campaign of 2026-12-24 (386DX-25, Mercury,
+1024x768x256, 86Box) gave word processing 10.98 to 8.46 s and the
+spreadsheet 14.63 to 11.60 s for text and mask rectangles, CAD -1.1 s and
+paint -2.4 s for monochrome bitmaps and polylines in one engine batch.
+The check pictures are the same as with VGA8.
+
+On the 86C928 in 86Box, rep outsw for the glyph lines lost text and hung
+GEOS: the hooks write the words one by one.
+
+
 ===============================================================================
 9. Test checklist
 ===============================================================================
@@ -1312,9 +1369,8 @@ making, and DB014-B stays the authority.
 	[  ] Rapid motion: watch for tearing between X and Y, which is what the
 	     once-per-frame note on p.129 warns about and section 7.4 explains
 	     the driver's answer to.
-	[  ] Acceleration, when section 8 exists, with screen0::acceleration
-	     set to diagnostic and every operation compared against the software
-	     path pixel for pixel.
+	[x ] Acceleration: the GeoTach check pictures with the engine are the
+	     same as with the software path (sections 8.4 and 11.2).
 
 9.2 On a real Trio64 card
 --------------------------------------------------------------------------------
@@ -1465,7 +1521,9 @@ focus, so interactive testing has to leave the window alone between moves.
   - VGA16 reads wrong pixels back on a scan line that crosses a 64 KiB window
     boundary (GrGetBitmap, seen as GeoTach dumps at 640x480 and 1280x1024).
     The screen is right.  The old VGA16 does the same; it is not fixed.
-  - The engine does solid fills and screen copies only (section 8.3).
+  - The engine does solid fills, screen copies, 1-pixel solid lines and
+    colour expansions (sections 8.3 and 8.8).  Colour bitmaps, dithers
+    and wide lines stay in software.
   - On a 86C911/924 the engine works only in modes with pitch 1024.  The
     Orchid 911 BIOS sets 800x600 with pitch 800, so it gets no engine there.
   - The engine speed is measured on one real card only, the SPEA Mercury
@@ -1587,17 +1645,25 @@ set in the middle of a copy, so DF is the likely cause.
 
 11.5 Speed (GeoTach, NC, 1024x768x64K, test size C, overall RPM / C16)
 
+86Box 6.0, 2026-12-30, the kernel of the test system, the drivers and
+GeoTach of the same tree.  "old VGA16" is the VGA16 of the test system,
+without the window cache and without the 5:6:5 fix of the mode search.
+
 	card		machine		old VGA16  VGA16+cache  S316
-	trio64		486DX2-66 VLB	27.1	   29.3		49.3
-	868		Pentium 100 PCI	43.5	   47.9		96.8
-	trio64v2	Pentium 100 PCI	-	   -		92.0
-	928pci		Pentium 100 PCI	46.3	   54.3		97-120
+	trio64		486DX2-66 VLB	21.6	   23.0		50.3
+	868		Pentium 100 PCI	37.5	   41.6		114.9
+	trio64v2	Pentium 100 PCI	42.6	   45.7		118.8
+	928pci		Pentium 100 PCI	39.1	   45.5		157.0
 
-The 928pci numbers vary by up to a factor of 2 per test between runs in
-86Box; the others vary by a few percent.  S3 in 256 colours on the same
-card takes 10-20% less time than S316 (the RPM of the two depths are not
-comparable: C8 and C16 have different reference values).
+Repeated runs: 868 VGA16+cache 41.3, 41.3 and 41.6, S316 121.5 and
+114.9; 928pci S316 157.0 and 156.4.  The check pictures of the three
+drivers are the same on each card, except the clock.  On 2026-12-29,
+S3 in 256 colours took 10-20% less time than S316 on the same card.  The
+RPM of the two depths are not comparable: C8 and C16 have different
+reference values.
 
-GeoTach before 2026-12-30 scaled 16-bit modes as 24-bit ones (C24),
-and gave RPM values 1.5 times too high; the values here are corrected
-to C16 (two thirds of the measured ones).
+The RPM depends on the kernel.  The values of 2026-12-29 (for example
+868: 43.5, 47.9 and 96.8) were measured with the test kernel of the
+optimisation campaign and the drivers of that day: compare only values
+of one table.  GeoTach before 2026-12-30 scaled 16-bit modes as 24-bit
+ones (C24), and gave RPM values 1.5 times too high.

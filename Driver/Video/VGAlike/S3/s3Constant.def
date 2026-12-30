@@ -639,15 +639,15 @@ S3EngineOps		end
 ;----------------------------------------------------------------------------
 
 S3Capability		record
-    S3CAP_CHIP:1,		; CR30 (and CR2E) said Trio64 or 86C928
+    S3CAP_CHIP:1,		; S3IdentifyChip knows the chip, and its
+				; cursor can be used in this mode
     S3CAP_REGS:1,		; the register locks answered as S3 locks do
     S3CAP_ENHANCED:1,		; Enhanced mode is on, so CR45 can do anything
     S3CAP_MEMORY:1,		; the reserved video RAM blocks fit
     S3CAP_CURSOR:1,		; the hardware cursor is programmed and usable
-    S3CAP_ENGINE:1,		; the 2D engine passed its tests.  Nothing
-				; sets it: there is no engine code and no test
-				; for one, and s3AccelMode alone cannot set it
-				; (see the acceleration policy above)
+    S3CAP_ENGINE:1,		; the 2D engine passed the test in
+				; S3EngineSetup; s3AccelMode alone cannot set
+				; it (see the acceleration policy above)
     :10
 S3Capability		end
 
