@@ -62,6 +62,7 @@ include	initfile.def
 ;---------------------------------------------------------------------
 
 include s3Constant.def
+ACC_VIRTUAL		=	TRUE		; vga8Pointer.asm: s3Virtual.asm
 include vidcomConstant.def
 
 include vga8Macro.def
@@ -125,6 +126,7 @@ include vga8Pointer.asm			; pointer support, with the S3 hooks
 include	s3HW.asm			; S3 registers, chip check, cursor
 include	s3Pointer.asm			; hardware cursor
 include	s3Engine.asm			; 2D engine: fills and BitBLTs
+include	s3Virtual.asm			; a screen larger than the mode
 include	vga8EscTab.asm			; escape code jump table
 include vga8Palette.asm			; color palette table
 include vga8Dither.asm			; dither generation tables

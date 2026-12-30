@@ -250,7 +250,7 @@ haveLimit:
 haveLines:
 		dec	ax
 		mov	cs:[s3EngLastLine], ax
-		cmp	ax, cs:[modeInfo].VMI_Yres	; no invisible line ?
+		cmp	ax, cs:[DriverTable].VDI_pageH	; no invisible line ?
 		LONG jb	refuse
 
 		call	S3EngWait

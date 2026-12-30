@@ -841,7 +841,7 @@ S3CheckMemory	proc	near
 		; is where the cursor map goes.
 
 		mov	ax, cs:[modeInfo].VMI_scanSize	; bytes per scan
-		mul	cs:[modeInfo].VMI_Yres		; dxax = visible bytes
+		mul	cs:[DriverTable].VDI_pageH	; dxax = bytes of the screen
 		add	ax, S3_RESERVED_ALIGN-1		; round up
 		adc	dx, 0
 		and	ax, not (S3_RESERVED_ALIGN-1)

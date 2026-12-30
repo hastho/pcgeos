@@ -215,6 +215,9 @@ noXOR:
 	pop	ds:[cursorY]
 	pop	ds:[cursorX]
 
+ifdef	ACC_VIRTUAL
+	call	S3VirtFollow
+endif
 	call	DrawCursor
 	jmp	common
 
@@ -224,6 +227,9 @@ AfterCursorRedrawn:
 
 	mov	ds:[cursorX],ax
 	mov	ds:[cursorY],bx
+ifdef	ACC_VIRTUAL
+	call	S3VirtFollow
+endif
 
 common:
 ;	cmp	cs:[suCount], 0			; any active save under areas?

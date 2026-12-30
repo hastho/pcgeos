@@ -102,6 +102,17 @@ s3ScratchLow	word	?	; 2D engine scratch block, reserved, unused now
 s3ScratchHigh	word	?
 
 ;----------------------------------------------------------------------------
+;	Virtual screen (s3Virtual.asm)
+;----------------------------------------------------------------------------
+
+virtOn		byte	?	; nonzero: the screen is larger than the mode
+virtX		word	?	; first visible pixel and line; 0 without a
+virtY		word	?	;  virtual screen
+virtAlign	word	?	; virtX is a multiple of this
+virtWidth	word	?	; size that the ini file asks for
+virtHeight	word	?
+
+;----------------------------------------------------------------------------
 ;	Hardware cursor state
 ;----------------------------------------------------------------------------
 

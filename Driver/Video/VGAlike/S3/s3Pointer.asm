@@ -480,7 +480,8 @@ S3PtrWantState	proc	near
 		mov	al, cs:[cursorHotX]
 		cbw
 		mov	bx, cs:[cursorX]
-		sub	bx, ax
+		sub	bx, cs:[virtX]		; the hardware counts from the
+		sub	bx, ax			;  first visible pixel
 		jns	placedX
 		neg	bx
 		mov	cl, bl
@@ -493,6 +494,7 @@ placedX:
 		mov	al, cs:[cursorHotY]
 		cbw
 		mov	dx, cs:[cursorY]
+		sub	dx, cs:[virtY]
 		sub	dx, ax
 		jns	placedY
 		neg	dx

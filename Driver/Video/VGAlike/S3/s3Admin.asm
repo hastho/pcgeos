@@ -114,6 +114,9 @@ VidSetAcc	proc	near
 	; --- the mode, and everything the 8-bit VESA driver does with it
 
 	call	VidSetVESA
+ifdef	ACC_VIRTUAL
+	call	S3VirtSetMode
+endif
 
 	; --- screen0::hardwareCursor, off unless the ini file says
 	; otherwise.  The 86C928 path programs a Bt485 RAMDAC, and a 928 card
@@ -203,10 +206,113 @@ accelDone:
 
 	; --- the S3 hardware for the mode we now have
 
+ifdef	ACC_VIRTUAL
+	call	far ptr S3VirtStart
+endif
 	call	far ptr S3Setup
 
 	.leave
 	ret
 VidSetAcc	endp
+
+ifdef	ACC_VIRTUAL
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		S3VirtSetMode
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Make the screen larger than the video mode, if the ini file
+		asks for it and the card can do it.
+
+CALLED BY:	INTERNAL
+		VidSetAcc, after VidSetVESA
+
+PASS:		ss:[modeInfo], ss:[vesaInfo] and ss:[DriverTable] for the mode
+
+RETURN:		ss:[virtOn]
+		ss:[DriverTable], ss:[modeInfo].VMI_scanSize changed
+
+DESTROYED:	nothing
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+s3VirtWidthKey	char	"virtualWidth",0
+s3VirtHeightKey	char	"virtualHeight",0
+
+VIRT_MAX_WIDTH	=	1280			; the buffers of the driver
+VIRT_MAX_HEIGHT	=	1024
+
+S3VirtSetMode	proc	near
+	uses	ax, bx, cx, dx, si, di, ds, es
+	.enter
+
+	clr	ax
+	mov	ss:[virtOn], al
+	mov	ss:[virtX], ax
+	mov	ss:[virtY], ax
+
+	segmov	ds, cs, cx
+	mov	si, offset s3IniCategory
+	mov	dx, offset s3VirtWidthKey
+	call	InitFileReadInteger
+	LONG jc	done
+	mov	ss:[virtWidth], ax
+	mov	cx, cs
+	mov	dx, offset s3VirtHeightKey
+	call	InitFileReadInteger
+	LONG jc	done
+	mov	ss:[virtHeight], ax
+
+	; at least the size of the mode, and larger in one direction
+
+	mov	bx, ss:[virtWidth]
+	cmp	bx, ss:[DriverTable].VDI_pageW
+	LONG jb	done
+	ja	larger
+	cmp	ax, ss:[DriverTable].VDI_pageH
+	LONG je	done
+larger:
+	cmp	ax, ss:[DriverTable].VDI_pageH
+	LONG jb	done
+	cmp	ax, VIRT_MAX_HEIGHT
+	LONG ja	done
+
+	; only widths that every engine knows
+
+	cmp	bx, ss:[DriverTable].VDI_pageW
+	je	widthOK
+	cmp	bx, 800
+	je	widthOK
+	cmp	bx, 1024
+	je	widthOK
+	cmp	bx, VIRT_MAX_WIDTH
+	LONG jne done
+widthOK:
+	; the screen, a line for the test of the engine, and the blocks of
+	; S3CheckMemory must fit into the video memory
+
+	inc	ax
+	mul	bx				; dxax = bytes
+	add	ax, S3_CURSOR_MAP_SIZE + S3_SCRATCH_SIZE + S3_RESERVED_ALIGN
+	adc	dx, 0
+	cmp	dx, {word} ss:[vesaInfo+VESA_TOTAL_MEM]	; 64 KiB blocks
+	jae	done				; also if it is not known
+
+	call	far ptr S3VirtCheck		; makes the lines longer
+	jc	done
+
+	mov	ax, ss:[virtWidth]
+	mov	ss:[modeInfo].VMI_scanSize, ax
+	mov	ss:[DriverTable].VDI_bpScan, ax
+	mov	ss:[DriverTable].VDI_pageW, ax
+	mov	ax, ss:[virtHeight]
+	mov	ss:[DriverTable].VDI_pageH, ax
+	mov	ss:[DriverTable].VDI_displayType, SVGA8_DISPLAY_TYPE
+	mov	ss:[virtOn], 1
+done:
+	.leave
+	ret
+S3VirtSetMode	endp
+
+endif	; ACC_VIRTUAL
 
 VidEnds		Misc

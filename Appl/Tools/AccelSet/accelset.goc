@@ -12,6 +12,8 @@
  *	    vertRefresh = 50-90		refresh rates of the monitor, Hz
  *	    acceleration = true		drawing engine of the card
  *	    hardwareCursor = false	mouse pointer of the card
+ *	    virtualWidth = 1024		a screen larger than the video mode;
+ *	    virtualHeight = 768		only the S3 driver, 256 colors
  *	    monitorStandby = 10		minutes without input, 0 = never;
  *	    monitorSuspend = 20		read by the Monitor Power program
  *	    monitorOff = 30
@@ -47,6 +49,8 @@
 #define INI_VERT	"vertRefresh"
 #define INI_ACCEL	"acceleration"
 #define INI_CURSOR	"hardwareCursor"
+#define INI_VIRT_WIDTH	"virtualWidth"
+#define INI_VIRT_HEIGHT	"virtualHeight"
 #define INI_STANDBY	"monitorStandby"
 #define INI_SUSPEND	"monitorSuspend"
 #define INI_OFF		"monitorOff"
@@ -80,6 +84,7 @@
 /* options in ASAccelGroup */
 #define AO_ENGINE	0x01
 #define AO_CURSOR	0x02
+#define AO_VIRTUAL	0x04		/* not in the group: ASVirtList */
 
 /* monitor types: index in monitors[] */
 #define MON_NONE	0
@@ -104,12 +109,20 @@ static const MonitorType monitors[MON_CUSTOM] = {
     { "30-65",	"50-76" }		/* 1280x1024, 60 Hz */
 };
 
+/* sizes of the virtual desktop: index in virtSizes[] */
+#define VIRT_NONE	0
+#define VIRT_SIZES	4
+static const word virtSizes[VIRT_SIZES][2] = {
+    { 0, 0 }, { 800, 600 }, { 1024, 768 }, { 1280, 1024 }
+};
+
 /* the power states of the monitor that the card has, 0 for none (asdriver.asm) */
 extern word _pascal ASPowerStates(void);
 
 /* the options as they were loaded, to see what the user changed */
 static word loadedOptions;
 static word loadedPicture;
+static word loadedVirt;
 
 @class ASProcessClass, GenProcessClass;
     @message void MSG_AS_MONITOR_TYPE(word type = cx);
@@ -133,6 +146,7 @@ static word loadedPicture;
 @chunk char ASInUse[] = "In use now: ";
 @chunk char ASColors[] = " colors";
 @chunk char ASNotSet[] = " (not the mode set above)";
+@chunk char ASVirtual[] = " (virtual desktop)";
 @end ASStrings
 
 @include "Art/asIcon.goh"
@@ -151,7 +165,7 @@ static word loadedPicture;
 @start Interface;
 @object GenPrimaryClass ASPrimary = {
     GI_comp = @ASDevice, @ASRunning, @ASMonitorBox, @ASAccelGroup,
-	      @ASPowerBox, @ASSaverList, @ASNote, @ASButtons;
+	      @ASVirtList, @ASPowerBox, @ASSaverList, @ASNote, @ASButtons;
     HINT_SIZE_WINDOW_AS_DESIRED;
     HINT_ORIENT_CHILDREN_VERTICALLY;
     HINT_LEFT_JUSTIFY_CHILDREN;
@@ -241,6 +255,29 @@ static word loadedPicture;
 @object GenBooleanClass ASCursor = {
     GI_visMoniker = 'p', "Mouse pointer from the graphics card";
     GBI_identifier = AO_CURSOR;
+}
+
+@object GenItemGroupClass ASVirtList = {
+    GI_comp = @ASVirt0, @ASVirt1, @ASVirt2, @ASVirt3;
+    GIGI_selection = VIRT_NONE;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass ASVirt0 = {
+    GI_visMoniker = "Virtual desktop: off";
+    GII_identifier = VIRT_NONE;
+}
+@object GenItemClass ASVirt1 = {
+    GI_visMoniker = "Virtual desktop: 800 x 600";
+    GII_identifier = 1;
+}
+@object GenItemClass ASVirt2 = {
+    GI_visMoniker = "Virtual desktop: 1024 x 768";
+    GII_identifier = 2;
+}
+@object GenItemClass ASVirt3 = {
+    GI_visMoniker = "Virtual desktop: 1280 x 1024";
+    GII_identifier = 3;
 }
 
 @object GenInteractionClass ASPowerBox = {
@@ -425,6 +462,9 @@ static void SetRates(const char *horiz, const char *vert)
  */
 static word DriverOptions(const char *driver)
 {
+    if (strncmp(driver, "s3", 2) == 0 && strncmp(driver, "s316", 4) != 0) {
+	return AO_ENGINE | AO_CURSOR | AO_VIRTUAL;
+    }
     if (strncmp(driver, "s3", 2) == 0 || strncmp(driver, "m64", 3) == 0
 	    || strncmp(driver, "m3216", 5) == 0) {
 	return AO_ENGINE | AO_CURSOR;
@@ -555,6 +595,52 @@ static void SaveSaver(void)
     }
 }
 
+static word ReadInteger(const char *key)
+{
+    word n = 0;
+
+    return InitFileReadInteger(INI_SCREEN, key, &n) ? 0 : n;
+}
+
+/* a size that is not in the list shows as Off, and stays in the ini file
+   until the user chooses another one */
+static void LoadVirtual(Boolean enable)
+{
+    word width = ReadInteger(INI_VIRT_WIDTH);
+    word height = ReadInteger(INI_VIRT_HEIGHT);
+    word i;
+
+    loadedVirt = VIRT_NONE;
+    for (i = 1; i < VIRT_SIZES; i++) {
+	if (virtSizes[i][0] == width && virtSizes[i][1] == height) {
+	    loadedVirt = i;
+	}
+    }
+    @call ASVirtList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
+						loadedVirt, FALSE);
+    if (enable) {
+	@call ASVirtList::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+	@call ASVirtList::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+}
+
+static void SaveVirtual(void)
+{
+    word virt = @call ASVirtList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+
+    if (virt == loadedVirt || virt >= VIRT_SIZES) {
+	return;
+    }
+    if (virt == VIRT_NONE) {
+	InitFileDeleteEntry(INI_SCREEN, INI_VIRT_WIDTH);
+	InitFileDeleteEntry(INI_SCREEN, INI_VIRT_HEIGHT);
+    } else {
+	InitFileWriteInteger(INI_SCREEN, INI_VIRT_WIDTH, virtSizes[virt][0]);
+	InitFileWriteInteger(INI_SCREEN, INI_VIRT_HEIGHT, virtSizes[virt][1]);
+    }
+}
+
 /* read a decimal number; returns the text after it */
 static const char *ReadNumber(const char *s, word *n)
 {
@@ -648,7 +734,14 @@ static void ShowRunning(const char *device)
     AddString(text, @ASColors);
     if (DeviceMode(device, &setWidth, &setHeight, &setBits)
 	    && (setWidth != width || setHeight != height || setBits != bits)) {
-	AddString(text, @ASNotSet);
+	/* a screen that is larger than the mode is the virtual desktop */
+	if (setBits == bits && width >= setWidth && height >= setHeight
+		&& width == ReadInteger(INI_VIRT_WIDTH)
+		&& height == ReadInteger(INI_VIRT_HEIGHT)) {
+	    AddString(text, @ASVirtual);
+	} else {
+	    AddString(text, @ASNotSet);
+	}
     }
     @call ASRunning::MSG_GEN_REPLACE_VIS_MONIKER_TEXT(text, VUM_NOW);
 }
@@ -684,6 +777,7 @@ static void LoadSettings(void)
     if (!InitFileReadBoolean(INI_SCREEN, INI_CURSOR, &b) && b) {
 	state |= AO_CURSOR;
     }
+    LoadVirtual((options & AO_VIRTUAL) != 0);
     loadedOptions = state & options;
     @call ASAccelGroup::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(
 							loadedOptions, 0);
@@ -760,6 +854,7 @@ static Boolean SaveSettings(void)
 	InitFileWriteBoolean(INI_SCREEN, INI_CURSOR,
 				(state & AO_CURSOR) ? TRUE : FALSE);
     }
+    SaveVirtual();
     SavePower();
     SaveSaver();
     InitFileCommit();
