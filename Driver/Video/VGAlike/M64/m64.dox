@@ -27,8 +27,8 @@ window, as with VGA8.  The engine draws:
 	(AccDrawSpecialRect)
 	lines of monochrome bitmaps (AccMonoScan)
 
-On the chips with an internal RAMDAC the driver can use the hardware cursor
-(section 6.2); the default is the VGA8 software pointer.
+The driver can use the hardware cursor (section 6.2); the default is the
+VGA8 software pointer.
 
 Chips: every chip with the Mach64 engine and a VESA BIOS: Mach64 GX, CX, CT,
 ET, VT, GT (3D Rage), Rage II, Rage Pro, Rage LT, Rage XL/XC.  The engine
@@ -258,10 +258,14 @@ true, linked to the pointer code by AccPtrShapeChanged, AccPtrHwDraw and
 AccPtrHwErase, as in S3 and M32.  No real Mach64 has run it yet, so it is
 off by default.
 
-- Chips: CT, ET, VT, GT and later, which have the RAMDAC on the chip.  The
-  GX and CX (CONFIG_CHIP_ID 00D7h, 0057h) have an external RAMDAC (ATI68860
-  and others) with the cursor colours in the RAMDAC; they keep the software
-  pointer.
+- Chips: all.  CT, ET, VT, GT and later have the RAMDAC on the chip.  The
+  GX and CX (CONFIG_CHIP_ID 00D7h, 0057h) have an external RAMDAC, whose
+  type is CONFIG_STAT0 bits 11-9 [XF mach64.c].  As in XFree86: type 5
+  (ATI68860) takes the cursor colours in the RAMDAC (DAC_CNTL bits 1-0 =
+  1, then DAC_REGS index 0 and 1, red, green, blue; 0FFh is white with a
+  6-bit and an 8-bit DAC); type 1 (IBM RGB514) has a cursor of its own,
+  which the driver does not program, so it keeps the software pointer;
+  the other types take CUR_CLR0/1.
 - The map is 64 x 64 pixels, 2 bits a pixel, 16 bytes a line: 00 colour 0,
   01 colour 1, 10 transparent, 11 the screen inverted, the first pixel of a
   word in bits 1-0 [XF mach64curs.c, 86Box].  The shape starts at column 0.
@@ -283,7 +287,8 @@ off by default.
   it does not stay on in text mode.
 
 A test build with a red colour 1 showed a red pointer on the 86Box CT in
-256 and 64K colours: the hardware draws it.
+256 and 64K colours, and one with a red colour 1 in the RAMDAC a red
+pointer on the 86Box GX (ATI68860): the hardware draws it.
 
 86Box, GeoTach, EC system, overall RPM, check picture the same as without
 the cursor except the clock:
@@ -291,7 +296,7 @@ the cursor except the clock:
 	card, mode			cursor off	cursor on
 	CT, 1024x768 64K colours	102.29		104.50, 101.78
 	CT, 1024x768 256 colours	39.65 (6)	36.17
-	GX, 640x480 256 colours		9.35 (6)	9.61 (software pointer)
+	GX, 640x480 256 colours		9.35 (6)	9.12 (ATI68860)
 
 The differences are the run-to-run variance of "word processing" (2.15
 to 2.98 s on the CT in 64K colours, with or without the cursor).  The
@@ -304,7 +309,8 @@ move the mouse of 86Box.
 ===============================================================================
 
 - The hardware cursor on a real card, and at the left and top edges.
-- The hardware cursor on the GX and CX (cursor colours in the RAMDAC).
+- The hardware cursor with an IBM RGB514 RAMDAC (GX, CX): it has a cursor
+  of its own; the driver keeps the software pointer there.
 - Bank switching through MEM_VGA_WP_SEL/RP_SEL directly, instead of the
   VESA BIOS call in VESASetBank: tried in 12/2026 and removed again.  A
   hook in VESASetBank called AccSetBank, which wrote both 32 KiB pages of

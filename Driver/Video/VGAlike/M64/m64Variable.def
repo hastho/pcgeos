@@ -54,6 +54,7 @@ m64LastX	word	?	; the cursor registers last written
 m64LastY	word	?
 m64LastSkip	word	?	; columns skipped (low), lines skipped (high)
 m64LastEnable	byte	?	; 1 shown, 0 off, 0FFh unknown
+m64DacType	byte	?	; RAMDAC of a GX or CX, M64_DAC_ value
 m64Pitch	word	?	; bytes in a line
 m64LastLine	word	?	; last line of video RAM the engine may use
 m64LineBatch	byte	?	; nonzero: AccPolyline draws a batch of lines

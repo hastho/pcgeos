@@ -14,6 +14,7 @@ ROUTINES:
 	M64PtrSetup		set the hardware cursor up after a mode set
 	M64PtrOff		switch the hardware cursor off
 	M64PtrOut		write a cursor register
+	M64PtrDacColors		set the cursor colours of an ATI68860 RAMDAC
 	M64PtrLoadMap		write the cursor map into video RAM
 	M64PtrUpdate		place the cursor or switch it off
 	AccPtrShapeChanged	the application has set a new pointer shape
@@ -26,8 +27,8 @@ REVISION HISTORY:
 	cx	12/2026		Initial revision
 
 DESCRIPTION:
-	The hardware cursor of the Mach64 chips with an internal RAMDAC
-	(CT, ET, VT, GT and later), linked to the VGA8 or VGA16 pointer as
+	The hardware cursor of the Mach64 chips, linked to the VGA8 or VGA16
+	pointer as
 	the S3 and Mach32 cursors are: the pointer code keeps the position,
 	hot spot and nesting bookkeeping and builds the pointer buffers, and
 	calls this file instead of drawing into video RAM while
@@ -42,8 +43,10 @@ DESCRIPTION:
 
 	The cursor registers are written through I/O, so the cursor does
 	not need the register window of the engine.  The GX and CX have an
-	external RAMDAC (ATI68860 and others) with the cursor colours in the
-	RAMDAC: they keep the software pointer.
+	external RAMDAC, as XFree86 handles it: with an ATI68860 the cursor
+	colours are in the RAMDAC, an IBM RGB514 has a cursor of its own
+	and keeps the software pointer here, and the others take the
+	colours from CUR_CLR0/1 as the later chips do.
 
 	screen0::atiHardwareCursor = true switches the hardware cursor on;
 	the default is the software pointer.
@@ -82,6 +85,11 @@ PSEUDO CODE/STRATEGY:
 		green and blue, bits 7-0 the colour index of 256-colour
 		modes [XF], 0Fh = white in the PC/GEOS palette.
 
+		GX and CX: the RAMDAC type is CONFIG_STAT0 bits 11-9 [XF
+		mach64.c].  Type 1 (IBM RGB514) has its own cursor, which
+		this driver does not program; type 5 (ATI68860) takes the
+		cursor colours in the RAMDAC (M64PtrDacColors).
+
 REVISION HISTORY:
 	Name	Date		Description
 	----	----		-----------
@@ -96,10 +104,22 @@ M64PtrSetup	proc	near
 		LONG jz	done
 		tst	cs:[m64Found]
 		LONG jz	done
+		mov	cs:[m64DacType], M64_DAC_INTERNAL
 		cmp	cs:[m64ChipId], M64_CHIP_GX	; external RAMDAC
-		LONG je	done
+		je	external
 		cmp	cs:[m64ChipId], M64_CHIP_CX
+		jne	internal
+external:
+		mov	ax, M64_SIO_CONFIG_STAT0 or (M64_BIO_CONFIG_STAT0 shl 8)
+		call	M64PortOf
+		in	ax, dx
+		mov	cl, 9
+		shr	ax, cl
+		andnf	al, 7				; CFG_INIT_DAC_TYPE
+		cmp	al, M64_DAC_IBMRGB514		; a cursor of its own
 		LONG je	done
+		mov	cs:[m64DacType], al
+internal:
 		call	M64PtrOff
 		cmp	cs:[modeInfo].VMI_winGran, 64
 		LONG jne done
@@ -151,6 +171,10 @@ fits:
 		mov	bx, M64_SIO_CUR_CLR1 or (M64_BIO_CUR_CLR1 shl 8)
 		mov	eax, M64_CURSOR_WHITE
 		call	M64PtrOut
+		cmp	cs:[m64DacType], M64_DAC_ATI68860
+		jne	colorsSet
+		call	M64PtrDacColors
+colorsSet:
 		mov	cs:[accCursorUsable], 1
 		tst	cs:[m64MapValid]
 		jz	done
@@ -188,6 +212,43 @@ M64PtrOut	proc	near
 		pop	dx
 		ret
 M64PtrOut	endp
+
+	; M64PtrDacColors: the cursor colours of an ATI68860 [XF
+	; mach64RecolorCursor]: DAC_CNTL bits 1-0 = 1 select the cursor
+	; colour registers at DAC_REGS, index 0 colour 0 and index 1 colour
+	; 1, red, green and blue.  0FFh is white with a 6-bit and an 8-bit
+	; DAC.  DAC_CNTL is put back.  Destroys nothing.
+M64PtrDacColors	proc	near
+		uses	ax, bx, cx, dx, si
+		.enter
+		mov	ax, M64_SIO_DAC_CNTL or (M64_BIO_DAC_CNTL shl 8)
+		call	M64PortOf
+		mov	si, dx				; si = DAC_CNTL
+		in	al, dx
+		mov	bl, al				; the old bits 7-0
+		andnf	al, not M64_DAC_EXT_SEL_MASK
+		ornf	al, M64_DAC_EXT_SEL_RS2
+		out	dx, al
+		mov	ax, M64_SIO_DAC_REGS or (M64_BIO_DAC_REGS shl 8)
+		call	M64PortOf
+		clr	al
+		out	dx, al				; index 0
+		inc	dx				; the data port
+		mov	cx, 3
+black:
+		out	dx, al				; colour 0: 0, 0, 0
+		loop	black
+		mov	al, 0xff
+		mov	cx, 3
+white:
+		out	dx, al				; colour 1: white
+		loop	white
+		mov	dx, si
+		mov	al, bl
+		out	dx, al
+		.leave
+		ret
+M64PtrDacColors	endp
 
 M64PtrOff	proc	near
 		uses	eax, dx
