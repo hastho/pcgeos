@@ -16,6 +16,10 @@
  *	    monitorSuspend = 20		read by the Monitor Power program
  *	    monitorOff = 30
  *
+ *	    [geoaccel]
+ *	    lastWordsPicture = false	what the GeoAccelerator screen saver
+ *					shows; it reads this when it starts
+ *
  *	The driver refuses a video mode outside the monitor limits, and GEOS
  *	starts with the plain VGA driver.  The window must therefore fit on
  *	a 640x480 screen with 16 colors: that is where the user comes to
@@ -30,6 +34,7 @@
 @include <stdapp.goh>
 #include <initfile.h>
 #include <system.h>
+#include <file.h>
 #include <Ansi/string.h>
 
 /* GEOS ignores spaces in section names: this is also [screen 0] */
@@ -43,6 +48,12 @@
 #define INI_STANDBY	"monitorStandby"
 #define INI_SUSPEND	"monitorSuspend"
 #define INI_OFF		"monitorOff"
+
+/* the GeoAccelerator screen saver */
+#define INI_SAVER	"geoaccel"
+#define INI_PICTURE	"lastWordsPicture"
+#define LW_FILE		"LastWords Graphics File"
+#define LW_TOKEN	"LWDS"
 
 /* where GEOS keeps the list of programs to start */
 #define INI_UI		"ui"
@@ -90,6 +101,7 @@ extern word _pascal ASPowerStates(void);
 
 /* the options as they were loaded, to see what the user changed */
 static word loadedOptions;
+static word loadedPicture;
 
 @class ASProcessClass, GenProcessClass;
     @message void MSG_AS_MONITOR_TYPE(word type = cx);
@@ -123,8 +135,8 @@ static word loadedOptions;
 
 @start Interface;
 @object GenPrimaryClass ASPrimary = {
-    GI_comp = @ASDevice, @ASMonitorBox, @ASAccelGroup, @ASPowerBox, @ASNote,
-	      @ASButtons;
+    GI_comp = @ASDevice, @ASMonitorBox, @ASAccelGroup, @ASPowerBox, @ASSaverList,
+	      @ASNote, @ASButtons;
     HINT_SIZE_WINDOW_AS_DESIRED;
     HINT_ORIENT_CHILDREN_VERTICALLY;
     HINT_LEFT_JUSTIFY_CHILDREN;
@@ -239,6 +251,24 @@ static word loadedOptions;
     GVLI_minimum = MakeWWFixed(0);
     GVLI_maximum = MakeWWFixed(MAX_MINUTES);
     GVLI_displayFormat = GVDF_INTEGER;
+}
+
+@object GenItemGroupClass ASSaverList = {
+    GI_visMoniker = "GeoAccelerator screen saver shows";
+    GI_comp = @ASSaverLogo, @ASSaverPicture;
+    GIGI_selection = FALSE;
+    HINT_DRAW_IN_BOX;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_PLACE_MONIKER_ABOVE;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+@object GenItemClass ASSaverLogo = {
+    GI_visMoniker = 'L', "Logo";
+    GII_identifier = FALSE;
+}
+@object GenItemClass ASSaverPicture = {
+    GI_visMoniker = 'W', "Last Words picture";
+    GII_identifier = TRUE;
 }
 
 @object GenGlyphClass ASNote = {
@@ -463,6 +493,51 @@ static void SavePower(void)
     SetAutostart(standby != 0 || suspend != 0 || off != 0);
 }
 
+/* has the user given Last Words a picture? */
+static Boolean HavePicture(void)
+{
+    GeodeToken	token;
+    Boolean	have;
+
+    FilePushDir();
+    FileSetStandardPath(SP_PRIVATE_DATA);
+    have = FileGetPathExtAttributes(LW_FILE, FEA_TOKEN, &token,
+						sizeof(token)) == 0
+	&& strncmp(token.GT_chars, LW_TOKEN, TOKEN_CHARS_LENGTH) == 0;
+    FilePopDir();
+    return have;
+}
+
+static Boolean ReadPicture(void)
+{
+    Boolean b = FALSE;
+
+    return !InitFileReadBoolean(INI_SAVER, INI_PICTURE, &b) && b;
+}
+
+static void LoadSaver(void)
+{
+    /* without a picture the saver shows the logo, whatever the key says */
+    if (HavePicture()) {
+	@call ASSaverPicture::MSG_GEN_SET_ENABLED(VUM_NOW);
+	loadedPicture = ReadPicture() ? TRUE : FALSE;
+    } else {
+	@call ASSaverPicture::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+	loadedPicture = FALSE;
+    }
+    @call ASSaverList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
+						loadedPicture, FALSE);
+}
+
+static void SaveSaver(void)
+{
+    word picture = @call ASSaverList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+
+    if (picture != loadedPicture) {
+	InitFileWriteBoolean(INI_SAVER, INI_PICTURE, picture);
+    }
+}
+
 static void LoadSettings(void)
 {
     char	horiz[RATE_LEN], vert[RATE_LEN], text[DEVICE_LEN];
@@ -509,6 +584,7 @@ static void LoadSettings(void)
     }
 
     LoadPower();
+    LoadSaver();
 
     ReadKey(INI_DEVICE, text, sizeof(text));
     if (text[0] == 0) {
@@ -569,6 +645,7 @@ static Boolean SaveSettings(void)
 				(state & AO_CURSOR) ? TRUE : FALSE);
     }
     SavePower();
+    SaveSaver();
     InitFileCommit();
     LoadSettings();
     return TRUE;

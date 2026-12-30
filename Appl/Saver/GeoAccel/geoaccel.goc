@@ -4,9 +4,13 @@
  * FILE:	geoaccel.goc
  *
  * DESCRIPTION:
- *	Screen saver: the logo of the pack glides over the screen.
+ *	Screen saver: the logo of the pack glides over the screen, or the
+ *	picture of the Last Words saver:
  *
- *	The logo is drawn once, inside a black border of GA_BORDER pixels.
+ *	    [geoaccel]
+ *	    lastWordsPicture = true
+ *
+ *	The picture is drawn once, inside a black border of GA_BORDER pixels.
  *	A step copies this block with GrBitBlt to its next place, which is
  *	never farther away than the border is wide.  So the border covers
  *	what is left of the old picture, and nothing has to be erased or
@@ -18,6 +22,11 @@
 @include <stdapp.goh>
 @include <saver.goh>
 #include <graphics.h>
+#include <gstring.h>
+#include <file.h>
+#include <vm.h>
+#include <initfile.h>
+#include <Ansi/string.h>
 #include <font.h>
 #include <fontID.h>
 #include <timer.h>
@@ -26,6 +35,29 @@
 #define GA_MAX_TICKS	4		/* a late step does not get longer */
 
 extern Boolean _pascal GAWaitRetrace(void);	/* garetrace.asm */
+
+/* Accelerator Settings writes this */
+#define INI_CATEGORY	"geoaccel"
+#define INI_PICTURE	"lastWordsPicture"
+
+/* the file in which Last Words keeps its picture, see lastwords.goh */
+#define LW_FILE		"LastWords Graphics File"
+#define LW_TOKEN	"LWDS"
+typedef struct {
+    word	LWGS_width;
+    word	LWGS_height;
+    word	LWGS_data;
+} LWGStringHeader;
+
+/* an open picture; its place and size in its own units */
+typedef struct {
+    VMFileHandle	P_file;
+    GStateHandle	P_gstring;
+    sword		P_left;
+    sword		P_top;
+    word		P_width;
+    word		P_height;
+} Picture;
 
 /* the logo in its own units, before scaling */
 #define LOGO_HEIGHT	80
@@ -181,6 +213,100 @@ static void DrawLogo(GStateHandle gs, sword x, sword y,
 }
 
 /***********************************************************************
+ *		The picture of Last Words
+ ***********************************************************************/
+
+static void ClosePicture(Picture *pic)
+{
+    GrDestroyGString(pic->P_gstring, NullHandle, GSKT_LEAVE_DATA);
+    VMClose(pic->P_file, FILE_NO_ERRORS);
+}
+
+/* returns FALSE if there is none, or nothing to see in it */
+static Boolean OpenPicture(Picture *pic)
+{
+    GeodeToken		token;
+    VMBlockHandle	map, data;
+    LWGStringHeader	*header;
+    MemHandle		mem;
+    Rectangle		b;
+
+    FilePushDir();
+    FileSetStandardPath(SP_PRIVATE_DATA);
+    pic->P_file = NullHandle;
+    if (FileGetPathExtAttributes(LW_FILE, FEA_TOKEN, &token,
+						sizeof(token)) == 0
+	    && strncmp(token.GT_chars, LW_TOKEN, TOKEN_CHARS_LENGTH) == 0) {
+	pic->P_file = VMOpen(LW_FILE, VMAF_FORCE_READ_ONLY, VMO_OPEN, 0);
+    }
+    FilePopDir();
+    if (pic->P_file == NullHandle) {
+	return FALSE;
+    }
+    data = NullHandle;
+    map = VMGetMapBlock(pic->P_file);
+    if (map != NullHandle) {
+	header = VMLock(pic->P_file, map, &mem);
+	data = header->LWGS_data;
+	VMUnlock(mem);
+    }
+    if (data == NullHandle) {
+	VMClose(pic->P_file, FILE_NO_ERRORS);
+	return FALSE;
+    }
+    pic->P_gstring = GrLoadGString(pic->P_file, GST_VMEM, data);
+    if (!GrGetGStringBounds(pic->P_gstring, NullHandle, 0, &b)
+	    || b.R_right <= b.R_left || b.R_bottom <= b.R_top) {
+	ClosePicture(pic);
+	return FALSE;
+    }
+    pic->P_left = b.R_left;
+    pic->P_top = b.R_top;
+    pic->P_width = b.R_right - b.R_left;
+    pic->P_height = b.R_bottom - b.R_top;
+    return TRUE;
+}
+
+/* A picture keeps its size, unless it needs more than 3/4 of the screen:
+   it must have room to move. */
+static WWFixedAsDWord PictureScale(const Picture *pic, word winWidth,
+				   word winHeight)
+{
+    WWFixedAsDWord	scale = MakeWWFixed(1), s;
+    word		maxWidth = winWidth - winWidth / 4;
+    word		maxHeight = winHeight - winHeight / 4;
+
+    if (pic->P_width > maxWidth) {
+	scale = ((dword) maxWidth << 16) / pic->P_width;
+    }
+    if (pic->P_height > maxHeight) {
+	s = ((dword) maxHeight << 16) / pic->P_height;
+	if (s < scale) {
+	    scale = s;
+	}
+    }
+    return scale;
+}
+
+/* width, height: on the screen */
+static void DrawPicture(GStateHandle gs, const Picture *pic, sword x, sword y,
+			word width, word height, WWFixedAsDWord scale)
+{
+    word	last;
+
+    GrSaveState(gs);
+    GrSetDefaultTransform(gs);
+    /* a wide line can go beyond the bounds, and would leave a trace */
+    GrSetClipRect(gs, PCT_REPLACE, x, y, x + width, y + height);
+    GrApplyTranslation(gs, MakeWWFixed(x), MakeWWFixed(y));
+    GrApplyScale(gs, scale, scale);
+    GrSetGStringPos(pic->P_gstring, GSSPT_BEGINNING, 0);
+    GrDrawGString(gs, pic->P_gstring, -pic->P_left, -pic->P_top,
+						GSRT_COMPLETE, &last);
+    GrRestoreState(gs);
+}
+
+/***********************************************************************
  *		GAApplicationClass
  ***********************************************************************/
 
@@ -197,10 +323,12 @@ static void StartTimer(optr oself)
     pself->GAI_timerID = id;
 }
 
-/* a window to save the screen with: draw the logo and start to move */
+/* a window to save the screen with: draw the picture and start to move */
 @method GAApplicationClass, MSG_SAVER_APP_SET_WIN
 {
     GStateHandle	gs;
+    Picture		pic;
+    Boolean		picture = FALSE;
     word		winWidth, winHeight, textWidth, logoWidth;
     WWFixedAsDWord	scale;
     dword		now;
@@ -214,18 +342,34 @@ static void StartTimer(optr oself)
     winWidth = pself->SAI_bounds.R_right - pself->SAI_bounds.R_left;
     winHeight = pself->SAI_bounds.R_bottom - pself->SAI_bounds.R_top;
 
-    /* the logo is half as wide as the screen */
-
-    GrSetDefaultTransform(gs);
-    SetLogoFont(gs);
-    textWidth = GrTextWidth(gs, logoText, 0);
-    logoWidth = TEXT_X + textWidth + TEXT_END;
-    scale = ((dword) winWidth << 15) / logoWidth;
-
-    pself->GAI_width = winWidth / 2 + 2 * GA_BORDER;
-    pself->GAI_height = (word) ((scale * LOGO_HEIGHT) >> 16)
+    InitFileReadBoolean(INI_CATEGORY, INI_PICTURE, &picture);
+    if (picture) {
+	picture = OpenPicture(&pic);
+    }
+    if (picture) {
+	scale = PictureScale(&pic, winWidth, winHeight);
+	pself = ObjDerefGen(oself);
+	pself->GAI_width = (word) ((scale * pic.P_width) >> 16)
 						+ 1 + 2 * GA_BORDER;
+	pself->GAI_height = (word) ((scale * pic.P_height) >> 16)
+						+ 1 + 2 * GA_BORDER;
+    } else {
+	/* the logo is half as wide as the screen */
+
+	GrSetDefaultTransform(gs);
+	SetLogoFont(gs);
+	textWidth = GrTextWidth(gs, logoText, 0);
+	logoWidth = TEXT_X + textWidth + TEXT_END;
+	scale = ((dword) winWidth << 15) / logoWidth;
+	pself = ObjDerefGen(oself);
+	pself->GAI_width = winWidth / 2 + 2 * GA_BORDER;
+	pself->GAI_height = (word) ((scale * LOGO_HEIGHT) >> 16)
+						+ 1 + 2 * GA_BORDER;
+    }
     if (pself->GAI_width >= winWidth || pself->GAI_height >= winHeight) {
+	if (picture) {
+	    ClosePicture(&pic);
+	}
 	return;				/* a tiny window: stay black */
     }
     pself->GAI_maxX = winWidth - pself->GAI_width;
@@ -237,8 +381,16 @@ static void StartTimer(optr oself)
     pself->GAI_dx = (now & 1) ? 2 : -2;
     pself->GAI_dy = (now & 2) ? 1 : -1;
 
-    DrawLogo(gs, pself->GAI_x + GA_BORDER, pself->GAI_y + GA_BORDER,
+    if (picture) {
+	DrawPicture(gs, &pic, pself->GAI_x + GA_BORDER,
+			pself->GAI_y + GA_BORDER,
+			pself->GAI_width - 2 * GA_BORDER,
+			pself->GAI_height - 2 * GA_BORDER, scale);
+	ClosePicture(&pic);
+    } else {
+	DrawLogo(gs, pself->GAI_x + GA_BORDER, pself->GAI_y + GA_BORDER,
 							scale, textWidth);
+    }
     pself = ObjDerefGen(oself);
     pself->GAI_drawn = TRUE;
     pself->GAI_lastTime = TimerGetCount();
