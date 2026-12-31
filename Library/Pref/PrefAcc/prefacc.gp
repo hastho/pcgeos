@@ -24,6 +24,7 @@ library	ansic
 
 resource Interface   ui-object read-only shared
 resource PAMonikers  lmem read-only shared
+resource PAHCMonikerResource lmem read-only shared
 resource PALCMonikerResource lmem read-only shared
 resource PALMMonikerResource lmem read-only shared
 resource PAStrings   lmem read-only shared

@@ -181,6 +181,10 @@ when GEOS starts again.  Restart GEOS now?";
 @start PAMonikers, data;
 @visMoniker PATextMoniker = "Accelerator";
 @visMoniker PAMonikerList = list {
+    @PATextMoniker, @PAHCMoniker, @PALCMoniker, @PALMMoniker
+}
+/* for GEOS 2.x and 3.x, see PAGetModuleInfo() */
+@visMoniker PAClassicMonikerList = list {
     @PATextMoniker, @PALCMoniker, @PALMMoniker
 }
 @end PAMonikers
@@ -211,6 +215,7 @@ when GEOS starts again.  Restart GEOS now?";
     GI_comp = @PAMonitorList, @PAHoriz, @PAVert;
     HINT_DRAW_IN_BOX;
     HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_CENTER_CHILDREN_ON_MONIKERS;	/* the fields in a column */
     HINT_LEFT_JUSTIFY_MONIKERS;
     HINT_EXPAND_WIDTH_TO_FIT_PARENT;
 }
@@ -346,6 +351,7 @@ when GEOS starts again.  Restart GEOS now?";
     GI_comp = @PAStandby, @PASuspend, @PAOff;
     HINT_DRAW_IN_BOX;
     HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_CENTER_CHILDREN_ON_MONIKERS;	/* the fields in a column */
     HINT_LEFT_JUSTIFY_MONIKERS;
     HINT_EXPAND_WIDTH_TO_FIT_PARENT;
 }
@@ -1035,6 +1041,20 @@ optr _export _pascal PAGetUI(void)
     return @PADialog;
 }
 
+/* Has this GEOS modules with icons for 256 colors? Before version 4 all of
+   them have the ones for 16 colors, and this module should look the same. */
+static Boolean NewIcons(void)
+{
+    ReleaseNumber	release;
+    GeodeHandle		kernel = GeodeFind("geos    ", GEODE_NAME_SIZE, 0, 0);
+
+    if (kernel == NullHandle) {
+	return FALSE;
+    }
+    GeodeGetInfo(kernel, GGIT_GEODE_RELEASE, &release);
+    return release.RN_major >= 4;
+}
+
 void _export _pascal PAGetModuleInfo(PrefModuleInfo *info)
 {
     /* the same users as for the Video module */
@@ -1042,7 +1062,8 @@ void _export _pascal PAGetModuleInfo(PrefModuleInfo *info)
     info->PMI_prohibitedFeatures = 0;
     info->PMI_minLevel = UIIL_INTRODUCTORY;
     info->PMI_maxLevel = UIIL_MAX_LEVEL;
-    info->PMI_monikerList = @PAMonikerList;
+    info->PMI_monikerList = NewIcons() ? @PAMonikerList
+						: @PAClassicMonikerList;
     info->PMI_monikerToken.GT_chars[0] = 'P';
     info->PMI_monikerToken.GT_chars[1] = 'A';
     info->PMI_monikerToken.GT_chars[2] = 'C';

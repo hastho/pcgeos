@@ -1,171 +1,225 @@
 #!/usr/bin/env python3
-"""mkicon.py - draw the icon of Accelerator Settings.
+"""mkicon.py - draw the icon of the Preferences module Accelerator.
 
     python3 mkicon.py [--preview FILE.png]
 
-Writes the monikers in four sizes (the smallest is for menus), each in colour (4 bit with mask) and
-mono:
-    asIcon.goh                      Accelerator Settings: the globe of the
-                                    pack on a monitor
-    Library/Pref/PrefAcc/Art/paIcon.goh
-                                    the same for the Preferences module
+Takes the icon of the Video module (frame and monitor) and puts the globe of
+the pack in the place of its color bars.  Writes paIcon.goh with the versions
+for 256 colors (own palette), 16 colors and mono.
 This file is output: change this script and run it again.
 """
 import math
 import os
+import re
 import sys
 
-from PIL import Image, ImageDraw
+HERE = os.path.dirname(os.path.abspath(__file__))
+VIDEO = os.path.join(HERE, '../../Prefvid/Art/mkrPrefVid.ui')
+W, H = 64, 40
 
 # The 16 standard GEOS colours (C_BLACK .. C_WHITE)
 PAL = [(0, 0, 0), (0, 0, 170), (0, 170, 0), (0, 170, 170), (170, 0, 0),
        (170, 0, 170), (170, 85, 0), (170, 170, 170), (85, 85, 85),
        (85, 85, 255), (85, 255, 85), (85, 255, 255), (255, 85, 85),
        (255, 85, 255), (255, 255, 85), (255, 255, 255)]
-BLACK, BLUE, GREEN, CYAN, RED, VIOLET, BROWN, LGRAY, DGRAY, LBLUE, \
-    LGREEN, LCYAN, LRED, LVIOLET, YELLOW, WHITE = range(16)
-NONE = 16			# transparent
+BLACK, BLUE, LBLUE, LCYAN = 0, 1, 9, 11
+BARS = {3, 5, 9, 10, 12, 14}		# colors of the bars, 16 colors
+FIRST_HC = 7				# and the first one in 256 colors
+NONE = None				# transparent
 
-SIZES = (('L', 'large', 64, 40), ('S', 'standard', 48, 30),
-         ('Y', 'tiny', 32, 20), ('T', 'tiny', 15, 15))
-
-
-def monitor(w, h, mono):
-    """An empty monitor; returns the image, the pen and the screen's box."""
-    im = Image.new('P', (w, h), NONE)
-    im.putpalette(sum(PAL, ()) + (255, 0, 255) * 240)
-    d = ImageDraw.Draw(im)
-    foot = max(3, h // 8)
-    bw = min(w, (h - foot) * 4 // 3 + 1)
-    x0 = (w - bw) // 2
-    x1, y1 = x0 + bw - 1, h - foot - 1
-    edge = 3 if h >= 30 else 2 if h >= 20 else 1
-    case = WHITE if mono else LGRAY
-    cx = w // 2
-    d.rectangle((cx - bw // 8, y1, cx + bw // 8, h - 2), fill=case,
-                outline=BLACK)
-    d.line((cx - bw // 4, h - 1, cx + bw // 4, h - 1), fill=BLACK)
-    d.rectangle((x0, 0, x1, y1), fill=case, outline=BLACK)
-    if not mono and edge > 1:
-        d.line((x0 + 1, 1, x1 - 1, 1), fill=WHITE)
-        d.line((x0 + 1, 1, x0 + 1, y1 - 1), fill=WHITE)
-    box = (x0 + edge, edge, x1 - edge, y1 - edge - (1 if h >= 30 else 0))
-    d.rectangle(box, fill=WHITE if mono else BLACK, outline=BLACK)
-    return im, d, (box[0] + 1, box[1] + 1, box[2] - 1, box[3] - 1)
+# globe, 256 colors: these replace the palette of the bars from FIRST_HC on
+GLOBE = [(8, 10, 28), (14, 34, 92), (22, 60, 150), (34, 92, 204),
+         (62, 132, 236), (110, 180, 250), (176, 222, 255), (24, 44, 120),
+         (48, 84, 190)]
 
 
-def settings_icon(w, h, mono):
-    im, d, (x0, y0, x1, y1) = monitor(w, h, mono)
-    r = (y1 - y0) // 2 - (1 if h >= 20 else 0)
-    cx, cy = x1 - r - 1, (y0 + y1) // 2
-    line = BLACK if mono else LCYAN
-    # streaks behind the globe, the middle one longest
-    step = max(2, r // 2)
-    short = 3 if h >= 20 else 1
-    for dy, cut in ((-step, short), (0, 0), (step, short)):
-        left = x0 + 1 + cut
-        d.line((left, cy + dy, cx, cy + dy), fill=BLACK if mono else LBLUE)
-        if not mono:
-            d.line((left, cy + dy, (left + cx - r) // 2, cy + dy), fill=BLUE)
-    d.ellipse((cx - r, cy - r, cx + r, cy + r),
-              fill=WHITE if mono else BLUE, outline=line)
-    d.line((cx - r, cy, cx + r, cy), fill=line)
-    if r >= 7:
-        q = r // 2
-        d.ellipse((cx - q, cy - r, cx + q, cy + r), outline=line)
-        e = round(math.sqrt(r * r - q * q))
-        d.line((cx - e, cy - q, cx + e, cy - q), fill=line)
-        d.line((cx - e, cy + q, cx + e, cy + q), fill=line)
+def read_moniker(name):
+    """rows of color numbers (None = transparent), palette"""
+    text = open(VIDEO, encoding='latin1').read()
+    text = text[text.index('visMoniker %s =' % name):]
+    text = text[text.index('Bitmap <'):text.index('GSEndString')]
+    data = text[text.index('\n'):]
+    pal = [tuple(int(v, 16) for v in m)
+           for m in re.findall(r'RGBValue < *0x(\w+), 0x(\w+), 0x(\w+)', data)]
+    if pal:
+        data = data[data.rindex('RGBValue'):].split('>', 1)[1]
+    data = [int(v, 16) for v in re.findall(r'0x(\w+)', data)]
+    if 'PACKBITS' in text:
+        src, data = data, []
+        while src:
+            n = src.pop(0)
+            if n < 128:
+                data += src[:n + 1]
+                del src[:n + 1]
+            elif n > 128:
+                data += [src.pop(0)] * (257 - n)
+    if 'BMF_MONO' in text:
+        rows = [[data[y * 8 + x // 8] >> (7 - x % 8) & 1 for x in range(W)]
+                for y in range(H)]
     else:
-        d.line((cx, cy - r, cx, cy + r), fill=line)
-    return im
+        rows = []
+        for y in range(H):
+            r = data[y * 40:y * 40 + 40]
+            rows.append([(r[8 + x // 2] >> (0 if x & 1 else 4) & 15)
+                         if r[x // 8] >> (7 - x % 8) & 1 else NONE
+                         for x in range(W)])
+    return rows, pal
 
 
-def rows_color(im, w, h):
-    out = []
-    for y in range(h):
-        px = [im.getpixel((x, y)) for x in range(w)]
-        px += [NONE] * (-w % 8)
-        row = [sum((px[x0 + i] != NONE) << (7 - i) for i in range(8))
-               for x0 in range(0, w, 8)]
-        px = [0 if p == NONE else p for p in px]
-        row += [px[x] << 4 | px[x + 1] for x in range(0, (w + 1) // 2 * 2, 2)]
-        out.append(row)
+def box(pixels):
+    xs, ys = [x for x, y in pixels], [y for x, y in pixels]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def draw_hc(rows, pal):
+    """shaded, with soft edges: samples in each pixel, then nearest color"""
+    pixels = [(x, y) for y in range(H) for x in range(W)
+              if rows[y][x] is not NONE and rows[y][x] >= FIRST_HC]
+    pal = pal[:FIRST_HC] + GLOBE
+    x0, y0, x1, y1 = box(pixels)
+    r = (y1 - y0 + 1) / 2 - 1.2
+    cx, cy = x1 + 1 - r - 1.5, (y0 + y1 + 1) / 2
+
+    def color(px, py):
+        dx, dy = (px - cx) / r, (py - cy) / r
+        d = math.hypot(dx, dy)
+        if d > 1:
+            # streaks behind the globe, brighter towards it
+            for sy, left in ((-0.62, 4.5), (-0.2, 1), (0.22, 2.5), (0.64, 6)):
+                if abs(dy - sy) < 0.5 / r and px < cx and px > x0 + left:
+                    t = (px - x0 - left) / (cx - r * 0.8 - x0 - left)
+                    return tuple(a + (b - a) * min(1, t) for a, b in
+                                 zip(GLOBE[1], GLOBE[5]))
+            return GLOBE[0]
+        z = math.sqrt(1 - d * d)
+        light = max(0, -0.45 * dx - 0.55 * dy + 0.7 * z)
+        base = [a + (b - a) * light for a, b in zip((12, 30, 100),
+                                                    (70, 145, 245))]
+        # meridians and parallels, thin in the picture
+        lon = abs(dx) / max(1e-6, math.sqrt(max(1e-6, 1 - dy * dy)))
+        w = 0.42 / r
+        line = (abs(dx) < w or abs(dy) < w or abs(abs(dy) - 0.52) < w
+                or abs(lon - 0.55) * math.sqrt(1 - dy * dy) < w or d > 1 - w)
+        if line:
+            k = 0.35 + 0.45 * light
+            base = [a + (b - a) * k for a, b in zip(base, (190, 230, 255))]
+        return tuple(base)
+
+    n = 6
+    for x, y in pixels:
+        c = [color(x + (i + .5) / n, y + (j + .5) / n)
+             for i in range(n) for j in range(n)]
+        c = [sum(v) / len(c) for v in zip(*c)]
+        rows[y][x] = min(range(FIRST_HC, 16), key=lambda i: sum(
+            (a - b) ** 2 for a, b in zip(pal[i], c)))
+    return rows, pal
+
+
+def draw_lines(pixels, mono):
+    """the globe with full colors; returns {(x, y): color}"""
+    x0, y0, x1, y1 = box(pixels)
+    r = (y1 - y0) // 2 - 1
+    cx, cy = x1 - r - 2, (y0 + y1) // 2
+    line, fill = (1, 0) if mono else (LCYAN, BLUE)
+    out = {p: 0 if mono else BLACK for p in pixels}
+
+    def put(x, y, c):
+        if (x, y) in out:
+            out[x, y] = c
+    for dy, cut in ((-(r // 2) - 1, 3), (0, 0), (r // 2 + 1, 3)):
+        for x in range(x0 + 1 + cut, cx):
+            put(x, cy + dy, line if mono else
+                BLUE if x < x0 + cut + 4 else LBLUE)
+    for y in range(-r, r + 1):
+        half = round(math.sqrt((r + .4) ** 2 - y * y))
+        for x in range(-half, half + 1):
+            put(cx + x, cy + y, fill)
+    for i in range(720):		# outline, one meridian on each side
+        a = math.radians(i / 2)
+        put(cx + round(r * math.cos(a)), cy + round(r * math.sin(a)), line)
+        put(cx + round(r * .5 * math.cos(a)), cy + round(r * math.sin(a)),
+            line)
+    for y in (-(r // 2) - 1, 0, r // 2 + 1):
+        half = round(math.sqrt(r * r - y * y))
+        for x in range(-half, half + 1):
+            put(cx + x, cy + y, line)
     return out
 
 
-def rows_mono(im, w, h):
-    return [[sum((x0 + i < w and im.getpixel((x0 + i, y)) == BLACK) << (7 - i)
-                 for i in range(8)) for x0 in range(0, w, 8)]
-            for y in range(h)]
+def icons():
+    lc, _ = read_moniker('PrefVidLCMoniker')
+    lm, _ = read_moniker('PrefVidLMMoniker')
+    hc, pal = draw_hc(*read_moniker('PrefVidHCMoniker'))
+    pixels = [(x, y) for y in range(H) for x in range(W) if lc[y][x] in BARS]
+    for (x, y), c in draw_lines(pixels, False).items():
+        lc[y][x] = c
+    # the screen has the same place in the mono version
+    for (x, y), c in draw_lines(pixels, True).items():
+        lm[y][x] = c
+    for y in range(11, 30):		# its dark corners
+        for x in range(20, 47):
+            if (x, y) not in pixels and lc[y][x] == 8:
+                lm[y][x] = 1
+    return ('HC', 'color8', hc, pal), ('LC', 'color4', lc, PAL), \
+        ('LM', 'gray1', lm, None)
 
 
-def moniker(prefix, draw, key, size, w, h, mono, goc):
-    im = draw(w, h, mono)
-    rows = rows_mono(im, w, h) if mono else rows_color(im, w, h)
-    name = '%s%s%sMoniker' % (prefix, key, 'M' if mono else 'C')
-    n = 6 + len(rows) * len(rows[0])
-    op = 'GSFillBitmapAtCP' if mono else 'GSDrawBitmapAtCP'
-    data = [row[i:i + 8] for row in rows for i in range(0, len(row), 8)]
-    data = [', '.join('0x%02x' % b for b in r) for r in data]
-    if goc:
-        kind = 'BMF_MONO' if mono else '(BMF_4BIT | BMT_MASK)'
-        body = ['%s(%d),' % (op, n), 'Bitmap (%d, %d, 0, %s),' % (w, h, kind)]
-        body += [r + ',' for r in data] + ['GSEndString()']
-        start, vis, end = '@start %s, data;', '@visMoniker %s = {', '@end %s;'
-    else:
-        kind = 'BMF_MONO' if mono else 'BMF_4BIT or mask BMT_MASK'
-        body = ['GSBeginString', '%s %d' % (op, n),
-                'Bitmap <%d,%d,0,%s>' % (w, h, kind)]
-        body += ['db\t' + r for r in data] + ['GSEndString']
-        start, vis, end = 'start %s, data;', 'visMoniker %s = {', 'end %s;'
-    res = name + 'Resource'
-    return '\n'.join([start % res, vis % name, '\tsize = %s;' % size,
-                      '\tstyle = %s;' % ('tool' if key == 'T' else 'icon'), '\taspectRatio = normal;',
-                      '\tcolor = %s;' % ('gray1' if mono else 'color4'),
-                      '\tcachedSize = %d, %d;' % (w, h), '\tgstring {'] +
+def moniker(key, color, rows, pal):
+    data = []
+    for row in rows:
+        if pal is None:
+            bits = row
+        else:
+            bits = [c is not NONE for c in row]
+        line = [sum(bool(bits[x + i]) << (7 - i) for i in range(8))
+                for x in range(0, W, 8)]
+        if pal is not None:
+            line += [(row[x] or 0) << 4 | (row[x + 1] or 0)
+                     for x in range(0, W, 2)]
+        data += [line[i:i + 8] for i in range(0, len(line), 8)]
+    op, kind, size = 'GSDrawBitmapAtCP', '(BMF_4BIT | BMT_MASK)', 6
+    head = []
+    if pal is None:
+        op, kind = 'GSFillBitmapAtCP', 'BMF_MONO'
+    elif color == 'color8':
+        # CBitmap: scan lines, offsets of data and palette, dpi; the palette
+        kind = '(BMF_4BIT | BMT_MASK | BMT_PALETTE | BMT_COMPLEX)'
+        head = ['0, 0, 40, 0, 0, 0, 70, 0, 20, 0, 72, 0, 72, 0,', '16, 0,']
+        head += ['0x%02x, 0x%02x, 0x%02x,' % c for c in pal]
+        size += 14 + 2 + 48
+    size += sum(map(len, data))
+    body = ['%s(%d),' % (op, size), 'Bitmap (%d, %d, 0, %s),' % (W, H, kind)]
+    body += head + [', '.join('0x%02x' % b for b in r) + ',' for r in data]
+    body += ['GSEndString()']
+    name = 'PA%sMoniker' % key
+    return '\n'.join(['@start %sResource, data;' % name,
+                      '@visMoniker %s = {' % name, '\tsize = large;',
+                      '\tstyle = icon;', '\taspectRatio = normal;',
+                      '\tcolor = %s;' % color,
+                      '\tcachedSize = %d, %d;' % (W, H), '\tgstring {'] +
                      ['\t\t' + b for b in body] +
-                     ['\t}', '}', end % res, '', ''])
+                     ['\t}', '}', '@end %sResource;' % name, '', ''])
 
 
-def write(path, prefix, draw, goc, sizes=SIZES):
-    text = '/*\n * %s - generated by AccelSet/Art/mkicon.py.\n' \
-           ' * Do not edit: change the script and run it again.\n */\n\n' \
-           % os.path.basename(path)
-    for key, size, w, h in sizes:
-        for mono in (False, True):
-            text += moniker(prefix, draw, key, size, w, h, mono, goc)
-    with open(path, 'wb') as f:
+def main():
+    all_icons = icons()
+    text = '/*\n * paIcon.goh - generated by mkicon.py.\n' \
+           ' * Do not edit: change the script and run it again.\n */\n\n'
+    for icon in all_icons:
+        text += moniker(*icon)
+    with open(os.path.join(HERE, 'paIcon.goh'), 'wb') as f:
         f.write(text.replace('\n', '\r\n').encode('ascii'))
-
-
-def preview(path):
-    sheet = Image.new('RGB', (170 * 5, 90 * 5), (170, 170, 170))
-    for row, (draw, mono) in enumerate(((settings_icon, False),)):
-        x = 2
-        for _, _, w, h in SIZES:
-            for y, m in ((2 + row * 44, False),):
-                im = draw(w, h, m).convert('RGB').resize((w * 5, h * 5),
-                                                         Image.NEAREST)
-                sheet.paste(im, (x * 5, y * 5))
-            x += w + 2
-    sheet.save(path)
-    mono = Image.new('RGB', (170 * 5, 90 * 5), (255, 255, 255))
-    for row, draw in enumerate((settings_icon,)):
-        x = 2
-        for _, _, w, h in SIZES:
-            im = draw(w, h, True).convert('RGB').resize((w * 5, h * 5),
-                                                        Image.NEAREST)
-            mono.paste(im, (x * 5, (2 + row * 44) * 5))
-            x += w + 2
-    mono.save(path.replace('.png', '-mono.png'))
+    if len(sys.argv) > 2 and sys.argv[1] == '--preview':
+        from PIL import Image
+        sheet = Image.new('RGB', (W * 3 + 8, H), (170, 170, 170))
+        for i, (_, _, rows, pal) in enumerate(all_icons):
+            pal = pal or [(255, 255, 255), (0, 0, 0)]
+            for y in range(H):
+                for x in range(W):
+                    if rows[y][x] is not NONE:
+                        sheet.putpixel((i * (W + 4) + x, y), pal[rows[y][x]])
+        sheet.resize((sheet.width * 8, H * 8), 0).save(sys.argv[2])
 
 
 if __name__ == '__main__':
-    here = os.path.dirname(os.path.abspath(__file__))
-    write(os.path.join(here, 'asIcon.goh'), 'AS', settings_icon, True)
-    # Preferences shows its modules with the large icon
-    write(os.path.join(here, '../../../../Library/Pref/PrefAcc/Art/paIcon.goh'),
-          'PA', settings_icon, True, SIZES[:1])
-    if len(sys.argv) > 2 and sys.argv[1] == '--preview':
-        preview(sys.argv[2])
+    main()
