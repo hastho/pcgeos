@@ -63,6 +63,7 @@ include	initfile.def
 
 include s3Constant.def
 ACC_VIRTUAL		=	TRUE		; vga8Pointer.asm: s3Virtual.asm
+ACC_EXIT_RELEASE	=	TRUE		; VidExit calls AccExitRelease
 include vidcomConstant.def
 
 include vga8Macro.def

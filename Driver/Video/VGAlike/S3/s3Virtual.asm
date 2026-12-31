@@ -9,6 +9,7 @@ ROUTINES:
 	----			-----------
 	S3VirtCheck		Make the lines longer, if the chip can
 	S3VirtStart		Show the part with the pointer after a mode set
+	S3VirtStop		Set the start back to 0 before DOS gets the screen
 	S3VirtFollow		Move the visible part after the pointer
 	S3VirtShow		Program the display start address
 	S3VirtSetMode		Make the screen larger than the video mode
@@ -167,6 +168,50 @@ done:
 		.leave
 		ret
 S3VirtStart	endp
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		S3VirtStop
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Set the display start back to 0 before DOS gets the screen.
+
+CALLED BY:	EXTERNAL
+		VidExit (through AccExitRelease), VidSuspend
+
+PASS:		nothing
+
+RETURN:		cs:[virtOn] = 0, until the next VidSetAcc
+
+DESTROYED:	nothing
+
+PSEUDO CODE/STRATEGY:
+		Not every BIOS does this when it sets the text mode.  Those of
+		the SPEA Mirage (801) and V7 Mercury (928) leave bits 19-16 of
+		the start, so with the lower part of the screen visible the
+		text came from the wrong place: DOS was running, but nothing
+		could be read.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+S3VirtStop	proc	far
+		uses	ax, bx, cx, dx
+		.enter
+		tst	cs:[virtOn]
+		jz	done
+		clr	ax
+		mov	cs:[virtOn], al
+		mov	cs:[virtX], ax
+		mov	cs:[virtY], ax
+		call	S3VirtShow
+done:
+		.leave
+		ret
+S3VirtStop	endp
+
+; VidExit (vidcomInfo.asm, ifdef ACC_EXIT_RELEASE)
+AccExitRelease	proc	near
+		call	S3VirtStop
+		ret
+AccExitRelease	endp
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 		S3VirtFollow

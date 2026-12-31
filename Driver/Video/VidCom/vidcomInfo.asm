@@ -334,6 +334,9 @@ VidSuspend	proc	far
 		cmp	ds:[DriverTable].VDI_device, 0xffff
 		je	done
 		
+ifdef	ACC_VIRTUAL
+		call	far ptr S3VirtStop		; show the start again
+endif
 		; get the previous video mode.  The VESA standard says that
 		; this should work with VESA boards as well...
 		; (VESA Super VGA Standard VS891001, page 6, 10/1/89)
