@@ -975,8 +975,11 @@ trioColours:
 		mov	al, S3CR_CURSOR_CFG
 		call	S3ReadCR
 
-		; --- foreground, then background: three pushes each, which is
-		; also what puts the shared stack pointer back to 0 [DS].
+		; --- foreground, then background: three pushes each.  The
+		; stack pointer is reset again before the background, as
+		; XFree86 does (s3RecolorCursor): real cards showed the pointer
+		; in odd colours when the driver relied on the three pushes to
+		; put it back to 0.
 
 		mov	cx, S3_CURSOR_PUSH_COUNT
 pushFg:
@@ -985,6 +988,8 @@ pushFg:
 		call	S3WriteCR
 		loop	pushFg
 
+		mov	al, S3CR_CURSOR_CFG
+		call	S3ReadCR
 		mov	cx, S3_CURSOR_PUSH_COUNT
 pushBg:
 		mov	al, S3CR_CURSOR_BG
