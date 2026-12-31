@@ -195,7 +195,17 @@ VidMovePtr	proc	near
 	push	ax
 	push	bx
 
+ifdef	ACC_HW_POINTER
+	; The hardware cursor is not in video RAM: DrawCursor moves it.
+	; Switching it off and on for every move makes it flicker.
+
+	tst	cs:[accCursorUsable]
+	jnz	pointerErased
+endif
 	call	EraseCursor
+ifdef	ACC_HW_POINTER
+pointerErased:
+endif
 
 	; if moving XOR region with pointer then do special stuff
 
@@ -282,6 +292,10 @@ VidSetPtr	proc	near
 	push	es
 	cmp	cs:[cursorCount], 0	; see if it's currently on-screen
 	jnz	VSPnoshow		;  no, safe to proceed
+ifdef	ACC_HW_POINTER
+	tst	cs:[accCursorUsable]	; the hardware cursor just changes
+	jnz	VSPnoshow		;  its shape
+endif
 	push	ds			; save passed params
 	push	si
 	segmov	ds, cs			; erase cursor wants ds -> cs
@@ -488,6 +502,10 @@ CondHidePtr	proc	near
 	jnz	THP_ret
 	cmp	cs:[hiddenFlag],0
 	jnz	THP_ret
+ifdef	ACC_HW_POINTER
+	tst	cs:[accCursorUsable]	; drawing does not touch the hardware
+	jnz	THP_ret			;  cursor: leave it on
+endif
 	push	ax, bx, cx, dx, si, di, bp, ds, es
 
 	segmov	ds,cs			;point at variables
