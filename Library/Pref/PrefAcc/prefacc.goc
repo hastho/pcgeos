@@ -1,0 +1,1051 @@
+/***********************************************************************
+ *
+ * PROJECT:	GeoAccelerator Pack
+ * FILE:	prefacc.goc
+ *
+ * DESCRIPTION:
+ *	Preferences module with the settings of the accelerated video
+ *	drivers, the same as in Accelerator Settings.  It edits these
+ *	keys of the ini file; the drivers read them when GEOS starts:
+ *
+ *	    [screen 0]
+ *	    horizSync = 30-50		line rates of the monitor, kHz
+ *	    vertRefresh = 50-90		refresh rates of the monitor, Hz
+ *	    acceleration = true		drawing engine of the card
+ *	    hardwareCursor = false	mouse pointer of the card
+ *	    virtualWidth = 1024		a screen larger than the video mode;
+ *	    virtualHeight = 768		only the S3 driver, 256 colors
+ *	    monitorStandby = 10		minutes without input, 0 = never;
+ *	    monitorSuspend = 20		read by the GeoAccelerator screen saver
+ *	    monitorOff = 30
+ *
+ *	    [geoaccel]
+ *	    lastWordsPicture = false	what the GeoAccelerator screen saver
+ *					shows; it reads this when it starts
+ *
+ *	The driver refuses a video mode outside the monitor limits, and GEOS
+ *	starts with the plain VGA driver.  The window must therefore fit on
+ *	a 640x480 screen with 16 colors: that is where the user comes to
+ *	correct the limits.
+ *
+ *	Only what the user changed is written.  "acceleration" can also hold
+ *	a word for fault finding (fill, blt, line, mono, diagnostic), which
+ *	stays until the user clicks the option.
+ *
+ *	Preferences duplicates the block with the dialog.  The objects in
+ *	use are those of the copy: @UI(@object), never @object.
+ *
+ ***********************************************************************/
+
+@include <stdapp.goh>
+@include <config.goh>
+#include <initfile.h>
+#include <system.h>
+#include <driver.h>
+#include <geode.h>
+#include <file.h>
+#include <Ansi/string.h>
+
+/* GEOS ignores spaces in section names: this is also [screen 0] */
+#define INI_SCREEN	"screen0"
+#define INI_DRIVER	"driver"
+#define INI_DEVICE	"device"
+#define INI_HORIZ	"horizSync"
+#define INI_VERT	"vertRefresh"
+#define INI_ACCEL	"acceleration"
+#define INI_CURSOR	"hardwareCursor"
+#define INI_VIRT_WIDTH	"virtualWidth"
+#define INI_VIRT_HEIGHT	"virtualHeight"
+#define INI_STANDBY	"monitorStandby"
+#define INI_SUSPEND	"monitorSuspend"
+#define INI_OFF		"monitorOff"
+
+/* the GeoAccelerator screen saver */
+#define INI_SAVER	"geoaccel"
+#define INI_PICTURE	"lastWordsPicture"
+#define LW_FILE		"LastWords Graphics File"
+#define LW_TOKEN	"LWDS"
+
+#define INI_MONITOR	"monitor"	/* one of sleepNames[], or no key */
+
+/* Earlier versions had a program for the power states.  GEOS keeps the list
+   of programs to start here: */
+#define INI_UI		"ui"
+#define INI_EXEC	"execOnStartup"
+#ifdef DO_ERROR_CHECKING
+#define POWER_PROGRAM	"EC Monitor Power"
+#else
+#define POWER_PROGRAM	"Monitor Power"
+#endif
+
+/* VideoDriverInfo (Internal/videoDr.def) has no C version.  These are the
+   offsets of VDI_pageH, VDI_pageW (words) and VDI_nColors (byte, bits) */
+#define VDI_PAGE_H	14
+#define VDI_PAGE_W	16
+#define VDI_N_COLORS	24
+
+#define RATE_LEN	40		/* longest list of rates */
+#define DEVICE_LEN	80
+#define MAX_MINUTES	999
+#define MAX_RATE	255		/* kHz or Hz */
+
+/* options in PAAccelGroup */
+#define AO_ENGINE	0x01
+#define AO_CURSOR	0x02
+#define AO_VIRTUAL	0x04		/* not in the group: PAVirtList */
+
+/* what the screen saver shows */
+#define SV_LOGO		0
+#define SV_PICTURE	1
+#define SV_SLEEP	2		/* and up: nothing, the monitor sleeps */
+#define SLEEP_STATES	3
+/* the states in the ini file; the bit of a state is 1 << index */
+static const char * const sleepNames[SLEEP_STATES] = {
+    "standby", "suspend", "off"
+};
+
+/* monitor types: index in monitors[] */
+#define MON_NONE	0
+#define MON_CUSTOM	8
+
+typedef struct {
+    char	*horiz;
+    char	*vert;
+} MonitorType;
+
+/*
+ * 1% more is accepted by the drivers.  Only the interlaced type lets a
+ * refresh rate of 87 Hz pass: a BIOS often shows 1024x768 like that.
+ */
+static const MonitorType monitors[MON_CUSTOM] = {
+    { "",	"" },			/* no limits */
+    { "31.5",	"60-70" },		/* VGA */
+    { "30-38",	"50-75" },		/* 800x600 */
+    { "30-38",	"50-90" },		/* 1024x768 interlaced */
+    { "30-49",	"50-76" },		/* 1024x768, 60 Hz */
+    { "30-61",	"50-76" },		/* 1024x768, 75 Hz */
+    { "30-65",	"50-76" },		/* 1280x1024, 60 Hz */
+    { "30-81",	"50-85" }		/* 1280x1024, 75 Hz */
+};
+
+/* sizes of the virtual desktop: index in virtSizes[] */
+#define VIRT_NONE	0
+#define VIRT_SIZES	4
+static const word virtSizes[VIRT_SIZES][2] = {
+    { 0, 0 }, { 800, 600 }, { 1024, 768 }, { 1280, 1024 }
+};
+
+/* the power states of the monitor that the card has, 0 for none (asdriver.asm) */
+extern word _pascal PAPowerStates(void);
+
+/* the options as they were loaded, to see what the user changed */
+static word loadedOptions;
+static word loadedSaver;
+static word loadedVirt;
+
+/* Settings that count only when GEOS starts again were saved. */
+static Boolean needRestart;
+
+/* the copy of the dialog's block that Preferences shows */
+static MemHandle uiBlock;
+@define UI(obj)	ConstructOptr(uiBlock, OptrToChunk(obj))
+
+@class PADialogClass, PrefDialogClass;
+    @message (GEN_ITEM_GROUP_STATUS_MSG) MSG_PA_MONITOR_TYPE;
+    @message (GEN_ITEM_GROUP_STATUS_MSG) MSG_PA_SAVER_TYPE;
+    @message void MSG_PA_RATES_EDITED();
+    @message void MSG_PA_SAVED();
+    @instance Boolean PAI_closing = FALSE;	/* see MSG_GEN_APPLY */
+@endc
+@classdecl PADialogClass;
+
+/* a text field that tells the dialog when the user starts to edit it */
+@class PARateTextClass, GenTextClass;
+@endc
+@classdecl PARateTextClass;
+
+@start PAStrings, data;
+@chunk char PABadRates[] = "Please enter the rates as numbers, for example \
+30-50 or 31.5, 35.5.  Leave a field empty for no limit.";
+@chunk char PARestartQuestion[] = "The settings are saved.  They take effect \
+when GEOS starts again.  Restart GEOS now?";
+@chunk char PANoDevice[] = "(unknown)";
+@chunk char PAInUse[] = "In use now: ";
+@chunk char PAColors[] = " colors";
+@chunk char PANotSet[] = " (not the mode set above)";
+@chunk char PAVirtual[] = " (virtual desktop)";
+@end PAStrings
+
+@include "Art/paIcon.goh"
+
+@start PAMonikers, data;
+@visMoniker PATextMoniker = "Accelerator";
+@visMoniker PAMonikerList = list {
+    @PATextMoniker, @PALCMoniker, @PALMMoniker
+}
+@end PAMonikers
+
+@start Interface;
+@object PADialogClass PADialog = {
+    GI_visMoniker = "Accelerator";
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @PADevice, @PARunning, @PAMonitorBox, @PAAccelGroup,
+	      @PAVirtList, @PASaverList, @PAPowerBox;
+    GII_type = GIT_PROPERTIES;
+    GII_visibility = GIV_DIALOG;
+    HINT_INTERACTION_SINGLE_USAGE;
+    HINT_INTERACTION_COMPLEX_PROPERTIES;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_LEFT_JUSTIFY_CHILDREN;
+}
+
+@object GenGlyphClass PADevice = {
+    GI_visMoniker = "Video device";
+}
+@object GenGlyphClass PARunning = {
+    GI_visMoniker = "Mode in use";
+}
+
+@object GenInteractionClass PAMonitorBox = {
+    GI_visMoniker = "Monitor";
+    GI_comp = @PAMonitorList, @PAHoriz, @PAVert;
+    HINT_DRAW_IN_BOX;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_LEFT_JUSTIFY_MONIKERS;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+@object GenItemGroupClass PAMonitorList = {
+    GI_comp = @PAMon0, @PAMon1, @PAMon2, @PAMon3, @PAMon4, @PAMon5,
+	      @PAMon6, @PAMon7, @PAMon8;
+    GIGI_selection = MON_NONE;
+    GIGI_destination = @PADialog;
+    ATTR_GEN_ITEM_GROUP_STATUS_MSG = MSG_PA_MONITOR_TYPE;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass PAMon0 = {
+    GI_visMoniker = "Unknown, no limits";
+    GII_identifier = 0;
+}
+@object GenItemClass PAMon1 = {
+    GI_visMoniker = "VGA, 640 x 480 only";
+    GII_identifier = 1;
+}
+@object GenItemClass PAMon2 = {
+    GI_visMoniker = "Super VGA, 800 x 600";
+    GII_identifier = 2;
+}
+@object GenItemClass PAMon3 = {
+    GI_visMoniker = "Super VGA, 1024 x 768 interlaced";
+    GII_identifier = 3;
+}
+@object GenItemClass PAMon4 = {
+    GI_visMoniker = "1024 x 768 at 60 Hz";
+    GII_identifier = 4;
+}
+@object GenItemClass PAMon5 = {
+    GI_visMoniker = "1024 x 768 at 75 Hz";
+    GII_identifier = 5;
+}
+@object GenItemClass PAMon6 = {
+    GI_visMoniker = "1280 x 1024 at 60 Hz";
+    GII_identifier = 6;
+}
+@object GenItemClass PAMon7 = {
+    GI_visMoniker = "1280 x 1024 at 75 Hz";
+    GII_identifier = 7;
+}
+@object GenItemClass PAMon8 = {
+    GI_visMoniker = "Custom";
+    GII_identifier = MON_CUSTOM;
+}
+@object PARateTextClass PAHoriz = {
+    GI_visMoniker = 'H', "Horizontal (kHz):";
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    GTXI_maxLength = RATE_LEN - 1;
+    HINT_INITIAL_SIZE = { SST_AVG_CHAR_WIDTHS | 24, 0, 0 };
+}
+@object PARateTextClass PAVert = {
+    GI_visMoniker = 'V', "Vertical (Hz):";
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    GTXI_maxLength = RATE_LEN - 1;
+    HINT_INITIAL_SIZE = { SST_AVG_CHAR_WIDTHS | 24, 0, 0 };
+}
+
+@object GenBooleanGroupClass PAAccelGroup = {
+    GI_visMoniker = "Acceleration";
+    GI_comp = @PAEngine, @PACursor;
+    HINT_DRAW_IN_BOX;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_PLACE_MONIKER_ABOVE;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+@object GenBooleanClass PAEngine = {
+    GI_visMoniker = 'D', "Draw with the graphics card";
+    GBI_identifier = AO_ENGINE;
+}
+@object GenBooleanClass PACursor = {
+    GI_visMoniker = 'p', "Mouse pointer from the graphics card";
+    GBI_identifier = AO_CURSOR;
+}
+
+@object GenItemGroupClass PAVirtList = {
+    GI_comp = @PAVirt0, @PAVirt1, @PAVirt2, @PAVirt3;
+    GIGI_selection = VIRT_NONE;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass PAVirt0 = {
+    GI_visMoniker = "Virtual desktop: off";
+    GII_identifier = VIRT_NONE;
+}
+@object GenItemClass PAVirt1 = {
+    GI_visMoniker = "Virtual desktop: 800 x 600";
+    GII_identifier = 1;
+}
+@object GenItemClass PAVirt2 = {
+    GI_visMoniker = "Virtual desktop: 1024 x 768";
+    GII_identifier = 2;
+}
+@object GenItemClass PAVirt3 = {
+    GI_visMoniker = "Virtual desktop: 1280 x 1024";
+    GII_identifier = 3;
+}
+
+@object GenItemGroupClass PASaverList = {
+    GI_comp = @PASaver0, @PASaver1, @PASaver2, @PASaver3, @PASaver4;
+    GIGI_selection = SV_LOGO;
+    GIGI_destination = @PADialog;
+    ATTR_GEN_ITEM_GROUP_STATUS_MSG = MSG_PA_SAVER_TYPE;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass PASaver0 = {
+    GI_visMoniker = "GeoAccelerator saver: logo";
+    GII_identifier = SV_LOGO;
+}
+@object GenItemClass PASaver1 = {
+    GI_visMoniker = "GeoAccelerator saver: Last Words picture";
+    GII_identifier = SV_PICTURE;
+}
+@object GenItemClass PASaver2 = {
+    GI_visMoniker = "GeoAccelerator saver: monitor on standby";
+    GII_identifier = SV_SLEEP;
+}
+@object GenItemClass PASaver3 = {
+    GI_visMoniker = "GeoAccelerator saver: monitor suspended";
+    GII_identifier = SV_SLEEP + 1;
+}
+@object GenItemClass PASaver4 = {
+    GI_visMoniker = "GeoAccelerator saver: monitor off";
+    GII_identifier = SV_SLEEP + 2;
+}
+
+@object GenInteractionClass PAPowerBox = {
+    GI_visMoniker = "Then the monitor sleeps after minutes (0 = never)";
+    GI_comp = @PAStandby, @PASuspend, @PAOff;
+    HINT_DRAW_IN_BOX;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_LEFT_JUSTIFY_MONIKERS;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+@object GenValueClass PAStandby = {
+    GI_visMoniker = 't', "Standby:";
+    GVLI_minimum = MakeWWFixed(0);
+    GVLI_maximum = MakeWWFixed(MAX_MINUTES);
+    GVLI_displayFormat = GVDF_INTEGER;
+}
+@object GenValueClass PASuspend = {
+    GI_visMoniker = 'u', "Suspend:";
+    GVLI_minimum = MakeWWFixed(0);
+    GVLI_maximum = MakeWWFixed(MAX_MINUTES);
+    GVLI_displayFormat = GVDF_INTEGER;
+}
+@object GenValueClass PAOff = {
+    GI_visMoniker = 'O', "Off:";
+    GVLI_minimum = MakeWWFixed(0);
+    GVLI_maximum = MakeWWFixed(MAX_MINUTES);
+    GVLI_displayFormat = GVDF_INTEGER;
+}
+
+@end Interface
+
+/***********************************************************************
+ *		Helpers
+ ***********************************************************************/
+
+/* the string of a key in [screen 0]; empty if there is none */
+static void ReadKey(const char *key, char *buf, word size)
+{
+    word len;
+
+    buf[0] = 0;
+    if (InitFileReadStringBuffer(INI_SCREEN, key, buf,
+			IFCC_INTACT << IFRF_CHAR_CONVERT_OFFSET | size, &len)) {
+	buf[0] = 0;
+    }
+}
+
+static const char *SkipSpaces(const char *s)
+{
+    while (*s == ' ') {
+	s++;
+    }
+    return s;
+}
+
+/* Read a number with an optional decimal, in tenths like the drivers do.
+   Returns the text after it and its spaces, NULL if it is not a rate. */
+static const char *ReadRate(const char *s, word *rate)
+{
+    word n = 0;
+
+    s = SkipSpaces(s);
+    if (*s < '0' || *s > '9') {
+	return NULL;
+    }
+    for (; *s >= '0' && *s <= '9'; s++) {
+	n = n * 10 + (*s - '0');
+	if (n > MAX_RATE) {
+	    return NULL;
+	}
+    }
+    n *= 10;
+    if (*s == '.') {
+	s++;
+	if (*s < '0' || *s > '9') {
+	    return NULL;
+	}
+	n += *s - '0';
+	while (*s >= '0' && *s <= '9') {
+	    s++;
+	}
+    }
+    *rate = n;
+    return n == 0 ? NULL : SkipSpaces(s);
+}
+
+/* empty, or a list of rates and ranges: 31.5, 35.5, 48-57 */
+static Boolean RatesOK(const char *s)
+{
+    word low, high;
+
+    s = SkipSpaces(s);
+    if (*s == 0) {
+	return TRUE;
+    }
+    for (;;) {
+	s = ReadRate(s, &low);
+	if (s == NULL) {
+	    return FALSE;
+	}
+	if (*s == '-') {
+	    s = ReadRate(s + 1, &high);
+	    if (s == NULL || high < low) {
+		return FALSE;
+	    }
+	}
+	if (*s == 0) {
+	    return TRUE;
+	}
+	if (*s != ',') {
+	    return FALSE;
+	}
+	s++;
+    }
+}
+
+static word FindMonitor(const char *horiz, const char *vert)
+{
+    word i;
+
+    for (i = 0; i < MON_CUSTOM; i++) {
+	if (strcmp(horiz, monitors[i].horiz) == 0
+		&& strcmp(vert, monitors[i].vert) == 0) {
+	    return i;
+	}
+    }
+    return MON_CUSTOM;
+}
+
+static void SetRates(const char *horiz, const char *vert)
+{
+    @call @UI(@PAHoriz)::MSG_VIS_TEXT_REPLACE_ALL_PTR(horiz, 0);
+    @call @UI(@PAHoriz)::MSG_VIS_TEXT_SET_NOT_USER_MODIFIED();
+    @call @UI(@PAVert)::MSG_VIS_TEXT_REPLACE_ALL_PTR(vert, 0);
+    @call @UI(@PAVert)::MSG_VIS_TEXT_SET_NOT_USER_MODIFIED();
+}
+
+/*
+ * The drivers with options, in lower case.  Preferences writes the long
+ * name of the driver into the ini file, a file name works as well.  The
+ * first entry that the name starts with counts.
+ */
+typedef struct {
+    char	*name;
+    word	options;
+} DriverOption;
+
+#define DRIVERS		9
+static const DriverOption drivers[DRIVERS] = {
+    { "s316",		AO_ENGINE | AO_CURSOR },
+    { "s3 svga 64k",	AO_ENGINE | AO_CURSOR },
+    { "s3",		AO_ENGINE | AO_CURSOR | AO_VIRTUAL },
+    { "m64",		AO_ENGINE | AO_CURSOR },
+    { "ati mach64",	AO_ENGINE | AO_CURSOR },
+    { "m3216",		AO_ENGINE | AO_CURSOR },
+    { "ati mach32",	AO_ENGINE | AO_CURSOR },
+    { "w32",		AO_ENGINE },
+    { "tseng w32",	AO_ENGINE }
+};
+
+/* the options that the driver of the ini file has */
+static word DriverOptions(const char *driver)
+{
+    word i;
+
+    if (strncmp(driver, "ec ", 3) == 0) {	/* long name, EC version */
+	driver += 3;
+    }
+    for (i = 0; i < DRIVERS; i++) {
+	if (strncmp(driver, drivers[i].name, strlen(drivers[i].name)) == 0) {
+	    return drivers[i].options;
+	}
+    }
+    return 0;
+}
+
+static word ReadMinutes(const char *key)
+{
+    word n = 0;
+
+    if (InitFileReadInteger(INI_SCREEN, key, &n)) {
+	n = 0;
+    }
+    return n > MAX_MINUTES ? MAX_MINUTES : n;
+}
+
+static void LoadPower(void)
+{
+    @call @UI(@PAStandby)::MSG_GEN_VALUE_SET_INTEGER_VALUE(
+					ReadMinutes(INI_STANDBY), FALSE);
+    @call @UI(@PASuspend)::MSG_GEN_VALUE_SET_INTEGER_VALUE(
+					ReadMinutes(INI_SUSPEND), FALSE);
+    @call @UI(@PAOff)::MSG_GEN_VALUE_SET_INTEGER_VALUE(
+					ReadMinutes(INI_OFF), FALSE);
+}
+
+static void WriteMinutes(const char *key, word n)
+{
+    if (n == ReadMinutes(key)) {
+	return;
+    }
+    if (n == 0) {
+	InitFileDeleteEntry(INI_SCREEN, key);
+    } else {
+	InitFileWriteInteger(INI_SCREEN, key, n);
+    }
+}
+
+/* the saver does this now: take the Monitor Power program of an earlier
+   version out of the list of programs that GEOS starts */
+static void RemoveMonitorPower(void)
+{
+    char	name[FILE_LONGNAME_BUFFER_SIZE];
+    word	i, len;
+
+    for (i = 0; !InitFileReadStringSectionBuffer(INI_UI, INI_EXEC, i, name,
+		IFCC_INTACT << IFRF_CHAR_CONVERT_OFFSET | sizeof(name),
+		&len); i++) {
+	if (strcmp(name, POWER_PROGRAM) == 0) {
+	    InitFileDeleteStringSection(INI_UI, INI_EXEC, i);
+	    return;
+	}
+    }
+}
+
+static void SavePower(void)
+{
+    word	standby, suspend, off;
+
+    RemoveMonitorPower();
+    if (PAPowerStates() == 0) {
+	return;
+    }
+    standby = @call @UI(@PAStandby)::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    suspend = @call @UI(@PASuspend)::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    off = @call @UI(@PAOff)::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    WriteMinutes(INI_STANDBY, standby);
+    WriteMinutes(INI_SUSPEND, suspend);
+    WriteMinutes(INI_OFF, off);
+}
+
+/* has the user given Last Words a picture? */
+static Boolean HavePicture(void)
+{
+    GeodeToken	token;
+    Boolean	have;
+
+    FilePushDir();
+    FileSetStandardPath(SP_PRIVATE_DATA);
+    have = FileGetPathExtAttributes(LW_FILE, FEA_TOKEN, &token,
+						sizeof(token)) == 0
+	&& strncmp(token.GT_chars, LW_TOKEN, TOKEN_CHARS_LENGTH) == 0;
+    FilePopDir();
+    return have;
+}
+
+/* what the ini file says; without a picture the saver shows the logo */
+static word ReadSaver(Boolean havePicture)
+{
+    char	text[DEVICE_LEN];
+    word	i, len;
+    Boolean	b = FALSE;
+
+    if (!InitFileReadStringBuffer(INI_SAVER, INI_MONITOR, text,
+		IFCC_DOWNCASE << IFRF_CHAR_CONVERT_OFFSET | sizeof(text),
+		&len)) {
+	for (i = 0; i < SLEEP_STATES; i++) {
+	    if (strcmp(text, sleepNames[i]) == 0) {
+		return SV_SLEEP + i;
+	    }
+	}
+    }
+    return havePicture && !InitFileReadBoolean(INI_SAVER, INI_PICTURE, &b)
+						&& b ? SV_PICTURE : SV_LOGO;
+}
+
+/* the times count for a saver that shows something */
+static void EnableTimes(word saver)
+{
+    if (saver < SV_SLEEP && PAPowerStates() != 0) {
+	@call @UI(@PAPowerBox)::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+	@call @UI(@PAPowerBox)::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+}
+
+/* A choice that this computer does not have is not in the list; the arrow
+   keys would stop at a disabled one.  One from the ini file always is. */
+static void ShowSaver(optr item, word saver, Boolean have)
+{
+    if (have || saver == loadedSaver) {
+	@call item::MSG_GEN_SET_USABLE(VUM_NOW);
+    } else {
+	@call item::MSG_GEN_SET_NOT_USABLE(VUM_NOW);
+    }
+}
+
+static void LoadSaver(void)
+{
+    Boolean	havePicture = HavePicture();
+    word	states = PAPowerStates();
+
+    loadedSaver = ReadSaver(havePicture);
+    ShowSaver(@UI(@PASaver1), SV_PICTURE, havePicture);
+    ShowSaver(@UI(@PASaver2), SV_SLEEP, (states & 1) != 0);
+    ShowSaver(@UI(@PASaver3), SV_SLEEP + 1, (states & 2) != 0);
+    ShowSaver(@UI(@PASaver4), SV_SLEEP + 2, (states & 4) != 0);
+    @call @UI(@PASaverList)::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
+						loadedSaver, FALSE);
+    EnableTimes(loadedSaver);
+}
+
+static void SaveSaver(void)
+{
+    word saver = @call @UI(@PASaverList)::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+
+    if (saver == loadedSaver || saver >= SV_SLEEP + SLEEP_STATES) {
+	return;
+    }
+    if (saver >= SV_SLEEP) {
+	InitFileWriteString(INI_SAVER, INI_MONITOR,
+					sleepNames[saver - SV_SLEEP]);
+    } else {
+	InitFileDeleteEntry(INI_SAVER, INI_MONITOR);
+	InitFileWriteBoolean(INI_SAVER, INI_PICTURE, saver == SV_PICTURE);
+    }
+}
+
+static word ReadInteger(const char *key)
+{
+    word n = 0;
+
+    return InitFileReadInteger(INI_SCREEN, key, &n) ? 0 : n;
+}
+
+/* a size that is not in the list shows as Off, and stays in the ini file
+   until the user chooses another one */
+static void LoadVirtual(Boolean enable)
+{
+    word width = ReadInteger(INI_VIRT_WIDTH);
+    word height = ReadInteger(INI_VIRT_HEIGHT);
+    word i;
+
+    loadedVirt = VIRT_NONE;
+    for (i = 1; i < VIRT_SIZES; i++) {
+	if (virtSizes[i][0] == width && virtSizes[i][1] == height) {
+	    loadedVirt = i;
+	}
+    }
+    @call @UI(@PAVirtList)::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
+						loadedVirt, FALSE);
+    if (enable) {
+	@call @UI(@PAVirtList)::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+	@call @UI(@PAVirtList)::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+}
+
+static void SaveVirtual(void)
+{
+    word virt = @call @UI(@PAVirtList)::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+
+    if (virt == loadedVirt || virt >= VIRT_SIZES) {
+	return;
+    }
+    if (virt == VIRT_NONE) {
+	InitFileDeleteEntry(INI_SCREEN, INI_VIRT_WIDTH);
+	InitFileDeleteEntry(INI_SCREEN, INI_VIRT_HEIGHT);
+    } else {
+	InitFileWriteInteger(INI_SCREEN, INI_VIRT_WIDTH, virtSizes[virt][0]);
+	InitFileWriteInteger(INI_SCREEN, INI_VIRT_HEIGHT, virtSizes[virt][1]);
+    }
+    needRestart = TRUE;
+}
+
+/* read a decimal number; returns the text after it */
+static const char *ReadNumber(const char *s, word *n)
+{
+    for (*n = 0; *s >= '0' && *s <= '9'; s++) {
+	*n = *n * 10 + (*s - '0');
+    }
+    return s;
+}
+
+/*
+ * Get the mode from the name of a device, "S3 Accelerated SuperVGA:
+ * 800x600 256-color".  Returns FALSE if the name does not tell it.
+ */
+static Boolean DeviceMode(const char *s, word *width, word *height, word *bits)
+{
+    word colors;
+
+    for (; *s != 0; s++) {
+	if (*s == ':') {
+	    break;
+	}
+    }
+    if (*s == 0) {
+	return FALSE;
+    }
+    s = ReadNumber(SkipSpaces(s + 1), width);
+    if (*s != 'x') {
+	return FALSE;
+    }
+    s = ReadNumber(s + 1, height);
+    s = ReadNumber(SkipSpaces(s), &colors);
+    if (*s == 'K') {
+	*bits = colors == 32 ? 15 : 16;
+    } else if (*s == 'M') {
+	*bits = 24;
+    } else {
+	for (*bits = 0; colors > 1; colors >>= 1) {
+	    (*bits)++;
+	}
+    }
+    return *width != 0 && *height != 0 && *bits != 0;
+}
+
+static void AddString(char *text, optr string)
+{
+    MemLock(OptrToHandle(string));
+    strcat(text, LMemDerefHandles(OptrToHandle(string), OptrToChunk(string)));
+    MemUnlock(OptrToHandle(string));
+}
+
+static void AddNumber(char *text, word n)
+{
+    char digits[UHTA_NULL_TERM_BUFFER_SIZE];
+
+    UtilHex32ToAscii(digits, n, UHTAF_NULL_TERMINATE);
+    strcat(text, digits);
+}
+
+/*
+ * Show the mode that the video driver has now.  It is not the one of the
+ * ini file if the driver refused that, or if the user has chosen another
+ * device and GEOS did not start again yet.
+ */
+static void ShowRunning(const char *device)
+{
+    char	text[DEVICE_LEN];
+    word	width, height, bits, setWidth, setHeight, setBits;
+    const byte	*info;
+    GeodeHandle	driver = GeodeGetDefaultDriver(GDDT_VIDEO);
+
+    if (driver == NullHandle) {
+	@call @UI(@PARunning)::MSG_GEN_SET_NOT_USABLE(VUM_NOW);
+	return;
+    }
+    info = (const byte *) GeodeInfoDriver(driver);
+    width = *(const word *) (info + VDI_PAGE_W);
+    height = *(const word *) (info + VDI_PAGE_H);
+    bits = info[VDI_N_COLORS];
+
+    text[0] = 0;
+    AddString(text, @PAInUse);
+    AddNumber(text, width);
+    strcat(text, " x ");
+    AddNumber(text, height);
+    strcat(text, ", ");
+    if (bits <= 8) {
+	AddNumber(text, 1 << bits);
+    } else {
+	strcat(text, bits == 15 ? "32K" : bits == 16 ? "64K" : "16M");
+    }
+    AddString(text, @PAColors);
+    if (DeviceMode(device, &setWidth, &setHeight, &setBits)
+	    && (setWidth != width || setHeight != height || setBits != bits)) {
+	/* a screen that is larger than the mode is the virtual desktop */
+	if (setBits == bits && width >= setWidth && height >= setHeight
+		&& width == ReadInteger(INI_VIRT_WIDTH)
+		&& height == ReadInteger(INI_VIRT_HEIGHT)) {
+	    AddString(text, @PAVirtual);
+	} else {
+	    AddString(text, @PANotSet);
+	}
+    }
+    @call @UI(@PARunning)::MSG_GEN_REPLACE_VIS_MONIKER_TEXT(text, VUM_NOW);
+}
+
+static void LoadSettings(void)
+{
+    char	horiz[RATE_LEN], vert[RATE_LEN], text[DEVICE_LEN];
+    word	options, state, len;
+    Boolean	b;
+
+    ReadKey(INI_HORIZ, horiz, sizeof(horiz));
+    ReadKey(INI_VERT, vert, sizeof(vert));
+    SetRates(horiz, vert);
+    @call @UI(@PAMonitorList)::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
+					FindMonitor(horiz, vert), FALSE);
+
+    text[0] = 0;
+    if (InitFileReadStringBuffer(INI_SCREEN, INI_DRIVER, text,
+		IFCC_DOWNCASE << IFRF_CHAR_CONVERT_OFFSET | sizeof(text),
+		&len)) {
+	text[0] = 0;
+    }
+    options = DriverOptions(text);
+
+    /* the defaults of the drivers: engine on, pointer off */
+
+    state = AO_ENGINE;
+    b = TRUE;
+    if (!InitFileReadBoolean(INI_SCREEN, INI_ACCEL, &b) && !b) {
+	state = 0;
+    }
+    b = FALSE;
+    if (!InitFileReadBoolean(INI_SCREEN, INI_CURSOR, &b) && b) {
+	state |= AO_CURSOR;
+    }
+    LoadVirtual((options & AO_VIRTUAL) != 0);
+    loadedOptions = state & options;
+    @call @UI(@PAAccelGroup)::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(
+							loadedOptions, 0);
+    if (options & AO_ENGINE) {
+	@call @UI(@PAEngine)::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+	@call @UI(@PAEngine)::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+    if (options & AO_CURSOR) {
+	@call @UI(@PACursor)::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+	@call @UI(@PACursor)::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+
+    LoadPower();
+    LoadSaver();
+
+    ReadKey(INI_DEVICE, text, sizeof(text));
+    if (text[0] == 0) {
+	MemLock(OptrToHandle(@PANoDevice));
+	strcpy(text, LMemDeref(@PANoDevice));
+	MemUnlock(OptrToHandle(@PANoDevice));
+    }
+    @call @UI(@PADevice)::MSG_GEN_REPLACE_VIS_MONIKER_TEXT(text, VUM_NOW);
+    ShowRunning(text);
+}
+
+static void WriteRates(const char *key, const char *value)
+{
+    char old[RATE_LEN];
+
+    ReadKey(key, old, sizeof(old));
+    if (strcmp(old, value) == 0) {
+	return;
+    }
+    if (value[0] == 0) {
+	InitFileDeleteEntry(INI_SCREEN, key);
+    } else {
+	InitFileWriteString(INI_SCREEN, key, value);
+    }
+    needRestart = TRUE;
+}
+
+/* returns FALSE if the user has to correct something */
+static Boolean SaveSettings(void)
+{
+    char	horiz[RATE_LEN], vert[RATE_LEN];
+    word	changed, state;
+
+    @call @UI(@PAHoriz)::MSG_VIS_TEXT_GET_ALL_PTR(horiz);
+    @call @UI(@PAVert)::MSG_VIS_TEXT_GET_ALL_PTR(vert);
+    if (!RatesOK(horiz) || !RatesOK(vert)) {
+	UserStandardDialogOptr(NullOptr, NullOptr, NullOptr, NullOptr,
+		@PABadRates, (CDT_ERROR << CDBF_DIALOG_TYPE_OFFSET)
+		| (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
+	return FALSE;
+    }
+    if (*SkipSpaces(horiz) == 0) {
+	horiz[0] = 0;
+    }
+    if (*SkipSpaces(vert) == 0) {
+	vert[0] = 0;
+    }
+    WriteRates(INI_HORIZ, horiz);
+    WriteRates(INI_VERT, vert);
+
+    state = @call @UI(@PAAccelGroup)::
+			MSG_GEN_BOOLEAN_GROUP_GET_SELECTED_BOOLEANS();
+    changed = state ^ loadedOptions;
+    if (changed != 0) {
+	needRestart = TRUE;
+    }
+    if (changed & AO_ENGINE) {
+	InitFileWriteBoolean(INI_SCREEN, INI_ACCEL,
+				(state & AO_ENGINE) ? TRUE : FALSE);
+    }
+    if (changed & AO_CURSOR) {
+	InitFileWriteBoolean(INI_SCREEN, INI_CURSOR,
+				(state & AO_CURSOR) ? TRUE : FALSE);
+    }
+    SaveVirtual();
+    SavePower();
+    SaveSaver();
+    InitFileCommit();
+    return TRUE;
+}
+
+/***********************************************************************
+ *		PADialogClass
+ ***********************************************************************/
+
+@method PADialogClass, MSG_META_LOAD_OPTIONS
+{
+    uiBlock = OptrToHandle(oself);
+    @callsuper();
+    LoadSettings();
+    @call oself::MSG_GEN_MAKE_NOT_APPLYABLE();
+}
+
+@method PADialogClass, MSG_GEN_RESET
+{
+    @callsuper();
+    LoadSettings();
+    @call oself::MSG_GEN_MAKE_NOT_APPLYABLE();
+}
+
+/*
+ * OK sends this, and IC_INTERACTION_COMPLETE to close the dialog.  It must
+ * stay open while there is something to correct or to ask, as Preferences
+ * frees this library when the dialog closes.  So only the one from here
+ * closes it.
+ *
+ * Unlike other modules this one saves without a restart as well: the user
+ * can enter the limits of the monitor and then choose a mode in Video.
+ */
+@method PADialogClass, MSG_GEN_APPLY
+{
+    needRestart = FALSE;
+    if (!SaveSettings()) {
+	return;
+    }
+    @callsuper();
+    /* a question blocks this thread: let the dialog draw itself first */
+    @send, forceQueue oself::MSG_PA_SAVED();
+}
+
+@method PADialogClass, MSG_PA_SAVED
+{
+    if (needRestart && UserStandardDialogOptr(NullOptr, NullOptr,
+		NullOptr, NullOptr,
+		@PARestartQuestion, (CDT_QUESTION << CDBF_DIALOG_TYPE_OFFSET)
+		| (GIT_AFFIRMATION << CDBF_INTERACTION_TYPE_OFFSET)) == IC_YES) {
+	SysShutdown(SST_RESTART);
+    }
+    pself = ObjDerefPref(oself);
+    pself->PAI_closing = TRUE;
+    @call oself::MSG_GEN_GUP_INTERACTION_COMMAND(IC_INTERACTION_COMPLETE);
+    pself = ObjDerefPref(oself);
+    pself->PAI_closing = FALSE;
+}
+
+@method PADialogClass, MSG_GEN_GUP_INTERACTION_COMMAND
+{
+    if (command == IC_INTERACTION_COMPLETE && !pself->PAI_closing) {
+	return TRUE;
+    }
+    return @callsuper();
+}
+
+@method PADialogClass, MSG_PA_MONITOR_TYPE
+{
+    if (selection < MON_CUSTOM) {
+	SetRates(monitors[selection].horiz, monitors[selection].vert);
+    }
+}
+
+@method PADialogClass, MSG_PA_SAVER_TYPE
+{
+    EnableTimes(selection);
+}
+
+@method PADialogClass, MSG_PA_RATES_EDITED
+{
+    @call @UI(@PAMonitorList)::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
+							MON_CUSTOM, FALSE);
+}
+
+/* the text object sends this to itself at the first edit after
+   MSG_VIS_TEXT_SET_NOT_USER_MODIFIED */
+@method PARateTextClass, MSG_META_TEXT_USER_MODIFIED
+{
+    @callsuper();
+    @send @UI(@PADialog)::MSG_PA_RATES_EDITED();
+}
+
+/***********************************************************************
+ *		Entry points for Preferences
+ ***********************************************************************/
+
+optr _export _pascal PAGetUI(void)
+{
+    return @PADialog;
+}
+
+void _export _pascal PAGetModuleInfo(PrefModuleInfo *info)
+{
+    /* the same users as for the Video module */
+    info->PMI_requiredFeatures = PMF_HARDWARE;
+    info->PMI_prohibitedFeatures = 0;
+    info->PMI_minLevel = UIIL_INTRODUCTORY;
+    info->PMI_maxLevel = UIIL_MAX_LEVEL;
+    info->PMI_monikerList = @PAMonikerList;
+    info->PMI_monikerToken.GT_chars[0] = 'P';
+    info->PMI_monikerToken.GT_chars[1] = 'A';
+    info->PMI_monikerToken.GT_chars[2] = 'C';
+    info->PMI_monikerToken.GT_chars[3] = 'C';
+    info->PMI_monikerToken.GT_manufID = MANUFACTURER_ID_GEOWORKS;
+}
