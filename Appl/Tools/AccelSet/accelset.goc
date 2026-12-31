@@ -462,20 +462,40 @@ static void SetRates(const char *horiz, const char *vert)
 }
 
 /*
- * The options that the driver of the ini file has.  The names are the
- * same in the EC version, with "ec" before the point.
+ * The drivers with options, in lower case.  Preferences writes the long
+ * name of the driver into the ini file, a file name works as well.  The
+ * first entry that the name starts with counts.
  */
+typedef struct {
+    char	*name;
+    word	options;
+} DriverOption;
+
+#define DRIVERS		9
+static const DriverOption drivers[DRIVERS] = {
+    { "s316",		AO_ENGINE | AO_CURSOR },
+    { "s3 svga 64k",	AO_ENGINE | AO_CURSOR },
+    { "s3",		AO_ENGINE | AO_CURSOR | AO_VIRTUAL },
+    { "m64",		AO_ENGINE | AO_CURSOR },
+    { "ati mach64",	AO_ENGINE | AO_CURSOR },
+    { "m3216",		AO_ENGINE | AO_CURSOR },
+    { "ati mach32",	AO_ENGINE | AO_CURSOR },
+    { "w32",		AO_ENGINE },
+    { "tseng w32",	AO_ENGINE }
+};
+
+/* the options that the driver of the ini file has */
 static word DriverOptions(const char *driver)
 {
-    if (strncmp(driver, "s3", 2) == 0 && strncmp(driver, "s316", 4) != 0) {
-	return AO_ENGINE | AO_CURSOR | AO_VIRTUAL;
+    word i;
+
+    if (strncmp(driver, "ec ", 3) == 0) {	/* long name, EC version */
+	driver += 3;
     }
-    if (strncmp(driver, "s3", 2) == 0 || strncmp(driver, "m64", 3) == 0
-	    || strncmp(driver, "m3216", 5) == 0) {
-	return AO_ENGINE | AO_CURSOR;
-    }
-    if (strncmp(driver, "w32", 3) == 0) {
-	return AO_ENGINE;
+    for (i = 0; i < DRIVERS; i++) {
+	if (strncmp(driver, drivers[i].name, strlen(drivers[i].name)) == 0) {
+	    return drivers[i].options;
+	}
     }
     return 0;
 }
