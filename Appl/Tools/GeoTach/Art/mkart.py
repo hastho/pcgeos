@@ -5,7 +5,8 @@
 
 Writes, next to this script:
     gtIcon.goh  the application icon: large (64x40), standard (48x30) and
-                tiny (32x20), each in colour (4 bit with mask) and mono
+                tiny (32x20), and the one for the Express menu (15x15),
+                each in colour (4 bit with mask) and mono
     gtArt.goh   the pictures of the start screen: one 40x40 picture for
                 each application test and the gauge for the overall RPM
                 (4 bit, no mask), in one data resource
@@ -80,6 +81,20 @@ def app_icon(w, h, mono):
         x2 = cx - r - 2
         d.line((x2 - (w // 5) + abs(dy) // 2, cy + dy, x2, cy + dy), fill=col)
     gauge(d, cx, cy, r, mono)
+    return im
+
+
+def tool_icon(w, h, mono):
+    """The dial alone, with a longer needle: there is no room for more."""
+    im, d = canvas(w, h)
+    c = w // 2
+    d.ellipse((0, 0, w - 1, h - 1), fill=WHITE if mono else BLACK,
+              outline=BLACK if mono else DGRAY)
+    for x, y, col in ((3, 10, WHITE), (2, 6, WHITE), (4, 3, WHITE),
+                      (7, 2, WHITE), (12, 7, LRED), (11, 10, LRED)):
+        d.point((x, y), fill=BLACK if mono else col)
+    d.line((c, c, c + 3, c - 4), fill=BLACK if mono else LRED)
+    d.rectangle((c - 1, c, c, c + 1), fill=BLACK if mono else YELLOW)
     return im
 
 
@@ -207,14 +222,17 @@ HEAD = """/*
  */
 """
 
-SIZES = (('L', 'large', 64, 40), ('S', 'standard', 48, 30), ('Y', 'tiny', 32, 20))
+SIZES = (('L', 'large', 'icon', 64, 40, app_icon),
+         ('S', 'standard', 'icon', 48, 30, app_icon),
+         ('Y', 'tiny', 'icon', 32, 20, app_icon),
+         ('T', 'tiny', 'tool', 15, 15, tool_icon))	# Express menu: up to 16 wide
 
 
 def write_icons(path):
     parts = [HEAD % 'gtIcon.goh']
-    for key, size, w, h in SIZES:
+    for key, size, style, w, h, draw in SIZES:
         for mono in (False, True):
-            im = app_icon(w, h, mono)
+            im = draw(w, h, mono)
             name = 'GT%s%sMoniker' % (key, 'M' if mono else 'C')
             res = 'GT%s%sMonikerResource' % (key, 'M' if mono else 'C')
             if mono:
@@ -228,7 +246,7 @@ def write_icons(path):
             parts.append("""@start %s, data;
 @visMoniker %s = {
 \tsize = %s;
-\tstyle = icon;
+\tstyle = %s;
 \taspectRatio = normal;
 \tcolor = %s;
 \tcachedSize = %d, %d;
@@ -240,7 +258,7 @@ def write_icons(path):
 \t}
 }
 @end %s;
-""" % (res, name, size, 'gray1' if mono else 'color4', w, h, op, bm,
+""" % (res, name, size, style, 'gray1' if mono else 'color4', w, h, op, bm,
                 hexrows(rows), res))
     write(path, '\n'.join(parts))
 
@@ -271,9 +289,9 @@ def write(path, text):
 
 def preview(outdir):
     os.makedirs(outdir, exist_ok=True)
-    for key, size, w, h in SIZES:
+    for key, size, style, w, h, draw in SIZES:
         for mono in (False, True):
-            im = app_icon(w, h, mono).convert('RGBA')
+            im = draw(w, h, mono).convert('RGBA')
             px = im.load()
             for y in range(h):
                 for x in range(w):

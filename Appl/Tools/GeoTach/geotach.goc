@@ -316,7 +316,7 @@ static word watchId;
 @object GenApplicationClass GTApp = {
     GI_visMoniker = list { @GTTextMoniker, @GTLCMoniker, @GTLMMoniker,
 			   @GTSCMoniker, @GTSMMoniker, @GTYCMoniker,
-			   @GTYMMoniker };
+			   @GTYMMoniker, @GTTCMoniker, @GTTMMoniker };
     GI_comp = @GTPrimary;
     gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS) = @GTPrimary;
 }
