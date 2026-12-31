@@ -5,7 +5,7 @@
  *
  * DESCRIPTION:
  *	Preferences module with the settings of the accelerated video
- *	drivers, the same as in Accelerator Settings.  It edits these
+ *	drivers.  It edits these
  *	keys of the ini file; the drivers read them when GEOS starts:
  *
  *	    [screen 0]
