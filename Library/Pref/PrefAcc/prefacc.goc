@@ -14,7 +14,7 @@
  *	    acceleration = true		drawing engine of the card
  *	    hardwareCursor = false	mouse pointer of the card
  *	    virtualWidth = 1024		a screen larger than the video mode;
- *	    virtualHeight = 768		only the S3 driver, 256 colors
+ *	    virtualHeight = 768		 S3 in 256 colors, Mach64 in 256 and 64K
  *
  *	The settings of the screen saver are in Preferences, Lights Out:
  *	Appl/Saver/GAPref.
@@ -408,8 +408,8 @@ static const DriverOption drivers[DRIVERS] = {
     { "s316",		AO_ENGINE | AO_CURSOR },
     { "s3 svga 64k",	AO_ENGINE | AO_CURSOR },
     { "s3",		AO_ENGINE | AO_CURSOR | AO_VIRTUAL },
-    { "m64",		AO_ENGINE | AO_CURSOR },
-    { "ati mach64",	AO_ENGINE | AO_CURSOR },
+    { "m64",		AO_ENGINE | AO_CURSOR | AO_VIRTUAL },
+    { "ati mach64",	AO_ENGINE | AO_CURSOR | AO_VIRTUAL },
     { "m3216",		AO_ENGINE | AO_CURSOR },
     { "ati mach32",	AO_ENGINE | AO_CURSOR },
     { "w32",		AO_ENGINE },

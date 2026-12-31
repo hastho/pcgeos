@@ -62,7 +62,11 @@ include	initfile.def
 ;---------------------------------------------------------------------
 
 include s3Constant.def
-ACC_VIRTUAL		=	TRUE		; vga8Pointer.asm: s3Virtual.asm
+ACC_VIRTUAL		=	TRUE		; vidcomVirtual.asm, s3Virtual.asm
+VIRT_PIXEL_SHIFT	=	0
+VIRT_RESERVED		=	S3_CURSOR_MAP_SIZE + S3_SCRATCH_SIZE + \
+				S3_RESERVED_ALIGN
+VIRT_DISPLAY_TYPE	equ	SVGA8_DISPLAY_TYPE
 ACC_EXIT_RELEASE	=	TRUE		; VidExit calls AccExitRelease
 include vidcomConstant.def
 
@@ -128,6 +132,7 @@ include	s3HW.asm			; S3 registers, chip check, cursor
 include	s3Pointer.asm			; hardware cursor
 include	s3Engine.asm			; 2D engine: fills and BitBLTs
 include	s3Virtual.asm			; a screen larger than the mode
+include	vidcomVirtual.asm		;  and its shared part
 include	vga8EscTab.asm			; escape code jump table
 include vga8Palette.asm			; color palette table
 include vga8Dither.asm			; dither generation tables
@@ -144,6 +149,7 @@ include	vidcomPutLine.asm		; line drawing routine
 include vidcomRaster.asm		; raster primitive support
 include vga8Raster.asm			; raster primitive support
 include	vga8Admin.asm			; VESA test and set routines
+include	vidcomVirtMode.asm		; a screen larger than the mode
 include	s3Admin.asm			; the device set routine, and the ini
 include	vidcomExclBounds.asm		; bounds calculating code
 

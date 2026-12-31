@@ -51,6 +51,7 @@ ACC_HW_POINTER		=	TRUE
 ACC_ENGINE		=	TRUE
 ACC_DEVICE_M64		=	TRUE
 ACC_EXIT_RELEASE	=	TRUE	; VidExit calls AccExitRelease
+ACC_VIRTUAL		=	TRUE	; vidcomVirtual.asm, m64Virtual.asm
 
 ;----------------------------------------------------------------------------
 ;	ATI BIOS
@@ -94,6 +95,15 @@ M64_BIO_CUR_HORZ_VERT_OFF =	0x70
 M64_BIO_GEN_TEST_CNTL	=	0xD0
 
 M64_HWCURSOR_ENABLE	=	0x80
+
+; The display start and line length [XF regmach64.h, mach64.c]
+M64_SIO_CRTC_OFF_PITCH	=	0x05	; pitch in bits 31-22, start in 19-0,
+M64_BIO_CRTC_OFF_PITCH	=	0x14	;  in units of 8 bytes
+M64_SIO_CRTC_GEN_CNTL	=	0x07
+M64_BIO_CRTC_GEN_CNTL	=	0x1C
+M64_CRTC_EXT_DISP_EN	=	0x0100	; high word: the CRTC registers of the
+					;  Mach64 count, not those of the VGA
+
 M64_SIO_CONFIG_STAT0	=	0x1C	; bits 11-9: RAMDAC type (GX, CX)
 M64_BIO_CONFIG_STAT0	=	0xE4
 M64_SIO_DAC_REGS	=	0x17	; RAMDAC ports, as 3C8h-3C6h
@@ -267,6 +277,17 @@ M64_BLACK		=	C_BLACK
 M64_WHITE		=	C_WHITE
 endif
 M64_PROBE_EXPAND_X	=	112	; the expansion test: 16 pixels
+
+; the virtual screen (vidcomVirtual.asm): the cursor map with its
+; alignment, and the lines that M64PtrSetup keeps free after it
+VIRT_PIXEL_SHIFT	=	M64_PIXEL_SHIFT
+VIRT_RESERVED		=	(2 * M64_CURSOR_MAP_SIZE) + \
+				(2 * (1280 shl M64_PIXEL_SHIFT))
+ifdef	M64_BPP16
+VIRT_DISPLAY_TYPE	equ	SVGA24_DISPLAY_TYPE
+else
+VIRT_DISPLAY_TYPE	equ	SVGA8_DISPLAY_TYPE
+endif
 
 ACC_FBF_KERN_SORTED	=	0x20	; FontBufFlags bit 5: sorted kerning
 					;  pairs (see s3Constant.def)

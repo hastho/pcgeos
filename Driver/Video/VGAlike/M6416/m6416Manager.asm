@@ -90,6 +90,8 @@ include vga16Pointer.asm		; pointer support
 include	m64HW.asm			; Mach64 registers and window
 include	m64Engine.asm			; draw engine
 include	m64Pointer.asm			; hardware cursor
+include	m64Virtual.asm			; a screen larger than the mode
+include	vidcomVirtual.asm		;  and its shared part
 include	vga16EscTab.asm			; escape code jump table
 include vga16Palette.asm		; color palette table
 include vga16Dither.asm			; dither cutoff matrix
@@ -105,6 +107,7 @@ include	vidcomPutLine.asm		; line drawing routine
 include	vidcomRaster.asm		; raster primitive support
 include	vga16Raster.asm			; raster primitive support
 include	vga16Admin.asm			; misc admin routines
+include	vidcomVirtMode.asm		; a screen larger than the mode
 include	m64Admin.asm			; Mach64 device set, ini option
 include	vidcomExclBounds.asm		; bounds calculating code
 

@@ -60,6 +60,7 @@ VidSetAcc	proc	near
 	.enter
 	call	far ptr M64Release
 	call	VidSetVESA
+	call	AccVirtSetMode		; a screen larger than the mode ?
 	mov	ss:[m64IniCursor], 0	; screen0::hardwareCursor, off
 	mov	cx, cs			;  unless the ini file says true
 	mov	dx, offset m64CursorKey
@@ -109,6 +110,7 @@ accelBoolean:
 accelSoftware:
 	mov	ss:[m64AccelMode], M64ACCEL_SOFTWARE
 accelDone:
+	call	far ptr M64VirtStart	; before the pointer is placed
 	call	far ptr M64Setup
 	.leave
 	ret

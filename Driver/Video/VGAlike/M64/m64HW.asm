@@ -386,6 +386,7 @@ M64Release	endp
 ; VidExit (vidcomInfo.asm, ifdef ACC_EXIT_RELEASE): before the BIOS
 ; sets the text mode again
 AccExitRelease	proc	near
+		call	AccVirtStop
 		call	M64Release
 		ret
 AccExitRelease	endp

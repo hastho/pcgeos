@@ -118,7 +118,7 @@ endif
 haveLines:
 		dec	ax
 		mov	cs:[m64LastLine], ax
-		cmp	ax, cs:[modeInfo].VMI_Yres	; no invisible line ?
+		cmp	ax, cs:[DriverTable].VDI_pageH	; no invisible line ?
 		LONG jb	done
 		;
 		; reset: acknowledge bus errors, engine off and on again

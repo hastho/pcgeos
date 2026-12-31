@@ -335,7 +335,7 @@ VidSuspend	proc	far
 		je	done
 		
 ifdef	ACC_VIRTUAL
-		call	far ptr S3VirtStop		; show the start again
+		call	far ptr AccVirtStop		; show the start again
 endif
 		; get the previous video mode.  The VESA standard says that
 		; this should work with VESA boards as well...

@@ -106,6 +106,8 @@ include vga8Pointer.asm			; pointer support
 include	m64HW.asm			; Mach64 registers and window
 include	m64Engine.asm			; draw engine
 include	m64Pointer.asm			; hardware cursor
+include	m64Virtual.asm			; a screen larger than the mode
+include	vidcomVirtual.asm		;  and its shared part
 include	vga8EscTab.asm			; escape code jump table
 include vga8Palette.asm			; color palette table
 include vga8Dither.asm			; dither generation tables
@@ -122,6 +124,7 @@ include	vidcomPutLine.asm		; line drawing routine
 include vidcomRaster.asm		; raster primitive support
 include vga8Raster.asm			; raster primitive support
 include	vga8Admin.asm			; VESA test and set routines
+include	vidcomVirtMode.asm		; a screen larger than the mode
 include	m64Admin.asm			; the device set routine, and the ini
 include	vidcomExclBounds.asm		; bounds calculating code
 

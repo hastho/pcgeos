@@ -126,7 +126,7 @@ internal:
 		;
 		; The map: the first whole KiB after the screen.
 		;
-		mov	ax, cs:[modeInfo].VMI_Yres
+		mov	ax, cs:[DriverTable].VDI_pageH
 		mul	cs:[modeInfo].VMI_scanSize	; dx:ax = end of the screen
 		add	ax, M64_CURSOR_MAP_SIZE - 1
 		adc	dx, 0
@@ -409,6 +409,7 @@ place:
 		mov	al, cs:[cursorHotX]
 		cbw
 		mov	bx, cs:[cursorX]
+		sub	bx, cs:[virtX]			; from the first visible pixel
 		sub	bx, ax				; bx = x of map column 0
 		jns	haveX
 		neg	bx
@@ -423,6 +424,7 @@ haveX:
 		mov	al, cs:[cursorHotY]
 		cbw
 		mov	dx, cs:[cursorY]
+		sub	dx, cs:[virtY]
 		sub	dx, ax				; dx = y of map line 0
 		jns	haveY
 		neg	dx

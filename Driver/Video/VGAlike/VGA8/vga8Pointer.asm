@@ -226,7 +226,7 @@ noXOR:
 	pop	ds:[cursorX]
 
 ifdef	ACC_VIRTUAL
-	call	S3VirtFollow
+	call	AccVirtFollow
 endif
 	call	DrawCursor
 	jmp	common
@@ -238,7 +238,7 @@ AfterCursorRedrawn:
 	mov	ds:[cursorX],ax
 	mov	ds:[cursorY],bx
 ifdef	ACC_VIRTUAL
-	call	S3VirtFollow
+	call	AccVirtFollow
 endif
 
 common:

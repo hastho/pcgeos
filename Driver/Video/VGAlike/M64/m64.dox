@@ -65,6 +65,13 @@ The engine is used only if the check in M64EngineSetup passes (section 4).
 hardwareCursor (default false): true lets the chip draw the pointer
 (section 6.2).
 
+	virtualWidth = 1024
+	virtualHeight = 768
+
+virtualWidth, virtualHeight: a screen larger than the video mode; the
+monitor shows the part around the pointer (section 6.3).
+
+
 
 ===============================================================================
 3. The registers
@@ -313,6 +320,28 @@ the hot spot 0, at (2,3) and (600,4) with the hot spot 10, and at
 except the clock.  At (2,3) with the hot spot 10 the driver skipped 8
 columns and 7 lines (CUR_HORZ_VERT_OFF 00070008h), as expected.
 
+
+===============================================================================
+6.3 The virtual screen (m64Virtual.asm, VidCom/vidcomVirtual.asm)
+===============================================================================
+The driver shares the size check and the following of the pointer with the
+S3 driver.  The Mach64 part is one register, CRTC_OFF_PITCH: bits 31-22 are
+the line length in units of 8 pixels (16 in the multiplexed modes of an
+external RAMDAC), bits 19-0 the display start in units of 8 bytes [XF].  It
+is written through I/O.  The screen keeps the size of the mode if the BIOS
+does not use the CRTC registers of the Mach64 (CRTC_GEN_CNTL bit 24), if the
+line length is not the expected one, or if the memory is too small.
+
+86Box, m64.geo and m6416.geo: 640x480 with 1024x768 (GX VLB, GX PCI) and
+1280x1024 (VT2), 800x600 with 1024x768 (CT, VT, VT2) and 1280x1024 (VT).
+Both check pictures of GeoTach at 800x600 with a 1024x768 screen have the
+same pixels as in the 1024x768 mode, before and after scrolling to the lower
+right corner, in 256 and 64K colours.  A CT with 2 MB refuses 1280x1024 in
+64K colours.  DOS has a readable screen after GEOS ends in that corner.  The
+multiplexed modes are not tested: 86Box has none.
+
+The GX of 86Box draws the hardware cursor twice as large in 64K colours,
+with and without a virtual screen.
 
 ===============================================================================
 7. Open points

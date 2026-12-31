@@ -55,6 +55,12 @@ m64LastY	word	?
 m64LastSkip	word	?	; columns skipped (low), lines skipped (high)
 m64LastEnable	byte	?	; 1 shown, 0 off, 0FFh unknown
 m64DacType	byte	?	; RAMDAC of a GX or CX, M64_DAC_ value
+virtOn		byte	?	; nonzero: the screen is larger than the mode
+virtX		word	?	; first visible pixel and line; 0 without a
+virtY		word	?	;  virtual screen
+virtAlign	word	?	; virtX is a multiple of this
+virtWidth	word	?	; size that the ini file asks for
+virtHeight	word	?
 m64Pitch	word	?	; bytes in a line
 m64LastLine	word	?	; last line of video RAM the engine may use
 m64LineBatch	byte	?	; nonzero: AccPolyline draws a batch of lines
