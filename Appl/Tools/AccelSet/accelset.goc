@@ -88,7 +88,7 @@
 
 /* monitor types: index in monitors[] */
 #define MON_NONE	0
-#define MON_CUSTOM	7
+#define MON_CUSTOM	8
 
 typedef struct {
     char	*horiz;
@@ -106,7 +106,8 @@ static const MonitorType monitors[MON_CUSTOM] = {
     { "30-38",	"50-90" },		/* 1024x768 interlaced */
     { "30-49",	"50-76" },		/* 1024x768, 60 Hz */
     { "30-61",	"50-76" },		/* 1024x768, 75 Hz */
-    { "30-65",	"50-76" }		/* 1280x1024, 60 Hz */
+    { "30-65",	"50-76" },		/* 1280x1024, 60 Hz */
+    { "30-81",	"50-85" }		/* 1280x1024, 75 Hz */
 };
 
 /* sizes of the virtual desktop: index in virtSizes[] */
@@ -188,7 +189,7 @@ static word loadedVirt;
 }
 @object GenItemGroupClass ASMonitorList = {
     GI_comp = @ASMon0, @ASMon1, @ASMon2, @ASMon3, @ASMon4, @ASMon5,
-	      @ASMon6, @ASMon7;
+	      @ASMon6, @ASMon7, @ASMon8;
     GIGI_selection = MON_NONE;
     GIGI_applyMsg = MSG_AS_MONITOR_TYPE;
     GIGI_destination = process;
@@ -224,6 +225,10 @@ static word loadedVirt;
     GII_identifier = 6;
 }
 @object GenItemClass ASMon7 = {
+    GI_visMoniker = "1280 x 1024 at 75 Hz";
+    GII_identifier = 7;
+}
+@object GenItemClass ASMon8 = {
     GI_visMoniker = "Custom";
     GII_identifier = MON_CUSTOM;
 }
