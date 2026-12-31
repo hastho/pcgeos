@@ -5,7 +5,7 @@ FILE:		monPower.def
 
 DESCRIPTION:
 	Power states of the monitor (VESA DPMS).  The video drivers of the
-	pack offer them as an escape function, the Monitor Power program
+	pack offer them as an escape function, the GeoAccelerator screen saver
 	uses it.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@

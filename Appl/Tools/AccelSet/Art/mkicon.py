@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mkicon.py - draw the icons of the GeoAccelerator Pack tools.
+"""mkicon.py - draw the icon of Accelerator Settings.
 
     python3 mkicon.py [--preview FILE.png]
 
@@ -7,8 +7,7 @@ Writes the monikers in four sizes (the smallest is for menus), each in colour (4
 mono:
     asIcon.goh                      Accelerator Settings: the globe of the
                                     pack on a monitor
-    ../../MonPower/Art/mpIcon.ui    Monitor Power: a monitor at night
-These files are output: change this script and run it again.
+This file is output: change this script and run it again.
 """
 import math
 import os
@@ -80,22 +79,6 @@ def settings_icon(w, h, mono):
     return im
 
 
-def power_icon(w, h, mono):
-    im, d, (x0, y0, x1, y1) = monitor(w, h, mono)
-    if mono:
-        d.rectangle((x0, y0, x1, y1), fill=BLACK)
-    r = (y1 - y0) // 2 - (1 if h >= 20 else 0)
-    cx, cy = (x0 + x1) // 2 - r // 3, (y0 + y1) // 2
-    # the moon: a disk with a bite taken out of it
-    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=WHITE if mono else YELLOW)
-    c = max(3, r * 2 // 3)
-    d.ellipse((cx - r + c, cy - r - 1, cx + r + c, cy + r - 1), fill=BLACK)
-    for dx, dy in ((r + 2, -r // 2), (r // 2 + 1, r // 4), (r + 4, r - 1)):
-        if cx + dx <= x1:
-            d.point((cx + dx, cy + dy), fill=WHITE)
-    return im
-
-
 def rows_color(im, w, h):
     out = []
     for y in range(h):
@@ -156,8 +139,7 @@ def write(path, prefix, draw, goc):
 
 def preview(path):
     sheet = Image.new('RGB', (170 * 5, 90 * 5), (170, 170, 170))
-    for row, (draw, mono) in enumerate(((settings_icon, False),
-                                        (power_icon, False))):
+    for row, (draw, mono) in enumerate(((settings_icon, False),)):
         x = 2
         for _, _, w, h in SIZES:
             for y, m in ((2 + row * 44, False),):
@@ -167,7 +149,7 @@ def preview(path):
             x += w + 2
     sheet.save(path)
     mono = Image.new('RGB', (170 * 5, 90 * 5), (255, 255, 255))
-    for row, draw in enumerate((settings_icon, power_icon)):
+    for row, draw in enumerate((settings_icon,)):
         x = 2
         for _, _, w, h in SIZES:
             im = draw(w, h, True).convert('RGB').resize((w * 5, h * 5),
@@ -180,7 +162,5 @@ def preview(path):
 if __name__ == '__main__':
     here = os.path.dirname(os.path.abspath(__file__))
     write(os.path.join(here, 'asIcon.goh'), 'AS', settings_icon, True)
-    write(os.path.join(here, '../../MonPower/Art/mpIcon.ui'), 'MP',
-          power_icon, False)
     if len(sys.argv) > 2 and sys.argv[1] == '--preview':
         preview(sys.argv[2])

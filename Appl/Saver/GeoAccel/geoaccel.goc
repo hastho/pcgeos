@@ -10,6 +10,19 @@
  *	    [geoaccel]
  *	    lastWordsPicture = true
  *
+ *	The monitor can go to sleep after some minutes of this, if the card
+ *	has DPMS; the video driver does it.  0 or no key: never.
+ *
+ *	    [screen 0]
+ *	    monitorStandby = 10
+ *	    monitorSuspend = 20
+ *	    monitorOff = 30
+ *
+ *	Or it sleeps at once, and nothing is drawn:
+ *
+ *	    [geoaccel]
+ *	    monitor = standby | suspend | off
+ *
  *	The picture is drawn once, inside a black border of GA_BORDER pixels.
  *	A step copies this block with GrBitBlt to its next place, which is
  *	never farther away than the border is wide.  So the border covers
@@ -34,11 +47,27 @@
 #define GA_BORDER	8		/* pixels; the longest step */
 #define GA_MAX_TICKS	4		/* a late step does not get longer */
 
+#define SLEEP_TICKS	60		/* between two looks at the clock */
+
 extern Boolean _pascal GAWaitRetrace(void);	/* garetrace.asm */
+extern word _pascal GAMonitorPower(word request); /* gapower.asm */
+
+/* power states of the monitor, as in Internal/monPower.def.  They are bits,
+   the deepest is the highest. */
+#define POWER_QUERY	0xffff
+#define POWER_ON	0
+#define POWER_STANDBY	1
+#define POWER_SUSPEND	2
+#define POWER_OFF	4
+#define MAX_MINUTES	999
+#define TICKS_PER_MINUTE 3600L
 
 /* Accelerator Settings writes this */
 #define INI_CATEGORY	"geoaccel"
 #define INI_PICTURE	"lastWordsPicture"
+#define INI_MONITOR	"monitor"
+#define MONITOR_LEN	10
+#define INI_SCREEN	"screen0"	/* GEOS ignores the space */
 
 /* the file in which Last Words keeps its picture, see lastwords.goh */
 #define LW_FILE		"LastWords Graphics File"
@@ -90,6 +119,12 @@ typedef struct {
     @instance sword		GAI_maxY = 0;
     @instance sword		GAI_dx = 0;		/* pixels a tick */
     @instance sword		GAI_dy = 0;
+    @instance word		GAI_power = POWER_ON;	/* of the monitor */
+    @instance dword		GAI_startTime = 0;
+    /* ticks from there to each state, 0 = never */
+    @instance dword		GAI_standby = 0;
+    @instance dword		GAI_suspend = 0;
+    @instance dword		GAI_off = 0;
 @endc
 @classdecl GAApplicationClass;
 
@@ -310,13 +345,75 @@ static void DrawPicture(GStateHandle gs, const Picture *pic, sword x, sword y,
  *		GAApplicationClass
  ***********************************************************************/
 
-static void StartTimer(optr oself)
+/* set the power state, if it is another one */
+static void SetPower(optr oself, word state)
+{
+    GAApplicationInstance *pself = ObjDerefGen(oself);
+
+    if (state != pself->GAI_power) {
+	pself->GAI_power = state;
+	GAMonitorPower(state);
+    }
+}
+
+/* the state itself, or the next lighter one that the card has */
+static word CardState(word state)
+{
+    word states = GAMonitorPower(POWER_QUERY);
+
+    while (state != POWER_ON && (state & states) == 0) {
+	state >>= 1;
+    }
+    return state;
+}
+
+/* the state in which the monitor saves the screen instead of a picture */
+static word ReadMonitor(void)
+{
+    char	text[MONITOR_LEN];
+    word	len;
+
+    if (InitFileReadStringBuffer(INI_CATEGORY, INI_MONITOR, text,
+		IFCC_DOWNCASE << IFRF_CHAR_CONVERT_OFFSET | sizeof(text),
+		&len)) {
+	return POWER_ON;
+    }
+    return strcmp(text, "standby") == 0 ? POWER_STANDBY
+	 : strcmp(text, "suspend") == 0 ? POWER_SUSPEND
+	 : strcmp(text, "off") == 0 ? POWER_OFF : POWER_ON;
+}
+
+static dword ReadTicks(const char *key, word state)
+{
+    word n = 0;
+
+    if (CardState(state) == POWER_ON		/* the logo goes on then */
+	    || InitFileReadInteger(INI_SCREEN, key, &n)) {
+	return 0;
+    }
+    return (n > MAX_MINUTES ? MAX_MINUTES : n) * TICKS_PER_MINUTE;
+}
+
+/* the state for the time that the saver has been running */
+static word WantedState(const GAApplicationInstance *pself, dword now)
+{
+    dword over = now - pself->GAI_startTime;
+
+    return pself->GAI_off != 0 && over >= pself->GAI_off ? POWER_OFF
+	 : pself->GAI_suspend != 0 && over >= pself->GAI_suspend
+							? POWER_SUSPEND
+	 : pself->GAI_standby != 0 && over >= pself->GAI_standby
+							? POWER_STANDBY
+	 : POWER_ON;
+}
+
+static void StartTimer(optr oself, word ticks)
 {
     GAApplicationInstance *pself = ObjDerefGen(oself);
     TimerHandle	timer;
     word	id;
 
-    timer = TimerStart(TIMER_EVENT_ONE_SHOT, oself, 1, MSG_GA_APP_STEP, 0,
+    timer = TimerStart(TIMER_EVENT_ONE_SHOT, oself, ticks, MSG_GA_APP_STEP, 0,
 									&id);
     pself = ObjDerefGen(oself);
     pself->GAI_timer = timer;
@@ -331,7 +428,9 @@ static void StartTimer(optr oself)
     Boolean		picture = FALSE;
     word		winWidth, winHeight, textWidth, logoWidth;
     WWFixedAsDWord	scale;
-    dword		now;
+    dword		now, standby = 0, suspend = 0, off = 0;
+    word		state;
+    Boolean		screen;
 
     @callsuper();
     pself = ObjDerefGen(oself);
@@ -339,6 +438,28 @@ static void StartTimer(optr oself)
     if (gs == NullHandle) {
 	return;
     }
+    /* any other saver only has a window, as a preview; and a locked screen
+       shows the saver inside of the password window */
+    screen = pself->SAI_saverID == SID_MASTER_SAVER
+		&& !(pself->SAI_state & SSF_SCREEN_LOCKED);
+    state = ReadMonitor();
+    if (state != POWER_ON) {
+	if (screen) {
+	    SetPower(oself, CardState(state));
+	}
+	return;				/* the window is black */
+    }
+    if (screen) {
+	standby = ReadTicks("monitorStandby", POWER_STANDBY);
+	suspend = ReadTicks("monitorSuspend", POWER_SUSPEND);
+	off = ReadTicks("monitorOff", POWER_OFF);
+    }
+    pself = ObjDerefGen(oself);
+    pself->GAI_startTime = TimerGetCount();
+    pself->GAI_standby = standby;
+    pself->GAI_suspend = suspend;
+    pself->GAI_off = off;
+
     winWidth = pself->SAI_bounds.R_right - pself->SAI_bounds.R_left;
     winHeight = pself->SAI_bounds.R_bottom - pself->SAI_bounds.R_top;
 
@@ -394,22 +515,31 @@ static void StartTimer(optr oself)
     pself = ObjDerefGen(oself);
     pself->GAI_drawn = TRUE;
     pself->GAI_lastTime = TimerGetCount();
-    StartTimer(oself);
+    StartTimer(oself, 1);
 }
 
 @method GAApplicationClass, MSG_GA_APP_STEP
 {
     dword	now;
-    word	ticks;
+    word	ticks, state;
     sword	x, y;
 
     if (!pself->GAI_drawn || pself->SAI_curGState == NullHandle) {
 	return;				/* an old timer event */
     }
 
-    /* the same speed on every computer: as far as the time that is over */
+    /* while the monitor sleeps, nothing moves; input ends the saver */
 
     now = TimerGetCount();
+    state = WantedState(pself, now);
+    if (state != POWER_ON) {
+	SetPower(oself, CardState(state));
+	StartTimer(oself, SLEEP_TICKS);
+	return;
+    }
+
+    /* the same speed on every computer: as far as the time that is over */
+
     ticks = (now - pself->GAI_lastTime > GA_MAX_TICKS) ? GA_MAX_TICKS
 				: (word) (now - pself->GAI_lastTime);
     if (ticks != 0) {
@@ -438,15 +568,26 @@ static void StartTimer(optr oself)
 	pself->GAI_x = x;
 	pself->GAI_y = y;
     }
-    StartTimer(oself);
+    StartTimer(oself, 1);
 }
 
+/* The library sends this before it asks for the password, so the monitor is
+   on by then. */
 @method GAApplicationClass, MSG_SAVER_APP_UNSET_WIN
 {
+    SetPower(oself, POWER_ON);
+    pself = ObjDerefGen(oself);
     pself->GAI_drawn = FALSE;
     if (pself->GAI_timer != NullHandle) {
 	TimerStop(pself->GAI_timer, pself->GAI_timerID);
 	pself->GAI_timer = NullHandle;
     }
     return @callsuper();
+}
+
+/* GEOS can end while the saver runs: DOS needs the monitor */
+@method GAApplicationClass, MSG_META_DETACH
+{
+    SetPower(oself, POWER_ON);
+    @callsuper();
 }

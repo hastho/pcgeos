@@ -15,7 +15,7 @@
  *	    virtualWidth = 1024		a screen larger than the video mode;
  *	    virtualHeight = 768		only the S3 driver, 256 colors
  *	    monitorStandby = 10		minutes without input, 0 = never;
- *	    monitorSuspend = 20		read by the Monitor Power program
+ *	    monitorSuspend = 20		read by the GeoAccelerator screen saver
  *	    monitorOff = 30
  *
  *	    [geoaccel]
@@ -61,7 +61,10 @@
 #define LW_FILE		"LastWords Graphics File"
 #define LW_TOKEN	"LWDS"
 
-/* where GEOS keeps the list of programs to start */
+#define INI_MONITOR	"monitor"	/* one of sleepNames[], or no key */
+
+/* Earlier versions had a program for the power states.  GEOS keeps the list
+   of programs to start here: */
 #define INI_UI		"ui"
 #define INI_EXEC	"execOnStartup"
 #ifdef DO_ERROR_CHECKING
@@ -85,6 +88,16 @@
 #define AO_ENGINE	0x01
 #define AO_CURSOR	0x02
 #define AO_VIRTUAL	0x04		/* not in the group: ASVirtList */
+
+/* what the screen saver shows */
+#define SV_LOGO		0
+#define SV_PICTURE	1
+#define SV_SLEEP	2		/* and up: nothing, the monitor sleeps */
+#define SLEEP_STATES	3
+/* the states in the ini file; the bit of a state is 1 << index */
+static const char * const sleepNames[SLEEP_STATES] = {
+    "standby", "suspend", "off"
+};
 
 /* monitor types: index in monitors[] */
 #define MON_NONE	0
@@ -122,12 +135,13 @@ extern word _pascal ASPowerStates(void);
 
 /* the options as they were loaded, to see what the user changed */
 static word loadedOptions;
-static word loadedPicture;
+static word loadedSaver;
 static word loadedVirt;
 
 @class ASProcessClass, GenProcessClass;
     @message void MSG_AS_MONITOR_TYPE(word type = cx);
     @message void MSG_AS_RATES_EDITED();
+    @message void MSG_AS_SAVER_TYPE(word type = cx);
     @message void MSG_AS_SAVE();
     @message void MSG_AS_RESET();
     @message void MSG_AS_RESTART();
@@ -166,7 +180,7 @@ static word loadedVirt;
 @start Interface;
 @object GenPrimaryClass ASPrimary = {
     GI_comp = @ASDevice, @ASRunning, @ASMonitorBox, @ASAccelGroup,
-	      @ASVirtList, @ASPowerBox, @ASSaverList, @ASNote, @ASButtons;
+	      @ASVirtList, @ASSaverList, @ASPowerBox, @ASNote, @ASButtons;
     HINT_SIZE_WINDOW_AS_DESIRED;
     HINT_ORIENT_CHILDREN_VERTICALLY;
     HINT_LEFT_JUSTIFY_CHILDREN;
@@ -285,8 +299,37 @@ static word loadedVirt;
     GII_identifier = 3;
 }
 
+@object GenItemGroupClass ASSaverList = {
+    GI_comp = @ASSaver0, @ASSaver1, @ASSaver2, @ASSaver3, @ASSaver4;
+    GIGI_selection = SV_LOGO;
+    GIGI_applyMsg = MSG_AS_SAVER_TYPE;
+    GIGI_destination = process;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+@object GenItemClass ASSaver0 = {
+    GI_visMoniker = "GeoAccelerator saver: logo";
+    GII_identifier = SV_LOGO;
+}
+@object GenItemClass ASSaver1 = {
+    GI_visMoniker = "GeoAccelerator saver: Last Words picture";
+    GII_identifier = SV_PICTURE;
+}
+@object GenItemClass ASSaver2 = {
+    GI_visMoniker = "GeoAccelerator saver: monitor on standby";
+    GII_identifier = SV_SLEEP;
+}
+@object GenItemClass ASSaver3 = {
+    GI_visMoniker = "GeoAccelerator saver: monitor suspended";
+    GII_identifier = SV_SLEEP + 1;
+}
+@object GenItemClass ASSaver4 = {
+    GI_visMoniker = "GeoAccelerator saver: monitor off";
+    GII_identifier = SV_SLEEP + 2;
+}
+
 @object GenInteractionClass ASPowerBox = {
-    GI_visMoniker = "Monitor sleeps after minutes (0 = never)";
+    GI_visMoniker = "Then the monitor sleeps after minutes (0 = never)";
     GI_comp = @ASStandby, @ASSuspend, @ASOff;
     HINT_DRAW_IN_BOX;
     HINT_ORIENT_CHILDREN_VERTICALLY;
@@ -310,24 +353,6 @@ static word loadedVirt;
     GVLI_minimum = MakeWWFixed(0);
     GVLI_maximum = MakeWWFixed(MAX_MINUTES);
     GVLI_displayFormat = GVDF_INTEGER;
-}
-
-@object GenItemGroupClass ASSaverList = {
-    GI_visMoniker = "GeoAccelerator screen saver shows";
-    GI_comp = @ASSaverLogo, @ASSaverPicture;
-    GIGI_selection = FALSE;
-    HINT_DRAW_IN_BOX;
-    HINT_ORIENT_CHILDREN_HORIZONTALLY;
-    HINT_PLACE_MONIKER_ABOVE;
-    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
-}
-@object GenItemClass ASSaverLogo = {
-    GI_visMoniker = 'L', "Logo";
-    GII_identifier = FALSE;
-}
-@object GenItemClass ASSaverPicture = {
-    GI_visMoniker = 'W', "Last Words picture";
-    GII_identifier = TRUE;
 }
 
 @object GenGlyphClass ASNote = {
@@ -518,11 +543,6 @@ static void LoadPower(void)
 					ReadMinutes(INI_SUSPEND), FALSE);
     @call ASOff::MSG_GEN_VALUE_SET_INTEGER_VALUE(
 					ReadMinutes(INI_OFF), FALSE);
-    if (ASPowerStates() != 0) {
-	@call ASPowerBox::MSG_GEN_SET_ENABLED(VUM_NOW);
-    } else {
-	@call ASPowerBox::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
-    }
 }
 
 static void WriteMinutes(const char *key, word n)
@@ -537,9 +557,9 @@ static void WriteMinutes(const char *key, word n)
     }
 }
 
-/* put the Monitor Power program into the list of programs that GEOS
-   starts, or take it out */
-static void SetAutostart(Boolean start)
+/* the saver does this now: take the Monitor Power program of an earlier
+   version out of the list of programs that GEOS starts */
+static void RemoveMonitorPower(void)
 {
     char	name[FILE_LONGNAME_BUFFER_SIZE];
     word	i, len;
@@ -548,14 +568,9 @@ static void SetAutostart(Boolean start)
 		IFCC_INTACT << IFRF_CHAR_CONVERT_OFFSET | sizeof(name),
 		&len); i++) {
 	if (strcmp(name, POWER_PROGRAM) == 0) {
-	    if (!start) {
-		InitFileDeleteStringSection(INI_UI, INI_EXEC, i);
-	    }
+	    InitFileDeleteStringSection(INI_UI, INI_EXEC, i);
 	    return;
 	}
-    }
-    if (start) {
-	InitFileWriteStringSection(INI_UI, INI_EXEC, POWER_PROGRAM);
     }
 }
 
@@ -563,6 +578,7 @@ static void SavePower(void)
 {
     word	standby, suspend, off;
 
+    RemoveMonitorPower();
     if (ASPowerStates() == 0) {
 	return;
     }
@@ -572,7 +588,6 @@ static void SavePower(void)
     WriteMinutes(INI_STANDBY, standby);
     WriteMinutes(INI_SUSPEND, suspend);
     WriteMinutes(INI_OFF, off);
-    SetAutostart(standby != 0 || suspend != 0 || off != 0);
 }
 
 /* has the user given Last Words a picture? */
@@ -590,33 +605,75 @@ static Boolean HavePicture(void)
     return have;
 }
 
-static Boolean ReadPicture(void)
+/* what the ini file says; without a picture the saver shows the logo */
+static word ReadSaver(Boolean havePicture)
 {
-    Boolean b = FALSE;
+    char	text[DEVICE_LEN];
+    word	i, len;
+    Boolean	b = FALSE;
 
-    return !InitFileReadBoolean(INI_SAVER, INI_PICTURE, &b) && b;
+    if (!InitFileReadStringBuffer(INI_SAVER, INI_MONITOR, text,
+		IFCC_DOWNCASE << IFRF_CHAR_CONVERT_OFFSET | sizeof(text),
+		&len)) {
+	for (i = 0; i < SLEEP_STATES; i++) {
+	    if (strcmp(text, sleepNames[i]) == 0) {
+		return SV_SLEEP + i;
+	    }
+	}
+    }
+    return havePicture && !InitFileReadBoolean(INI_SAVER, INI_PICTURE, &b)
+						&& b ? SV_PICTURE : SV_LOGO;
+}
+
+/* the times count for a saver that shows something */
+static void EnableTimes(word saver)
+{
+    if (saver < SV_SLEEP && ASPowerStates() != 0) {
+	@call ASPowerBox::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+	@call ASPowerBox::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+}
+
+/* A choice that this computer does not have is not in the list; the arrow
+   keys would stop at a disabled one.  One from the ini file always is. */
+static void ShowSaver(optr item, word saver, Boolean have)
+{
+    if (have || saver == loadedSaver) {
+	@call item::MSG_GEN_SET_USABLE(VUM_NOW);
+    } else {
+	@call item::MSG_GEN_SET_NOT_USABLE(VUM_NOW);
+    }
 }
 
 static void LoadSaver(void)
 {
-    /* without a picture the saver shows the logo, whatever the key says */
-    if (HavePicture()) {
-	@call ASSaverPicture::MSG_GEN_SET_ENABLED(VUM_NOW);
-	loadedPicture = ReadPicture() ? TRUE : FALSE;
-    } else {
-	@call ASSaverPicture::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
-	loadedPicture = FALSE;
-    }
+    Boolean	havePicture = HavePicture();
+    word	states = ASPowerStates();
+
+    loadedSaver = ReadSaver(havePicture);
+    ShowSaver(@ASSaver1, SV_PICTURE, havePicture);
+    ShowSaver(@ASSaver2, SV_SLEEP, (states & 1) != 0);
+    ShowSaver(@ASSaver3, SV_SLEEP + 1, (states & 2) != 0);
+    ShowSaver(@ASSaver4, SV_SLEEP + 2, (states & 4) != 0);
     @call ASSaverList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
-						loadedPicture, FALSE);
+						loadedSaver, FALSE);
+    EnableTimes(loadedSaver);
 }
 
 static void SaveSaver(void)
 {
-    word picture = @call ASSaverList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    word saver = @call ASSaverList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
 
-    if (picture != loadedPicture) {
-	InitFileWriteBoolean(INI_SAVER, INI_PICTURE, picture);
+    if (saver == loadedSaver || saver >= SV_SLEEP + SLEEP_STATES) {
+	return;
+    }
+    if (saver >= SV_SLEEP) {
+	InitFileWriteString(INI_SAVER, INI_MONITOR,
+					sleepNames[saver - SV_SLEEP]);
+    } else {
+	InitFileDeleteEntry(INI_SAVER, INI_MONITOR);
+	InitFileWriteBoolean(INI_SAVER, INI_PICTURE, saver == SV_PICTURE);
     }
 }
 
@@ -902,6 +959,11 @@ static Boolean SaveSettings(void)
     if (type < MON_CUSTOM) {
 	SetRates(monitors[type].horiz, monitors[type].vert);
     }
+}
+
+@method ASProcessClass, MSG_AS_SAVER_TYPE
+{
+    EnableTimes(type);
 }
 
 @method ASProcessClass, MSG_AS_RATES_EDITED

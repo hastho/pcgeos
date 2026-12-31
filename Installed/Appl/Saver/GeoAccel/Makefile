@@ -4,10 +4,10 @@
 # If you edit it, you will lose your changes, should it be regenerated.
 #
 GEODE           = geoaccel
-ASM_TO_OBJS     = garetrace.asm
+ASM_TO_OBJS     = gapower.asm garetrace.asm
 UI_TO_RDFS      =
-SRCS            = geoaccel.goc garetrace.asm
-OBJS            = geoaccel.obj garetrace.obj
+SRCS            = gapower.asm garetrace.asm geoaccel.goc
+OBJS            = gapower.obj garetrace.obj geoaccel.obj
 LOBJS           =
 
 SYSMAKEFILE     = geode.mk
