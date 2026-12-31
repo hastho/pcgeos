@@ -1,0 +1,325 @@
+/***********************************************************************
+ *
+ * PROJECT:	GeoAccelerator Pack
+ * FILE:	gapref.goc
+ *
+ * DESCRIPTION:
+ *	Options of the GeoAccelerator screen saver.  Preferences, Lights Out
+ *	shows a button for them while this saver is chosen: it looks for a
+ *	library whose copyright notice is the name of the saver (local.mk),
+ *	and puts the objects from here into a dialog of its own.
+ *
+ *	The saver reads these keys of the ini file each time it starts:
+ *
+ *	    [geoaccel]
+ *	    lastWordsPicture = false	picture of Last Words, not the logo
+ *	    monitor = standby		or suspend, off: no picture, the
+ *					monitor sleeps at once
+ *	    [screen 0]
+ *	    monitorStandby = 10		minutes of the saver, 0 = never
+ *	    monitorSuspend = 20
+ *	    monitorOff = 30
+ *
+ *	Preferences duplicates the block with the objects.  Those in use are
+ *	in the copy: @UI(@object), never @object.
+ *
+ ***********************************************************************/
+
+@include <stdapp.goh>
+@include <config.goh>
+#include <initfile.h>
+#include <file.h>
+#include <Ansi/string.h>
+
+/* GEOS ignores spaces in section names: this is also [screen 0] */
+#define INI_SCREEN	"screen0"
+#define INI_STANDBY	"monitorStandby"
+#define INI_SUSPEND	"monitorSuspend"
+#define INI_OFF		"monitorOff"
+
+#define INI_SAVER	"geoaccel"
+#define INI_PICTURE	"lastWordsPicture"
+#define INI_MONITOR	"monitor"	/* one of sleepNames[], or no key */
+
+/* the file in which Last Words keeps its picture */
+#define LW_FILE		"LastWords Graphics File"
+#define LW_TOKEN	"LWDS"
+
+#define STATE_LEN	10		/* longer than all sleepNames[] */
+#define MAX_MINUTES	999
+
+/* what the screen saver shows */
+#define SV_LOGO		0
+#define SV_PICTURE	1
+#define SV_SLEEP	2		/* and up: nothing, the monitor sleeps */
+#define SLEEP_STATES	3
+/* the states in the ini file; the bit of a state is 1 << index */
+static const char * const sleepNames[SLEEP_STATES] = {
+    "standby", "suspend", "off"
+};
+
+/* the power states of the monitor that the card has, 0 for none (gapdrv.asm) */
+extern word _pascal GPPowerStates(void);
+
+/* the choice in the ini file */
+static word loadedSaver;
+
+/* the copy of the block that Preferences shows */
+static MemHandle uiBlock;
+@define UI(obj)	ConstructOptr(uiBlock, OptrToChunk(obj))
+
+@class GPInteractionClass, PrefInteractionClass;
+    @message (GEN_ITEM_GROUP_STATUS_MSG) MSG_GP_SAVER_TYPE;
+@endc
+@classdecl GPInteractionClass;
+
+@start Interface;
+@object GPInteractionClass GPRoot = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @GPSaverList, @GPPowerBox;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_LEFT_JUSTIFY_CHILDREN;
+}
+
+@object GenItemGroupClass GPSaverList = {
+    GI_visMoniker = "Screen saver shows";
+    GI_comp = @GPSaver0, @GPSaver1, @GPSaver2, @GPSaver3, @GPSaver4;
+    GIGI_selection = SV_LOGO;
+    GIGI_destination = @GPRoot;
+    ATTR_GEN_ITEM_GROUP_STATUS_MSG = MSG_GP_SAVER_TYPE;
+    HINT_DRAW_IN_BOX;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_PLACE_MONIKER_ABOVE;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+@object GenItemClass GPSaver0 = {
+    GI_visMoniker = "GeoAccelerator logo";
+    GII_identifier = SV_LOGO;
+}
+@object GenItemClass GPSaver1 = {
+    GI_visMoniker = "Picture of the Last Words saver";
+    GII_identifier = SV_PICTURE;
+}
+@object GenItemClass GPSaver2 = {
+    GI_visMoniker = "Nothing, monitor on standby";
+    GII_identifier = SV_SLEEP;
+}
+@object GenItemClass GPSaver3 = {
+    GI_visMoniker = "Nothing, monitor suspended";
+    GII_identifier = SV_SLEEP + 1;
+}
+@object GenItemClass GPSaver4 = {
+    GI_visMoniker = "Nothing, monitor off";
+    GII_identifier = SV_SLEEP + 2;
+}
+
+@object GenInteractionClass GPPowerBox = {
+    GI_visMoniker = "Then the monitor sleeps after minutes (0 = never)";
+    GI_comp = @GPStandby, @GPSuspend, @GPOff;
+    HINT_DRAW_IN_BOX;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_CENTER_CHILDREN_ON_MONIKERS;	/* the fields in a column */
+    HINT_LEFT_JUSTIFY_MONIKERS;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+@object GenValueClass GPStandby = {
+    GI_visMoniker = 't', "Standby:";
+    GVLI_minimum = MakeWWFixed(0);
+    GVLI_maximum = MakeWWFixed(MAX_MINUTES);
+    GVLI_displayFormat = GVDF_INTEGER;
+}
+@object GenValueClass GPSuspend = {
+    GI_visMoniker = 'u', "Suspend:";
+    GVLI_minimum = MakeWWFixed(0);
+    GVLI_maximum = MakeWWFixed(MAX_MINUTES);
+    GVLI_displayFormat = GVDF_INTEGER;
+}
+@object GenValueClass GPOff = {
+    GI_visMoniker = 'O', "Off:";
+    GVLI_minimum = MakeWWFixed(0);
+    GVLI_maximum = MakeWWFixed(MAX_MINUTES);
+    GVLI_displayFormat = GVDF_INTEGER;
+}
+
+@end Interface
+
+/***********************************************************************
+ *		Settings
+ ***********************************************************************/
+
+static word ReadMinutes(const char *key)
+{
+    word n = 0;
+
+    if (InitFileReadInteger(INI_SCREEN, key, &n)) {
+	n = 0;
+    }
+    return n > MAX_MINUTES ? MAX_MINUTES : n;
+}
+
+static void LoadPower(void)
+{
+    @call @UI(@GPStandby)::MSG_GEN_VALUE_SET_INTEGER_VALUE(
+					ReadMinutes(INI_STANDBY), FALSE);
+    @call @UI(@GPSuspend)::MSG_GEN_VALUE_SET_INTEGER_VALUE(
+					ReadMinutes(INI_SUSPEND), FALSE);
+    @call @UI(@GPOff)::MSG_GEN_VALUE_SET_INTEGER_VALUE(
+					ReadMinutes(INI_OFF), FALSE);
+}
+
+static void WriteMinutes(const char *key, word n)
+{
+    if (n == ReadMinutes(key)) {
+	return;
+    }
+    if (n == 0) {
+	InitFileDeleteEntry(INI_SCREEN, key);
+    } else {
+	InitFileWriteInteger(INI_SCREEN, key, n);
+    }
+}
+
+static void SavePower(void)
+{
+    word	standby, suspend, off;
+
+    if (GPPowerStates() == 0) {
+	return;
+    }
+    standby = @call @UI(@GPStandby)::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    suspend = @call @UI(@GPSuspend)::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    off = @call @UI(@GPOff)::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    WriteMinutes(INI_STANDBY, standby);
+    WriteMinutes(INI_SUSPEND, suspend);
+    WriteMinutes(INI_OFF, off);
+}
+
+/* has the user given Last Words a picture? */
+static Boolean HavePicture(void)
+{
+    GeodeToken	token;
+    Boolean	have;
+
+    FilePushDir();
+    FileSetStandardPath(SP_PRIVATE_DATA);
+    have = FileGetPathExtAttributes(LW_FILE, FEA_TOKEN, &token,
+						sizeof(token)) == 0
+	&& strncmp(token.GT_chars, LW_TOKEN, TOKEN_CHARS_LENGTH) == 0;
+    FilePopDir();
+    return have;
+}
+
+/* what the ini file says; without a picture the saver shows the logo */
+static word ReadSaver(Boolean havePicture)
+{
+    char	text[STATE_LEN];
+    word	i, len;
+    Boolean	b = FALSE;
+
+    if (!InitFileReadStringBuffer(INI_SAVER, INI_MONITOR, text,
+		IFCC_DOWNCASE << IFRF_CHAR_CONVERT_OFFSET | sizeof(text),
+		&len)) {
+	for (i = 0; i < SLEEP_STATES; i++) {
+	    if (strcmp(text, sleepNames[i]) == 0) {
+		return SV_SLEEP + i;
+	    }
+	}
+    }
+    return havePicture && !InitFileReadBoolean(INI_SAVER, INI_PICTURE, &b)
+						&& b ? SV_PICTURE : SV_LOGO;
+}
+
+/* the times count for a saver that shows something */
+static void EnableTimes(word saver)
+{
+    if (saver < SV_SLEEP && GPPowerStates() != 0) {
+	@call @UI(@GPPowerBox)::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+	@call @UI(@GPPowerBox)::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+}
+
+/* A choice that this computer does not have is not in the list; the arrow
+   keys would stop at a disabled one.  One from the ini file always is. */
+static void ShowSaver(optr item, word saver, Boolean have)
+{
+    if (have || saver == loadedSaver) {
+	@call item::MSG_GEN_SET_USABLE(VUM_NOW);
+    } else {
+	@call item::MSG_GEN_SET_NOT_USABLE(VUM_NOW);
+    }
+}
+
+static void LoadSaver(void)
+{
+    Boolean	havePicture = HavePicture();
+    word	states = GPPowerStates();
+
+    loadedSaver = ReadSaver(havePicture);
+    ShowSaver(@UI(@GPSaver1), SV_PICTURE, havePicture);
+    ShowSaver(@UI(@GPSaver2), SV_SLEEP, (states & 1) != 0);
+    ShowSaver(@UI(@GPSaver3), SV_SLEEP + 1, (states & 2) != 0);
+    ShowSaver(@UI(@GPSaver4), SV_SLEEP + 2, (states & 4) != 0);
+    @call @UI(@GPSaverList)::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
+						loadedSaver, FALSE);
+    EnableTimes(loadedSaver);
+}
+
+static void SaveSaver(void)
+{
+    word saver = @call @UI(@GPSaverList)::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+
+    if (saver == loadedSaver || saver >= SV_SLEEP + SLEEP_STATES) {
+	return;
+    }
+    if (saver >= SV_SLEEP) {
+	InitFileWriteString(INI_SAVER, INI_MONITOR,
+					sleepNames[saver - SV_SLEEP]);
+    } else {
+	InitFileDeleteEntry(INI_SAVER, INI_MONITOR);
+	InitFileWriteBoolean(INI_SAVER, INI_PICTURE, saver == SV_PICTURE);
+    }
+    loadedSaver = saver;
+}
+
+/***********************************************************************
+ *		GPInteractionClass
+ ***********************************************************************/
+
+@method GPInteractionClass, MSG_META_LOAD_OPTIONS
+{
+    uiBlock = OptrToHandle(oself);
+    @callsuper();
+    LoadPower();
+    LoadSaver();
+}
+
+@method GPInteractionClass, MSG_GEN_RESET
+{
+    @callsuper();
+    LoadPower();
+    LoadSaver();
+}
+
+/* OK in this dialog, and in the one of Lights Out */
+@method GPInteractionClass, MSG_META_SAVE_OPTIONS
+{
+    @callsuper();
+    SavePower();
+    SaveSaver();
+    InitFileCommit();
+}
+
+@method GPInteractionClass, MSG_GP_SAVER_TYPE
+{
+    EnableTimes(selection);
+}
+
+/***********************************************************************
+ *		Entry point for Preferences
+ ***********************************************************************/
+
+optr _export _pascal GPGetUI(void)
+{
+    return @GPRoot;
+}

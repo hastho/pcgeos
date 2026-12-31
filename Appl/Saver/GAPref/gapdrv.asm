@@ -1,7 +1,7 @@
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 PROJECT:	GeoAccelerator Pack
-FILE:		padriver.asm
+FILE:		gapdrv.asm
 
 DESCRIPTION:
 	Asks the video driver for the power states of the monitor.
@@ -16,22 +16,22 @@ include	ec.def
 include	driver.def
 include	Internal/monPower.def
 
-global	PAPOWERSTATES:far
+global	GPPOWERSTATES:far
 
-PADriver	segment	resource
+GPDriver	segment	resource
 	SetGeosConvention
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-		PAPOWERSTATES
+		GPPOWERSTATES
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-C DECLARATION:	extern word _pascal PAPowerStates(void);
+C DECLARATION:	extern word _pascal GPPowerStates(void);
 
 RETURN:		ax	- states as bits; 0: the driver does not know the
 			  function, or the BIOS of the card cannot do it
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
-PAPOWERSTATES	proc	far
+GPPOWERSTATES	proc	far
 		uses	bx, cx, dx, si, di, ds, es
 		.enter
 		mov	ax, GDDT_VIDEO
@@ -54,7 +54,7 @@ PAPOWERSTATES	proc	far
 done:
 		.leave
 		ret
-PAPOWERSTATES	endp
+GPPOWERSTATES	endp
 
 	SetDefaultConvention
-PADriver	ends
+GPDriver	ends

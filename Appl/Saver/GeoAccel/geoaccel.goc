@@ -62,7 +62,7 @@ extern word _pascal GAMonitorPower(word request); /* gapower.asm */
 #define MAX_MINUTES	999
 #define TICKS_PER_MINUTE 3600L
 
-/* the Accelerator module of Preferences writes this */
+/* the options in Lights Out write this: Appl/Saver/GAPref */
 #define INI_CATEGORY	"geoaccel"
 #define INI_PICTURE	"lastWordsPicture"
 #define INI_MONITOR	"monitor"

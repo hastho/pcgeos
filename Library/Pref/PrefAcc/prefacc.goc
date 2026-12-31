@@ -5,8 +5,8 @@
  *
  * DESCRIPTION:
  *	Preferences module with the settings of the accelerated video
- *	drivers.  It edits these
- *	keys of the ini file; the drivers read them when GEOS starts:
+ *	drivers.  It edits these keys of the ini file; the drivers read them
+ *	when GEOS starts:
  *
  *	    [screen 0]
  *	    horizSync = 30-50		line rates of the monitor, kHz
@@ -15,13 +15,9 @@
  *	    hardwareCursor = false	mouse pointer of the card
  *	    virtualWidth = 1024		a screen larger than the video mode;
  *	    virtualHeight = 768		only the S3 driver, 256 colors
- *	    monitorStandby = 10		minutes without input, 0 = never;
- *	    monitorSuspend = 20		read by the GeoAccelerator screen saver
- *	    monitorOff = 30
  *
- *	    [geoaccel]
- *	    lastWordsPicture = false	what the GeoAccelerator screen saver
- *					shows; it reads this when it starts
+ *	The settings of the screen saver are in Preferences, Lights Out:
+ *	Appl/Saver/GAPref.
  *
  *	The driver refuses a video mode outside the monitor limits, and GEOS
  *	starts with the plain VGA driver.  The window must therefore fit on
@@ -56,18 +52,6 @@
 #define INI_CURSOR	"hardwareCursor"
 #define INI_VIRT_WIDTH	"virtualWidth"
 #define INI_VIRT_HEIGHT	"virtualHeight"
-#define INI_STANDBY	"monitorStandby"
-#define INI_SUSPEND	"monitorSuspend"
-#define INI_OFF		"monitorOff"
-
-/* the GeoAccelerator screen saver */
-#define INI_SAVER	"geoaccel"
-#define INI_PICTURE	"lastWordsPicture"
-#define LW_FILE		"LastWords Graphics File"
-#define LW_TOKEN	"LWDS"
-
-#define INI_MONITOR	"monitor"	/* one of sleepNames[], or no key */
-
 /* Earlier versions had a program for the power states.  GEOS keeps the list
    of programs to start here: */
 #define INI_UI		"ui"
@@ -86,23 +70,12 @@
 
 #define RATE_LEN	40		/* longest list of rates */
 #define DEVICE_LEN	80
-#define MAX_MINUTES	999
 #define MAX_RATE	255		/* kHz or Hz */
 
 /* options in PAAccelGroup */
 #define AO_ENGINE	0x01
 #define AO_CURSOR	0x02
 #define AO_VIRTUAL	0x04		/* not in the group: PAVirtList */
-
-/* what the screen saver shows */
-#define SV_LOGO		0
-#define SV_PICTURE	1
-#define SV_SLEEP	2		/* and up: nothing, the monitor sleeps */
-#define SLEEP_STATES	3
-/* the states in the ini file; the bit of a state is 1 << index */
-static const char * const sleepNames[SLEEP_STATES] = {
-    "standby", "suspend", "off"
-};
 
 /* monitor types: index in monitors[] */
 #define MON_NONE	0
@@ -135,12 +108,8 @@ static const word virtSizes[VIRT_SIZES][2] = {
     { 0, 0 }, { 800, 600 }, { 1024, 768 }, { 1280, 1024 }
 };
 
-/* the power states of the monitor that the card has, 0 for none (asdriver.asm) */
-extern word _pascal PAPowerStates(void);
-
 /* the options as they were loaded, to see what the user changed */
 static word loadedOptions;
-static word loadedSaver;
 static word loadedVirt;
 
 /* Settings that count only when GEOS starts again were saved. */
@@ -152,7 +121,6 @@ static MemHandle uiBlock;
 
 @class PADialogClass, PrefDialogClass;
     @message (GEN_ITEM_GROUP_STATUS_MSG) MSG_PA_MONITOR_TYPE;
-    @message (GEN_ITEM_GROUP_STATUS_MSG) MSG_PA_SAVER_TYPE;
     @message void MSG_PA_RATES_EDITED();
     @message void MSG_PA_SAVED();
     @instance Boolean PAI_closing = FALSE;	/* see MSG_GEN_APPLY */
@@ -194,7 +162,7 @@ when GEOS starts again.  Restart GEOS now?";
     GI_visMoniker = "Accelerator";
     GI_states = @default & ~GS_USABLE;
     GI_comp = @PADevice, @PARunning, @PAMonitorBox, @PAAccelGroup,
-	      @PAVirtList, @PASaverList, @PAPowerBox;
+	      @PAVirtList;
     GII_type = GIT_PROPERTIES;
     GII_visibility = GIV_DIALOG;
     HINT_INTERACTION_SINGLE_USAGE;
@@ -315,63 +283,6 @@ when GEOS starts again.  Restart GEOS now?";
 @object GenItemClass PAVirt3 = {
     GI_visMoniker = "Virtual desktop: 1280 x 1024";
     GII_identifier = 3;
-}
-
-@object GenItemGroupClass PASaverList = {
-    GI_comp = @PASaver0, @PASaver1, @PASaver2, @PASaver3, @PASaver4;
-    GIGI_selection = SV_LOGO;
-    GIGI_destination = @PADialog;
-    ATTR_GEN_ITEM_GROUP_STATUS_MSG = MSG_PA_SAVER_TYPE;
-    HINT_ITEM_GROUP_MINIMIZE_SIZE;
-    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
-}
-@object GenItemClass PASaver0 = {
-    GI_visMoniker = "GeoAccelerator saver: logo";
-    GII_identifier = SV_LOGO;
-}
-@object GenItemClass PASaver1 = {
-    GI_visMoniker = "GeoAccelerator saver: Last Words picture";
-    GII_identifier = SV_PICTURE;
-}
-@object GenItemClass PASaver2 = {
-    GI_visMoniker = "GeoAccelerator saver: monitor on standby";
-    GII_identifier = SV_SLEEP;
-}
-@object GenItemClass PASaver3 = {
-    GI_visMoniker = "GeoAccelerator saver: monitor suspended";
-    GII_identifier = SV_SLEEP + 1;
-}
-@object GenItemClass PASaver4 = {
-    GI_visMoniker = "GeoAccelerator saver: monitor off";
-    GII_identifier = SV_SLEEP + 2;
-}
-
-@object GenInteractionClass PAPowerBox = {
-    GI_visMoniker = "Then the monitor sleeps after minutes (0 = never)";
-    GI_comp = @PAStandby, @PASuspend, @PAOff;
-    HINT_DRAW_IN_BOX;
-    HINT_ORIENT_CHILDREN_VERTICALLY;
-    HINT_CENTER_CHILDREN_ON_MONIKERS;	/* the fields in a column */
-    HINT_LEFT_JUSTIFY_MONIKERS;
-    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
-}
-@object GenValueClass PAStandby = {
-    GI_visMoniker = 't', "Standby:";
-    GVLI_minimum = MakeWWFixed(0);
-    GVLI_maximum = MakeWWFixed(MAX_MINUTES);
-    GVLI_displayFormat = GVDF_INTEGER;
-}
-@object GenValueClass PASuspend = {
-    GI_visMoniker = 'u', "Suspend:";
-    GVLI_minimum = MakeWWFixed(0);
-    GVLI_maximum = MakeWWFixed(MAX_MINUTES);
-    GVLI_displayFormat = GVDF_INTEGER;
-}
-@object GenValueClass PAOff = {
-    GI_visMoniker = 'O', "Off:";
-    GVLI_minimum = MakeWWFixed(0);
-    GVLI_maximum = MakeWWFixed(MAX_MINUTES);
-    GVLI_displayFormat = GVDF_INTEGER;
 }
 
 @end Interface
@@ -521,39 +432,7 @@ static word DriverOptions(const char *driver)
     return 0;
 }
 
-static word ReadMinutes(const char *key)
-{
-    word n = 0;
-
-    if (InitFileReadInteger(INI_SCREEN, key, &n)) {
-	n = 0;
-    }
-    return n > MAX_MINUTES ? MAX_MINUTES : n;
-}
-
-static void LoadPower(void)
-{
-    @call @UI(@PAStandby)::MSG_GEN_VALUE_SET_INTEGER_VALUE(
-					ReadMinutes(INI_STANDBY), FALSE);
-    @call @UI(@PASuspend)::MSG_GEN_VALUE_SET_INTEGER_VALUE(
-					ReadMinutes(INI_SUSPEND), FALSE);
-    @call @UI(@PAOff)::MSG_GEN_VALUE_SET_INTEGER_VALUE(
-					ReadMinutes(INI_OFF), FALSE);
-}
-
-static void WriteMinutes(const char *key, word n)
-{
-    if (n == ReadMinutes(key)) {
-	return;
-    }
-    if (n == 0) {
-	InitFileDeleteEntry(INI_SCREEN, key);
-    } else {
-	InitFileWriteInteger(INI_SCREEN, key, n);
-    }
-}
-
-/* the saver does this now: take the Monitor Power program of an earlier
+/* the screen saver does this now: take the Monitor Power program of an earlier
    version out of the list of programs that GEOS starts */
 static void RemoveMonitorPower(void)
 {
@@ -567,109 +446,6 @@ static void RemoveMonitorPower(void)
 	    InitFileDeleteStringSection(INI_UI, INI_EXEC, i);
 	    return;
 	}
-    }
-}
-
-static void SavePower(void)
-{
-    word	standby, suspend, off;
-
-    RemoveMonitorPower();
-    if (PAPowerStates() == 0) {
-	return;
-    }
-    standby = @call @UI(@PAStandby)::MSG_GEN_VALUE_GET_INTEGER_VALUE();
-    suspend = @call @UI(@PASuspend)::MSG_GEN_VALUE_GET_INTEGER_VALUE();
-    off = @call @UI(@PAOff)::MSG_GEN_VALUE_GET_INTEGER_VALUE();
-    WriteMinutes(INI_STANDBY, standby);
-    WriteMinutes(INI_SUSPEND, suspend);
-    WriteMinutes(INI_OFF, off);
-}
-
-/* has the user given Last Words a picture? */
-static Boolean HavePicture(void)
-{
-    GeodeToken	token;
-    Boolean	have;
-
-    FilePushDir();
-    FileSetStandardPath(SP_PRIVATE_DATA);
-    have = FileGetPathExtAttributes(LW_FILE, FEA_TOKEN, &token,
-						sizeof(token)) == 0
-	&& strncmp(token.GT_chars, LW_TOKEN, TOKEN_CHARS_LENGTH) == 0;
-    FilePopDir();
-    return have;
-}
-
-/* what the ini file says; without a picture the saver shows the logo */
-static word ReadSaver(Boolean havePicture)
-{
-    char	text[DEVICE_LEN];
-    word	i, len;
-    Boolean	b = FALSE;
-
-    if (!InitFileReadStringBuffer(INI_SAVER, INI_MONITOR, text,
-		IFCC_DOWNCASE << IFRF_CHAR_CONVERT_OFFSET | sizeof(text),
-		&len)) {
-	for (i = 0; i < SLEEP_STATES; i++) {
-	    if (strcmp(text, sleepNames[i]) == 0) {
-		return SV_SLEEP + i;
-	    }
-	}
-    }
-    return havePicture && !InitFileReadBoolean(INI_SAVER, INI_PICTURE, &b)
-						&& b ? SV_PICTURE : SV_LOGO;
-}
-
-/* the times count for a saver that shows something */
-static void EnableTimes(word saver)
-{
-    if (saver < SV_SLEEP && PAPowerStates() != 0) {
-	@call @UI(@PAPowerBox)::MSG_GEN_SET_ENABLED(VUM_NOW);
-    } else {
-	@call @UI(@PAPowerBox)::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
-    }
-}
-
-/* A choice that this computer does not have is not in the list; the arrow
-   keys would stop at a disabled one.  One from the ini file always is. */
-static void ShowSaver(optr item, word saver, Boolean have)
-{
-    if (have || saver == loadedSaver) {
-	@call item::MSG_GEN_SET_USABLE(VUM_NOW);
-    } else {
-	@call item::MSG_GEN_SET_NOT_USABLE(VUM_NOW);
-    }
-}
-
-static void LoadSaver(void)
-{
-    Boolean	havePicture = HavePicture();
-    word	states = PAPowerStates();
-
-    loadedSaver = ReadSaver(havePicture);
-    ShowSaver(@UI(@PASaver1), SV_PICTURE, havePicture);
-    ShowSaver(@UI(@PASaver2), SV_SLEEP, (states & 1) != 0);
-    ShowSaver(@UI(@PASaver3), SV_SLEEP + 1, (states & 2) != 0);
-    ShowSaver(@UI(@PASaver4), SV_SLEEP + 2, (states & 4) != 0);
-    @call @UI(@PASaverList)::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
-						loadedSaver, FALSE);
-    EnableTimes(loadedSaver);
-}
-
-static void SaveSaver(void)
-{
-    word saver = @call @UI(@PASaverList)::MSG_GEN_ITEM_GROUP_GET_SELECTION();
-
-    if (saver == loadedSaver || saver >= SV_SLEEP + SLEEP_STATES) {
-	return;
-    }
-    if (saver >= SV_SLEEP) {
-	InitFileWriteString(INI_SAVER, INI_MONITOR,
-					sleepNames[saver - SV_SLEEP]);
-    } else {
-	InitFileDeleteEntry(INI_SAVER, INI_MONITOR);
-	InitFileWriteBoolean(INI_SAVER, INI_PICTURE, saver == SV_PICTURE);
     }
 }
 
@@ -871,9 +647,6 @@ static void LoadSettings(void)
 	@call @UI(@PACursor)::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
     }
 
-    LoadPower();
-    LoadSaver();
-
     ReadKey(INI_DEVICE, text, sizeof(text));
     if (text[0] == 0) {
 	MemLock(OptrToHandle(@PANoDevice));
@@ -938,8 +711,7 @@ static Boolean SaveSettings(void)
 				(state & AO_CURSOR) ? TRUE : FALSE);
     }
     SaveVirtual();
-    SavePower();
-    SaveSaver();
+    RemoveMonitorPower();
     InitFileCommit();
     return TRUE;
 }
@@ -1011,11 +783,6 @@ static Boolean SaveSettings(void)
     if (selection < MON_CUSTOM) {
 	SetRates(monitors[selection].horiz, monitors[selection].vert);
     }
-}
-
-@method PADialogClass, MSG_PA_SAVER_TYPE
-{
-    EnableTimes(selection);
 }
 
 @method PADialogClass, MSG_PA_RATES_EDITED
