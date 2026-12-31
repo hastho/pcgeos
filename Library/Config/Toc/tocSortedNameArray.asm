@@ -378,12 +378,12 @@ TocSortedNameArrayAdd	proc far
 
 		push	dx			; data offset
 		
-		push	ax
+		push	ax, cx			; HugeArrayLock changes cx
 		clr	dx
 		call	HugeArrayLock		; ds:si - element
 EC <		tst	ax					>
 EC <		ERROR_Z ELEMENT_NUMBER_OUT_OF_BOUNDS		>
-		pop	ax
+		pop	ax, cx			; cx = data size
 		
 		segxchg	ds, es
 		mov	di, si
