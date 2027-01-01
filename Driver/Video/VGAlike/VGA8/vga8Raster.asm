@@ -808,15 +808,49 @@ ok1:
 mapPalette:
 		; handle the case where there is a palette with the bitmap.
 		; Read each byte, look it up in the table, then write that
-		; corresponding byte out
+		; corresponding byte out.  VidPutBits has copied the palette
+		; to dgroup, so most of them can be done four at a time with
+		; plain moves, and the frame buffer gets words.  VidPutLine
+		; has not, but its pieces are short.
 		;
+		push	cx, dx
+		mov	ax, ss
+		cmp	ss:[bmPalette].segment, ax
+		jne	paletteRest
+		shr	cx, 1
+		shr	cx, 1
+		jz	paletteRestFour
+		clr	bh
+mapPaletteFour:
+		mov	bl, ds:[si]
+		mov	al, ss:[bmPaletteCopy][bx]
+		mov	bl, ds:[si]+1
+		mov	ah, ss:[bmPaletteCopy][bx]
+		stosw
+		mov	bl, ds:[si]+2
+		mov	dl, ss:[bmPaletteCopy][bx]
+		mov	bl, ds:[si]+3
+		mov	dh, ss:[bmPaletteCopy][bx]
+		mov	ax, dx
+		stosw
+		add	si, 4
+		dec	cx
+		jnz	mapPaletteFour
+paletteRestFour:
+		pop	cx, dx
+		and	cx, 3
+		jcxz	done
+		jmp	mapPaletteByte
+paletteRest:
+		pop	cx, dx
+mapPaletteByte:
 		lodsb				; get the first byte
 		push	es			; map to palette
 		les	bx, ss:[bmPalette]	; es:bx - palette
 		xlat	es:[bx]
 		pop	es
 		stosb				; write to frame buffer
-		loop	mapPalette
+		loop	mapPaletteByte
 		jmp	done
 
 mapPalMask:

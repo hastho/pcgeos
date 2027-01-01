@@ -229,6 +229,12 @@ ForceRef	bmLMask
 bmMaskSize	word				; size of mask per scan line
 bmPalette	dword				; far pointer to palette info
 
+ifdef	IS_VGA8
+ifndef	IS_MEM
+bmPaletteCopy	byte 256 dup (?)		; the palette itself
+endif
+endif
+
 ifdef	IS_CLR24
 ifndef	IS_DIRECT_COLOR
 transPalette	word 256 dup (?)		; bmPalette converted to RGB

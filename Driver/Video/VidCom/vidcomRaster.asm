@@ -1033,6 +1033,27 @@ endif
 		mov	ax, bm.PBA_pal.segment
 		mov	ss:[bmPalette].segment, ax
 
+ifdef	IS_VGA8
+ifndef	IS_MEM
+		; an 8-bit bitmap uses the palette for each pixel: copy it
+		; to dgroup, where it can be reached with no segment load
+
+		mov	al, bl
+		and	al, mask BMT_FORMAT
+		cmp	al, BMF_8BIT
+		jne	getScanRoutine
+		push	ds, es
+		lds	si, ss:[bmPalette]
+		segmov	es, ss, ax
+		mov	di, offset bmPaletteCopy
+		mov	cx, 256/2
+		rep	movsw
+		pop	ds, es
+		mov	ss:[bmPalette].segment, ss
+		mov	ss:[bmPalette].offset, offset bmPaletteCopy
+endif
+endif
+
 		; see which routine to call to xfer bitmap: b/w, color or grey
 getScanRoutine:
 
