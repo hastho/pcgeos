@@ -1,0 +1,71 @@
+/***********************************************************************
+ * PROJECT:	Image Bench
+ * FILE:	decij.goc
+ *
+ * Decoding with IJGJPEG.  The settings are those of the graphics import
+ * library (Library/Breadbox/ImpGraph/IMPBMP/impjpeg.goc).
+ ***********************************************************************/
+@include <stdapp.goh>
+#include <Ansi/stdio.h>
+#include <Ansi/stdlib.h>
+#include <jpeglib.h>
+#include "imgbench.h"
+
+Boolean DecodeIJ(FileHandle fh, word mode, dword *sum)
+{
+    struct jpeg_decompress_struct *cinfo;
+    struct jpeg_error_mgr *jerr;
+    FILE *in;
+    MemHandle rowH;
+    JSAMPROW row;
+    word size;
+    Boolean ok = FALSE;
+
+    FilePos(fh, 0, FILE_POS_START);
+    in = fdopen(fh, "r");
+    if (!in) return FALSE;
+    cinfo = malloc(sizeof(*cinfo));
+    jerr = malloc(sizeof(*jerr));
+    if (!cinfo || !jerr) goto done;
+
+    cinfo->err = jpeg_std_error(jerr);
+    jpeg_create_decompress(cinfo);
+    jpeg_stdio_src(cinfo, in);
+#if PROGRESS_DISPLAY
+    jpeg_init_loadProgress(cinfo, 0);
+#endif
+    if (jpeg_read_header(cinfo, TRUE) == JPEG_HEADER_OK) {
+	cinfo->dct_method = JDCT_FASTEST;
+	if (mode == IJ_DITHER) {
+	    cinfo->dither_mode = JDITHER_FS;
+	    cinfo->do_fancy_upsampling = 0;
+	    cinfo->quantize_colors = TRUE;
+	    cinfo->two_pass_quantize = FALSE;
+	    cinfo->desired_number_of_colors = 216;
+	}
+	jpeg_calc_output_dimensions(cinfo);
+	jpeg_start_decompress(cinfo);
+	size = cinfo->output_width * cinfo->output_components;
+	rowH = MemAlloc(size, HF_DYNAMIC, HAF_ZERO_INIT);
+	if (rowH) {
+	    while (cinfo->output_scanline < cinfo->output_height) {
+		row = MemLock(rowH);
+		if (!jpeg_read_scanlines(cinfo, &row, 1)) {
+		    MemUnlock(rowH);
+		    break;
+		}
+		if (sum) Checksum(sum, row, size);
+		MemUnlock(rowH);
+	    }
+	    ok = (cinfo->output_scanline == cinfo->output_height);
+	    MemFree(rowH);
+	}
+	if (ok) jpeg_finish_decompress(cinfo);
+    }
+    jpeg_destroy_decompress(cinfo);
+done:
+    if (jerr) free(jerr);
+    if (cinfo) free(cinfo);
+    fdclose(in);
+    return ok;
+}

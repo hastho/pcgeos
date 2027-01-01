@@ -1,0 +1,374 @@
+/***********************************************************************
+ *
+ * PROJECT:	Image Bench
+ * FILE:	imgbench.goc
+ *
+ * DESCRIPTION:
+ *	Times the image decoding libraries of GEOS 4: IJGJPEG, FJPEG,
+ *	PNGLIB (with ZLIB) and GIFLIB.  The pictures are in the folder
+ *	IMGBENCH in DOCUMENT; Images/mkimages.py makes them.
+ *
+ *	Each test decodes its picture once for the checksum of the pixels,
+ *	then again and again for at least MIN_TICKS.  The time includes
+ *	reading the file; the first line of the report shows how long
+ *	reading alone takes.  JPEG lines go to a buffer, as both libraries
+ *	return them; PNG and GIF make a bitmap in a VM file, because their
+ *	libraries do that themselves.  The last tests draw bitmaps to the
+ *	screen: they show which formats suit the video driver.
+ *
+ *	The report is shown in the window and added to the end of
+ *	DOCUMENT\IMGBENCH.TXT.
+ *
+ * INI file, category [imgbench]:
+ *	autorun = true	run once after the start, then quit
+ *	first = n, last = n	run only these tests (1...)
+ *	seconds = n	shortest time of a test (default 3)
+ *
+ ***********************************************************************/
+
+@include <stdapp.goh>
+#include <file.h>
+#include <vm.h>
+#include <hugearr.h>
+#include <graphics.h>
+#include <initfile.h>
+#include <timer.h>
+#include <timedate.h>
+#include <sysstats.h>
+#include <system.h>
+#include <Ansi/string.h>
+#include <Ansi/stdio.h>
+#include <pnglib.h>
+@include <giflib.goh>
+#include "imgbench.h"
+
+#define TICKS_PER_SEC	60
+#define REP_MAX		1600
+#define PIC_W		320	/* size of the pictures */
+#define PIC_H		240
+
+typedef ByteEnum Decoder;
+#define D_READ		0	/* only read the file */
+#define D_FJPEG		1
+#define D_IJG_RGB	2
+#define D_IJG_DITHER	3
+#define D_PNG		4
+#define D_GIF		5
+#define D_DRAW		6	/* draw the bitmap that PNGLIB makes */
+#define D_DRAW_PACKED	7	/* the same after GrCompactBitmap */
+#define D_DRAW_SYSTEM	8	/* an 8-bit bitmap without a palette */
+
+typedef struct {
+    const char	*T_name;
+    const char	*T_file;
+    Decoder	T_decoder;
+    dword	T_sum;		/* checksum with the original libraries */
+} Test;
+
+static const Test tests[] = {
+    { "Read file",		"PHOTO.PNG",	D_READ,		0 },
+    { "FJPEG 4:2:0",		"PHOTO420.JPG", D_FJPEG,	0x24B72884 },
+    { "FJPEG 4:4:4",		"PHOTO444.JPG", D_FJPEG,	0x153232F5 },
+    { "IJGJPEG 4:2:0",		"PHOTO420.JPG", D_IJG_RGB,	0x5AA72A16 },
+    { "IJGJPEG 4:4:4",		"PHOTO444.JPG", D_IJG_RGB,	0x153232F5 },
+    { "IJGJPEG progressive",	"PHOTOPRG.JPG", D_IJG_RGB,	0x5AA72A16 },
+    { "IJGJPEG 256 colors",	"PHOTO420.JPG", D_IJG_DITHER,	0x8723511C },
+    { "PNGLIB photo",		"PHOTO.PNG",	D_PNG,		0x71AF21C2 },
+    { "PNGLIB screen",		"SCREEN.PNG",	D_PNG,		0x65DCE0DA },
+    { "GIFLIB screen",		"SCREEN.GIF",	D_GIF,		0x65DCE0DA },
+    { "Draw 24 bits",		"PHOTO.PNG",	D_DRAW,		0 },
+    { "Draw 24 bits packed",	"PHOTO.PNG",	D_DRAW_PACKED,	0 },
+    { "Draw 8 bits palette",	"SCREEN.PNG",	D_DRAW,		0 },
+    { "Draw 8 bits packed",	"SCREEN.PNG",	D_DRAW_PACKED,	0 },
+    { "Draw 8 bits system",	"SCREEN.PNG",	D_DRAW_SYSTEM,	0 }
+};
+#define NUM_TESTS	(sizeof(tests) / sizeof(tests[0]))
+
+@class IBProcessClass, GenProcessClass;
+@message void MSG_IB_RUN();
+@message void MSG_IB_STEP(word test = cx);
+@endc
+@classdecl IBProcessClass, neverSaved;
+
+@start AppResource;
+@object GenApplicationClass IBApp = {
+    GI_visMoniker = list { @IBTextMoniker };
+    GI_comp = @IBPrimary;
+    gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS) = @IBPrimary;
+}
+@visMoniker IBTextMoniker = "Image Bench";
+@end AppResource;
+
+@start Interface;
+@object GenPrimaryClass IBPrimary = {
+    GI_comp = @IBText, @IBRun;
+    HINT_SIZE_WINDOW_AS_DESIRED;
+    HINT_CENTER_CHILDREN_HORIZONTALLY;
+}
+@object GenTextClass IBText = {
+    GI_attrs = @default | GA_READ_ONLY;
+    GTXI_attrs = @default | GTA_INIT_SCROLLING;
+    GTXI_maxLength = REP_MAX;
+    ATTR_GEN_TEXT_DEFAULT_CHAR_ATTR =
+	((VTDS_12 << VTDCA_SIZE_OFFSET) | VTDF_URW_MONO);
+    HINT_FIXED_SIZE = {
+	SST_PIXELS | 560, SST_LINES_OF_TEXT | 16, 0
+    };
+}
+@object GenTriggerClass IBRun = {
+    GI_visMoniker = 'R', "Run";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_IB_RUN;
+}
+@end Interface;
+
+static char report[REP_MAX];
+static Boolean autoQuit = FALSE;
+static Boolean running = FALSE;
+
+static void AddReport(const char *s)
+{
+    if (strlen(report) + strlen(s) >= REP_MAX) return;
+    strcat(report, s);
+    @call IBText::MSG_VIS_TEXT_APPEND_PTR(s, 0);
+}
+
+/* Two 16-bit sums: of the bytes, and of the first sum after each byte. */
+void Checksum(dword *sum, const byte *p, word size)
+{
+    word a = (word)*sum, b = (word)(*sum >> 16);
+
+    while (size--) {
+	a += *p++;
+	b += a;
+    }
+    *sum = ((dword)b << 16) | a;
+}
+
+static Boolean ReadAll(FileHandle fh)
+{
+    static byte buf[1024];
+
+    FilePos(fh, 0, FILE_POS_START);
+    while (FileRead(fh, buf, sizeof(buf), FALSE) == sizeof(buf)) ;
+    return TRUE;
+}
+
+/* Checksum of the lines of a bitmap in a VM file, then free it. */
+static Boolean EndBitmap(VMFileHandle vm, VMBlockHandle bm, dword *sum)
+{
+    dword i, n;
+    void *p;
+    word size;
+
+    if (!bm) return FALSE;
+    if (sum) {
+	n = HugeArrayGetCount(vm, bm);
+	for (i = 0; i < n; i++) {
+	    if (HugeArrayLock(vm, bm, i, &p, &size)) {
+		Checksum(sum, p, size);
+		HugeArrayUnlock(p);
+	    }
+	}
+    }
+    VMFreeVMChain(vm, VMCHAIN_MAKE_FROM_VM_BLOCK(bm));
+    return TRUE;
+}
+
+/* The bitmap for a drawing test. */
+static VMBlockHandle MakeBitmap(Decoder d, FileHandle fh, VMFileHandle vm)
+{
+    pngAlphaTransformData alpha;
+    VMBlockHandle bm, bm2;
+    void *s, *e;
+    word size, y;
+
+    memset(&alpha, 0, sizeof(alpha));
+    FilePos(fh, 0, FILE_POS_START);
+    bm = pngImportConvertFile(fh, vm, &alpha);
+    if (!bm || d == D_DRAW) return bm;
+    if (d == D_DRAW_PACKED) {
+	bm2 = GrCompactBitmap(vm, bm, vm);
+    } else {
+	bm2 = GrCreateBitmapRaw(BMF_8BIT | BMT_COMPLEX, PIC_W, PIC_H, vm);
+	for (y = 0; bm2 && y < PIC_H; y++) {
+	    if (HugeArrayLock(vm, bm, y, &s, &size)) {
+		if (HugeArrayLock(vm, bm2, y, &e, &size)) {
+		    memcpy(e, s, PIC_W);
+		    HugeArrayDirty(e);
+		    HugeArrayUnlock(e);
+		}
+		HugeArrayUnlock(s);
+	    }
+	}
+    }
+    VMFreeVMChain(vm, VMCHAIN_MAKE_FROM_VM_BLOCK(bm));
+    return bm2;
+}
+
+static Boolean Decode(Decoder d, FileHandle fh, VMFileHandle vm, dword *sum)
+{
+    pngAlphaTransformData alpha;
+    GifError err;
+
+    switch (d) {
+    case D_FJPEG:
+	return DecodeFJ(fh, sum);
+    case D_IJG_RGB:
+	return DecodeIJ(fh, IJ_RGB, sum);
+    case D_IJG_DITHER:
+	return DecodeIJ(fh, IJ_DITHER, sum);
+    case D_PNG:
+	FilePos(fh, 0, FILE_POS_START);
+	alpha.method = PNG_AT_TRESHOLD;
+	alpha.alphaThreshold = 127;
+	alpha.blendColor.RGB_red = alpha.blendColor.RGB_green =
+				   alpha.blendColor.RGB_blue = 255;
+	return EndBitmap(vm, pngImportConvertFile(fh, vm, &alpha), sum);
+    case D_GIF:
+	FilePos(fh, 0, FILE_POS_START);
+	return EndBitmap(vm, GifImportBitmapFHandle(fh, vm, &err), sum);
+    default:
+	return ReadAll(fh);
+    }
+}
+
+static void RunTest(const Test *t)
+{
+    char line[120], res[40];
+    FileHandle fh;
+    VMFileHandle vm;
+    dword sum = 0, start, ticks, runs = 0;
+    word seconds = 3;
+    Boolean ok;
+    VMBlockHandle bm = 0;
+    GStateHandle gs = 0;
+
+    InitFileReadInteger("imgbench", "seconds", &seconds);
+    FilePushDir();
+    FileSetStandardPath(SP_DOCUMENT);
+    fh = FileSetCurrentPath(0, "IMGBENCH") ?
+	 FileOpen(t->T_file, FILE_ACCESS_R | FILE_DENY_W) : 0;
+    FileSetStandardPath(SP_WASTE_BASKET);
+    vm = VMOpen("imgbench tmp", VMAF_FORCE_READ_WRITE, VMO_CREATE_TRUNCATE, 0);
+    FilePopDir();
+
+    if (!fh) {
+	sprintf(line, "%-20s no file %s\r", t->T_name, t->T_file);
+    } else if (!vm) {
+	sprintf(line, "%-20s no temporary file\r", t->T_name);
+    } else {
+	if (t->T_decoder >= D_DRAW) {
+	    bm = MakeBitmap(t->T_decoder, fh, vm);
+	    gs = GrCreateState(@call IBPrimary::MSG_VIS_QUERY_WINDOW());
+	    ok = (bm && gs);
+	} else {
+	    ok = Decode(t->T_decoder, fh, vm, &sum);
+	}
+	start = TimerGetCount();
+	while (TimerGetCount() == start) ;	/* begin with a whole tick */
+	start++;
+	do {
+	    if (!ok) break;
+	    if (bm) GrDrawHugeBitmap(gs, 8, 24, vm, bm);
+	    else ok = Decode(t->T_decoder, fh, vm, 0);
+	    runs++;
+	    ticks = TimerGetCount() - start;
+	} while (ticks < (dword)seconds * TICKS_PER_SEC);
+	if (!ok) {
+	    sprintf(line, "%-20s FAILED\r", t->T_name);
+	} else {
+	    if (!sum) res[0] = 0;
+	    else sprintf(res, "%08lX %s", sum, !t->T_sum ? "" :
+			 (sum == t->T_sum) ? "ok" : "DIFFERENT PIXELS");
+	    /* 1/60 s = 16 2/3 ms: tenths of ms = ticks * 500 / 3 */
+	    ticks = ticks * 500 / 3 / runs;
+	    sprintf(line, "%-20s %6lu.%lu ms %5lu x  %s\r", t->T_name,
+		    ticks / 10, ticks % 10, runs, res);
+	}
+    }
+    if (gs) {
+	GrDestroyState(gs);
+	@call IBPrimary::MSG_VIS_INVALIDATE();
+    }
+    AddReport(line);
+    if (vm) VMClose(vm, FILE_NO_ERRORS);
+    if (fh) FileClose(fh, FILE_NO_ERRORS);
+    FilePushDir();
+    FileSetStandardPath(SP_WASTE_BASKET);
+    FileDelete("imgbench tmp");
+    FilePopDir();
+}
+
+static void WriteReport(void)
+{
+    FileHandle fh;
+    char *p, *e;
+
+    FilePushDir();
+    FileSetStandardPath(SP_DOCUMENT);
+    fh = FileCreate("IMGBENCH.TXT",
+		    FCF_NATIVE | FILE_CREATE_NO_TRUNCATE | FILE_ACCESS_W
+		    | FILE_DENY_W, FILE_ATTR_NORMAL);
+    if (fh) {
+	FilePos(fh, 0, FILE_POS_END);
+	for (p = report; (e = strchr(p, '\r')) != 0; p = e + 1) {
+	    FileWrite(fh, p, e - p, FALSE);
+	    FileWrite(fh, "\r\n", 2, FALSE);
+	}
+	FileWrite(fh, "\r\n", 2, FALSE);
+	FileClose(fh, FALSE);
+    }
+    FilePopDir();
+}
+
+@method IBProcessClass, MSG_IB_RUN
+{
+    TimerDateAndTime now;
+    char line[80];
+    word proc;
+
+    if (running) return;
+    running = TRUE;
+    @call IBRun::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    @call IBText::MSG_VIS_TEXT_DELETE_ALL();
+    report[0] = 0;
+    TimerGetDateAndTime(&now);
+    proc = SGC_PROCESSOR(SysGetConfig());
+    sprintf(line, "Image Bench 1.0  %u-%02u-%02u %02u:%02u  processor %s\r",
+	    now.TDAT_year, now.TDAT_month, now.TDAT_day, now.TDAT_hours,
+	    now.TDAT_minutes, (proc == SPT_80386) ? "386" : "486+");
+    AddReport(line);
+    @send self::MSG_IB_STEP(0);
+}
+
+/* One test for each message, so that the window shows the results. */
+@method IBProcessClass, MSG_IB_STEP
+{
+    word first = 1, last = NUM_TESTS;
+
+    InitFileReadInteger("imgbench", "first", &first);
+    InitFileReadInteger("imgbench", "last", &last);
+    if (test + 1 >= first && test < last) RunTest(&tests[test]);
+    if (test + 1 < NUM_TESTS) {
+	@send self::MSG_IB_STEP(test + 1);
+	return;
+    }
+    WriteReport();
+    running = FALSE;
+    @call IBRun::MSG_GEN_SET_ENABLED(VUM_NOW);
+    if (autoQuit) @send IBApp::MSG_META_QUIT();
+}
+
+@method IBProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
+{
+    Boolean on = FALSE;
+    word id;
+
+    @callsuper();
+    if (!InitFileReadBoolean("imgbench", "autorun", &on) && on) {
+	autoQuit = TRUE;
+	TimerStart(TIMER_EVENT_ONE_SHOT, oself, 5 * TICKS_PER_SEC,
+		   MSG_IB_RUN, 0, &id);
+    }
+}

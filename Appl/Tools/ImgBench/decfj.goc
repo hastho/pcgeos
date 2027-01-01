@@ -1,0 +1,45 @@
+/***********************************************************************
+ * PROJECT:	Image Bench
+ * FILE:	decfj.goc
+ *
+ * Decoding with FJPEG, as the graphics import library does it for a true
+ * color display (Library/Breadbox/ImpGraph/IMPBMP/impfjpeg.goc).
+ ***********************************************************************/
+@include <stdapp.goh>
+#include <Ansi/stdio.h>
+#include <Ansi/stdlib.h>
+#include <../../Library/Breadbox/Fjpeg/fjpeg.h>
+#include "imgbench.h"
+
+Boolean DecodeFJ(FileHandle fh, dword *sum)
+{
+    struct fjpeg_decompress_struct *cinfo;
+    FILE *in;
+    JSAMPARRAY buffer;
+    Boolean ok = FALSE;
+
+    FilePos(fh, 0, FILE_POS_START);
+    in = fdopen(fh, "r");
+    if (!in) return FALSE;
+    cinfo = malloc(sizeof(*cinfo));
+    if (cinfo) {
+	fjpeg_create_decompress(cinfo);
+	fjpeg_stdio_src(cinfo, in);
+#if PROGRESS_DISPLAY
+	fjpeg_init_loadProgress(cinfo, 0);
+#endif
+	if (fjpeg_read_header(cinfo) == JPEG_HEADER_OK) {
+	    fjpeg_start_decompress(cinfo);
+	    buffer = fjpeg_smallocarr(cinfo, cinfo->image_width * 3, 1);
+	    while (buffer && cinfo->output_scanline < cinfo->image_height) {
+		if (!fjpeg_read_scanlines(cinfo, buffer, 1)) break;
+		if (sum) Checksum(sum, buffer[0], cinfo->image_width * 3);
+	    }
+	    ok = (cinfo->output_scanline == cinfo->image_height);
+	}
+	fjpeg_destroy_decompress(cinfo);
+	free(cinfo);
+    }
+    fdclose(in);
+    return ok;
+}
