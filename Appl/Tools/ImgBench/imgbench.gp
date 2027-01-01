@@ -15,7 +15,7 @@ type     appl, process, single
 class    IBProcessClass
 appobj   IBApp
 heapspace 12000
-stack    6000
+stack    12000
 
 library	geos
 library	ui
