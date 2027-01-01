@@ -11,6 +11,8 @@ library geos
 library ansic 
 library extgraph
 
+resource GifCoreCode code read-only shared
+
 
 # proto 1.0
 

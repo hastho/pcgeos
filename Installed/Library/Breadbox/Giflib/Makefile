@@ -4,13 +4,14 @@
 # If you edit it, you will lose your changes, should it be regenerated.
 #
 GEODE           = giflib
-MAIN            = EXPFILE.goc EXPSTR.goc IMPFILE.goc
+MAIN            = IMPFILE.goc EXPFILE.goc EXPSTR.goc
+ASMTOOLS        = asmtoolsManager.asm
 UI_TO_RDFS      =
-OBJS            = EXPFILE.obj EXPSTR.obj IMPFILE.obj
-COMMON          = config.h
-MODULES         =
+OBJS            = IMPFILE.obj EXPFILE.obj EXPSTR.obj
+COMMON          = config.h gifasm.h
+MODULES         = ASMTOOLS
 CMODULES        = Main
-SRCS            = $(MAIN) $(COMMON)
+SRCS            = $(MAIN) $(ASMTOOLS) $(COMMON)
 LOBJS           =
 LIBOBJ          = $(DEVEL_DIR)/Include/$(GEODE).ldf
 LIBNAME         = giflib
