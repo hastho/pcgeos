@@ -6,6 +6,7 @@
 /* @(#) $Id$ */
 
 #include "zlib.h"
+#include "zlib386.h"
 
 #define BASE 65521L /* largest prime smaller than 65536 */
 #define NMAX 5552
@@ -23,6 +24,10 @@ uLong ZEXPORT adler32(adler, buf, len)
     const Bytef *buf;
     uInt len;
 {
+#ifdef ZLIB_386_ASM
+    if (buf == Z_NULL) return 1L;
+    return len ? adler32_386(adler, buf, len) : adler;
+#else
     unsigned long s1 = adler & 0xffff;
     unsigned long s2 = (adler >> 16) & 0xffff;
     int k;
@@ -45,4 +50,5 @@ uLong ZEXPORT adler32(adler, buf, len)
         s2 %= BASE;
     }
     return (s2 << 16) | s1;
+#endif
 }

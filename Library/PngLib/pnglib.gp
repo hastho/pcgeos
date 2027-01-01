@@ -16,6 +16,8 @@ library         ansic
 library         zlib
 library         extgraph
 
+resource PngCoreCode code read-only shared
+
 export PNGIMPORTCONVERTFILE
 export PNGIMPORTCHECKHEADER
 export PNGIMPORTPROCESSCHUNKS

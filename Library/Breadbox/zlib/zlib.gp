@@ -19,6 +19,8 @@ platform        geos20
 library         geos
 library         ansic
 
+resource ZlibCoreCode code read-only shared
+
 export          ADLER32
 export          COMPRESS
 export          CRC32

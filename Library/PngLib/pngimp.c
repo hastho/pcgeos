@@ -1197,6 +1197,9 @@ void _pascal _export pngPad2BitTo4Bit(unsigned char *input, unsigned int width, 
 /* Unfilter-Function for processing PNG image data, basically the heart of PNG */
 static void unfilterRow(unsigned char *data, unsigned char *previousRow, unsigned long bytesPerPixel, unsigned long rowBytes)
 {
+#ifdef PNG_386_ASM
+    png_unfilter_386(data + 1, previousRow, (word) bytesPerPixel, (word) rowBytes, *data);
+#else
     unsigned char *currentRow = data;
     unsigned char filterType = *currentRow; /* just the first byte! */
     unsigned long i;
@@ -1241,4 +1244,5 @@ static void unfilterRow(unsigned char *data, unsigned char *previousRow, unsigne
             /* Invalid filter type */
             return;
     }
+#endif
 }

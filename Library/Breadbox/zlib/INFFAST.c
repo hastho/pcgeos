@@ -9,6 +9,7 @@
 #include "infcodes.h"
 #include "infutil.h"
 #include "inffast.h"
+#include "zlib386.h"
 
 struct inflate_codes_state {int dummy;}; /* for buggy compilers */
 
@@ -19,6 +20,72 @@ struct inflate_codes_state {int dummy;}; /* for buggy compilers */
 /* macros for bit input with no checking and for returning unused bytes */
 #define GRABBITS(j) {while(k<(j)){b|=((uLong)NEXTBYTE)<<k;k+=8;}}
 #define UNGRAB {c=z->avail_in-n;c=(k>>3)<c?k>>3:c;n+=c;p-=c;k-=c<<3;}
+
+#ifdef ZLIB_386_ASM
+
+/* the assembler code has this size too */
+typedef char check_state_size[sizeof(inflate_fast_state) == 32 ? 1 : -1];
+
+/* see the C version below */
+int inflate_fast(bl, bd, tl, td, s, z)
+uInt bl, bd;
+inflate_huft *tl;
+inflate_huft *td; /* need separate declaration for Borland C++ */
+inflate_blocks_statef *s;
+z_streamp z;
+{
+  inflate_fast_state f;
+  uLong b;              /* bit buffer */
+  uInt k;               /* bits in bit buffer */
+  Bytef *p;             /* input data pointer */
+  uInt n;               /* bytes available there */
+  Bytef *q;             /* output window write pointer */
+  uInt m;               /* bytes to end of window or read pointer */
+  uInt c;
+  uInt r;
+
+  /* the assembler code has one segment for both tables (always true now);
+     inflate_codes decodes one code if this function does nothing */
+  if (PTR_SEG(tl) != PTR_SEG(td))
+    return Z_OK;
+
+  /* load input, output, bit values */
+  LOAD
+
+  f.in = p;
+  f.in_limit = PTR_OFF(p) + (n - 10);
+  f.out = q;
+  f.out_limit = PTR_OFF(q) + (m - 258);
+  f.bitb = b;
+  f.bitk = k;
+  f.window = PTR_OFF(s->window);
+  f.end = PTR_OFF(s->end);
+  f.table_seg = PTR_SEG(tl);
+  f.tl = PTR_OFF(tl);
+  f.td = PTR_OFF(td);
+  f.ml = inflate_mask[bl];
+  f.md = inflate_mask[bd];
+
+  r = inflate_fast_386(&f);
+
+  n -= (uInt)(f.in - p);
+  p = f.in;
+  q = f.out;
+  b = f.bitb;
+  k = f.bitk;
+  UNGRAB
+  UPDATE
+
+  if (r == IFR_MORE)
+    return Z_OK;
+  if (r == IFR_END)
+    return Z_STREAM_END;
+  z->msg = (char*)(r == IFR_BAD_CODE ? "invalid literal/length code" :
+                   "invalid distance code");
+  return Z_DATA_ERROR;
+}
+
+#else /* !ZLIB_386_ASM */
 
 /* Called with number of bytes left to write in window at least 258
    (the maximum string length) and number of input bytes available
@@ -168,3 +235,5 @@ z_streamp z;
   UPDATE
   return Z_OK;
 }
+
+#endif /* !ZLIB_386_ASM */
