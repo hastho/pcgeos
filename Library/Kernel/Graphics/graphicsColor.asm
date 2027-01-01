@@ -27,6 +27,9 @@ ROUTINES:
     GLB GrSetPalette		Set one or more palette entries
     GLB GrGetPalette		Get the current palette
     GLB GrSetPaletteEntry	Set one entry in the current palette
+    INT MapRGBScanToDefaultIndex Map a row of RGB values to the default
+				palette
+
     INT MapRGBtoIndex		Take an RGB value and a palette, return a
 				closest RGB and a color table index
 
@@ -860,7 +863,6 @@ MapRGBtoIndex	proc	far
 red		local	word
 green		local	word
 blue		local	word
-default		local	word
 		.enter
 
 		mov	dl, ch			; set limit on search
@@ -872,7 +874,6 @@ default		local	word
 		mov	al, bh			; get blue
 		mov	blue, ax
 		push	si			; save pointer
-		clr	default
 		cmp	ch, 0ffh		; searching entire palette?
 		je	checkDefault
 afterCheckDefault:
@@ -922,12 +923,9 @@ skip3rd:
 		jz	done			; bail if perfect match
 nextOne:
 		inc	ch			; on to next index
-		jz	nearlyDone
+		jz	done
 		cmp	ch, dh 			; check vs #entries
 		jbe	checkLoop		; one to next entry
-
-nearlyDone:	tst	default
-		jnz	tryColorCubeMap
 
 		; all done, get index for closest one and lookup RGB
 done:
@@ -942,9 +940,9 @@ done:
 		.leave
 		ret
 
-		; If the entire default system palette is being checked, 
-		; we can get intelligent about searching the last 216 
-		; entries in the palette and speed things up significantly.
+		; If the entire default system palette is being checked, the
+		; color cube in its last 216 entries gives the answer, or
+		; one of the few other entries in the list of that cube cell.
 checkDefault:
 		mov	ax, ds
 		cmp	ax, segment defaultPalette
@@ -952,74 +950,381 @@ checkDefault:
 		cmp	si, offset defaultPalette
 		jne	afterCheckDefault
 
-		; Now re-enter the usual proceedings, but
-		; we only look at the initial 32 entries.  Sweet!
-
-		inc	default
-		mov	dh, 31			; check #0 - #31
-		jmp	afterCheckDefault
-
-tryColorCubeMap:
-		; Skip past the eight unused palette entries.
-
-		add	ch, 8			; ch = 40
-		add	si, 8 * 3		; *ds:si <- palette[40]
-
-		; In the 6x6x6 color cube, the closest palette entry is:
-		;
-		; 40 + (((red + 019h) / 033h) * 6 +
-		;      ((green + 019h) / 033h)) * 6 +
-		;      ((blue + 019h) / 033h)
-		;
-		; We use the colorCubeMap table to avoid the ugly divide.
-		; Besides, what's another 256 bytes between friends, eh?
-
-		push	cx			; save cl
-		mov	bx, offset colorCubeMap	; ds:bx <- color map
-		mov	ax, red
-		xlat	cs:[colorCubeMap]
-		mov	dl, al			; multiply al by 6
-		shl	al, 1			; * 2
-		add	al, dl			; * 3
-		shl	al, 1			; * 6
+		mov	bx, red
+		mov	cl, bl
+		mov	al, cs:[cubeRed][bx]
+		mov	bx, green
+		mov	ch, bl
+		add	al, cs:[cubeGreen][bx]
+		mov	bx, blue
+		mov	dl, bl
+		add	al, cs:[cubeBlue][bx]	; al <- number of the cell
+		mov	bl, al			; bh is 0
+		mov	bl, cs:[cubeListOffset][bx]
+		tst	bl
+		jz	cubeEntry
+		call	MapRGBWithList		; al <- index
+		jmp	haveCubeIndex
+cubeEntry:
+		add	al, CUBE_FIRST_INDEX
+haveCubeIndex:
 		mov	cl, al
-		mov	ax, green
-		xlat	cs:[colorCubeMap]
-		add	al, cl
-		mov	dl, al			; multiply al by 6
-		shl	al, 1			; * 2
-		add	al, dl			; * 3
-		shl	al, 1			; * 6
-		mov	cl, al
-		mov	ax, blue
-		xlat	cs:[colorCubeMap]
-		add	cl, al			; cl <- index - 40
-		mov	dh, cl
-		add	dh, ch			; dh <- index
-
-		; Determine the offset of the index into the palette.
-		; ds:si currently points to palette[index - 40].
-
-		clr	ch			; cx <- index - 40
-		mov	ax, cx			; ax <- index - 40
-		shl	ax, 1
-		add	ax, cx
-		add	si, ax			; *ds:si <- palette[index]
-		
-		pop	cx			; restore cl
-		mov	ch, dh			; checking this entry
-		dec	default
-		clr	ah
-		jmp	checkLoop
+		jmp	done
 
 MapRGBtoIndex	endp
 
-colorCubeMap	label	byte
-	byte	26 dup (0)		; #000 - #025
-	byte	51 dup (1)		; #026 - #076
-	byte	51 dup (2)		; #077 - #127
-	byte	51 dup (3)		; #128 - #178
-	byte	51 dup (4)		; #179 - #229
-	byte	26 dup (5)		; #230 - #255
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		MapRGBWithList
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Closest entry of the default palette for a color whose cell
+		of the color cube has a list of other entries to look at
+
+CALLED BY:	INTERNAL
+		MapRGBtoIndex, MapRGBScanToDefaultIndex
+
+PASS:		al	- number of the cube cell (0-215)
+		bx	- offset of the list in cubeLists (not 0)
+		cl	- R component to match
+		ch	- G component to match
+		dl	- B component to match
+
+RETURN:		al	- index
+
+DESTROYED:	ah, bx, dh
+
+PSEUDO CODE/STRATEGY:
+		The distance is the one of MapRGBtoIndex:
+			delta-R + delta-G + delta-B + largest delta
+		With equal distances the lowest index wins, as in a search
+		through the palette from its start: the entries of a list are
+		in that order, and all of them come before the cube.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+MapRGBWithList	proc	near
+		uses	si, di, bp
+		.enter
+
+		lea	si, cs:[cubeLists][bx]	; cs:si <- list
+		add	al, CUBE_FIRST_INDEX
+		push	ax			; save index of the cube entry
+
+		; bp <- distance to the cube entry
+
+		clr	ah, bh
+		mov	bl, cl
+		mov	al, cs:[cubeDelta][bx]
+		mov	dh, al			; dh <- largest delta
+		mov	bp, ax
+		mov	bl, ch
+		mov	al, cs:[cubeDelta][bx]
+		add	bp, ax
+		cmp	al, dh
+		jbe	cubeBlueDelta
+		mov	dh, al
+cubeBlueDelta:
+		mov	bl, dl
+		mov	al, cs:[cubeDelta][bx]
+		add	bp, ax
+		cmp	al, dh
+		jbe	cubeMax
+		mov	dh, al
+cubeMax:
+		mov	al, dh
+		add	bp, ax
+		inc	bp			; the list wins if equal
+		pop	bx			; bl <- best index
+
+		; compare with each entry of the list
+entryLoop:
+		mov	al, cs:[si]+1
+		sub	al, cl
+		jnc	redPos
+		neg	al
+redPos:
+		mov	dh, al
+		mov	di, ax			; ah is 0
+		mov	al, cs:[si]+2
+		sub	al, ch
+		jnc	greenPos
+		neg	al
+greenPos:
+		add	di, ax
+		cmp	al, dh
+		jbe	doBlue
+		mov	dh, al
+doBlue:
+		mov	al, cs:[si]+3
+		sub	al, dl
+		jnc	bluePos
+		neg	al
+bluePos:
+		add	di, ax
+		cmp	al, dh
+		jbe	haveMax
+		mov	dh, al
+haveMax:
+		mov	al, dh
+		add	di, ax			; di <- distance
+		cmp	di, bp
+		jae	nextEntry
+		mov	bp, di
+		mov	bl, cs:[si]
+nextEntry:
+		add	si, 4
+		cmp	{byte} cs:[si], CUBE_LIST_END
+		jne	entryLoop
+
+		mov	al, bl
+		.leave
+		ret
+MapRGBWithList	endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		MapRGBScanToDefaultIndex
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Map a row of RGB values to the closest entries of the default
+		palette, with the same result as MapRGBtoIndex
+
+CALLED BY:	INTERNAL
+		RGBtoSVGA
+
+PASS:		ds:si	- RGBValues
+		es:di	- buffer for the indices, may be the same as ds:si
+		cx	- number of RGBValues (not 0)
+
+RETURN:		ds:si, es:di - after the last one
+
+DESTROYED:	ax, bx, cx, dx
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+MapRGBScanToDefaultIndex	proc	far
+count		local	word	push cx
+lastRedGreen	local	word
+lastBlueIndex	local	word
+		.enter
+		cld
+
+		; The last color that needed a list is remembered, as many
+		; pictures have areas of one color.  Start with black.
+
+		clr	bx			; bh stays 0
+		mov	lastRedGreen, bx
+		mov	lastBlueIndex, bx	; index of black is 0
+pixelLoop:
+		mov	bl, ds:[si].RGB_red
+		mov	al, cs:[cubeRed][bx]
+		mov	bl, ds:[si].RGB_green
+		add	al, cs:[cubeGreen][bx]
+		mov	bl, ds:[si].RGB_blue
+		add	al, cs:[cubeBlue][bx]	; al <- number of the cell
+		mov	bl, al
+		mov	bl, cs:[cubeListOffset][bx]
+		tst	bl
+		jnz	useList
+		add	al, CUBE_FIRST_INDEX
+storeIndex:
+		add	si, size RGBValue
+		stosb
+		dec	count
+		jnz	pixelLoop
+
+		.leave
+		ret
+
+useList:
+		mov	cx, {word} ds:[si].RGB_red	; cl <- R, ch <- G
+		mov	dl, ds:[si].RGB_blue
+		cmp	cx, lastRedGreen
+		jne	searchList
+		mov	dh, lastBlueIndex.high
+		cmp	dl, lastBlueIndex.low
+		jne	searchList
+		mov	al, dh
+		jmp	storeIndex
+searchList:
+		call	MapRGBWithList		; al <- index
+		clr	bh
+		mov	lastRedGreen, cx
+		mov	lastBlueIndex.low, dl
+		mov	lastBlueIndex.high, al
+		jmp	storeIndex
+MapRGBScanToDefaultIndex	endp
+
+;
+; Tables for the 6x6x6 color cube at the end of the default palette.  Its
+; components are multiples of 0x33, the closest one to N is (N + 0x19) / 0x33:
+;
+;	#000 - #025	0
+;	#026 - #076	1
+;	#077 - #127	2
+;	#128 - #178	3
+;	#179 - #229	4
+;	#230 - #255	5
+;
+; The number of a cell is (red * 6 + green) * 6 + blue.
+;
+CUBE_FIRST_INDEX	equ	40
+CUBE_LIST_END		equ	0xff
+
+cubeRed		label	byte
+	byte	26 dup (0)
+	byte	51 dup (36)
+	byte	51 dup (72)
+	byte	51 dup (108)
+	byte	51 dup (144)
+	byte	26 dup (180)
+
+cubeGreen	label	byte
+	byte	26 dup (0)
+	byte	51 dup (6)
+	byte	51 dup (12)
+	byte	51 dup (18)
+	byte	51 dup (24)
+	byte	26 dup (30)
+
+cubeBlue	label	byte
+	byte	26 dup (0)
+	byte	51 dup (1)
+	byte	51 dup (2)
+	byte	51 dup (3)
+	byte	51 dup (4)
+	byte	26 dup (5)
+
+; distance of a component to the closest one of the cube
+cubeDelta	label	byte
+	byte	0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+	byte	16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 25, 24, 23, 22, 21, 20
+	byte	19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4
+	byte	3, 2, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+	byte	13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 25, 24, 23
+	byte	22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7
+	byte	6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
+	byte	10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25
+	byte	25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10
+	byte	9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6
+	byte	7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22
+	byte	23, 24, 25, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13
+	byte	12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3
+	byte	4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
+	byte	20, 21, 22, 23, 24, 25, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16
+	byte	15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0
+
+;
+; The first 32 entries of the default palette (16 colors, 16 greys) are not in
+; the cube.  For each cell, cubeListOffset has the offset in cubeLists of a
+; list with those entries that are the closest one for at least one color of
+; the cell, 0 if there are none.  An entry of a list is index, R, G, B.
+;
+; If defaultPalette changes, these tables must change too.
+;
+cubeListOffset	label	byte
+	byte	1, 10, 0, 19, 19, 0, 10, 10, 0, 19, 19, 0
+	byte	0, 0, 0, 0, 0, 0, 24, 24, 0, 29, 29, 0
+	byte	24, 24, 0, 29, 29, 0, 0, 0, 0, 0, 0, 0
+	byte	10, 10, 0, 19, 19, 0, 10, 34, 47, 19, 56, 65
+	byte	0, 47, 47, 0, 65, 65, 24, 24, 0, 29, 29, 0
+	byte	24, 70, 79, 29, 84, 93, 0, 79, 79, 0, 93, 93
+	byte	0, 0, 0, 0, 0, 0, 0, 47, 47, 0, 65, 65
+	byte	0, 47, 98, 111, 65, 65, 0, 0, 111, 111, 0, 0
+	byte	0, 79, 79, 0, 93, 93, 0, 79, 79, 0, 93, 93
+	byte	120, 120, 0, 125, 125, 0, 130, 130, 0, 125, 125, 0
+	byte	139, 139, 111, 111, 0, 0, 0, 0, 111, 144, 157, 0
+	byte	0, 0, 0, 157, 157, 0, 0, 0, 0, 0, 0, 0
+	byte	120, 120, 0, 125, 125, 0, 130, 166, 179, 125, 184, 193
+	byte	139, 198, 179, 0, 193, 193, 0, 0, 0, 157, 157, 0
+	byte	0, 207, 207, 157, 212, 225, 0, 207, 207, 0, 225, 225
+	byte	0, 0, 0, 0, 0, 0, 0, 179, 179, 0, 193, 193
+	byte	0, 179, 179, 0, 193, 193, 0, 0, 0, 0, 0, 0
+	byte	0, 207, 207, 0, 225, 225, 0, 207, 207, 0, 225, 234
+
+cubeLists	label	byte
+	byte	0			; offset 0: no list
+	byte	0, 0x00, 0x00, 0x00
+	byte	17, 0x11, 0x11, 0x11
+	byte	CUBE_LIST_END
+	byte	17, 0x11, 0x11, 0x11
+	byte	18, 0x22, 0x22, 0x22
+	byte	CUBE_LIST_END
+	byte	1, 0x00, 0x00, 0xaa
+	byte	CUBE_LIST_END
+	byte	2, 0x00, 0xaa, 0x00
+	byte	CUBE_LIST_END
+	byte	3, 0x00, 0xaa, 0xaa
+	byte	CUBE_LIST_END
+	byte	18, 0x22, 0x22, 0x22
+	byte	19, 0x33, 0x33, 0x33
+	byte	20, 0x44, 0x44, 0x44
+	byte	CUBE_LIST_END
+	byte	8, 0x55, 0x55, 0x55
+	byte	20, 0x44, 0x44, 0x44
+	byte	CUBE_LIST_END
+	byte	1, 0x00, 0x00, 0xaa
+	byte	9, 0x55, 0x55, 0xff
+	byte	CUBE_LIST_END
+	byte	9, 0x55, 0x55, 0xff
+	byte	CUBE_LIST_END
+	byte	2, 0x00, 0xaa, 0x00
+	byte	10, 0x55, 0xff, 0x55
+	byte	CUBE_LIST_END
+	byte	10, 0x55, 0xff, 0x55
+	byte	CUBE_LIST_END
+	byte	3, 0x00, 0xaa, 0xaa
+	byte	11, 0x55, 0xff, 0xff
+	byte	CUBE_LIST_END
+	byte	11, 0x55, 0xff, 0xff
+	byte	CUBE_LIST_END
+	byte	8, 0x55, 0x55, 0x55
+	byte	22, 0x66, 0x66, 0x66
+	byte	23, 0x77, 0x77, 0x77
+	byte	CUBE_LIST_END
+	byte	23, 0x77, 0x77, 0x77
+	byte	24, 0x88, 0x88, 0x88
+	byte	CUBE_LIST_END
+	byte	4, 0xaa, 0x00, 0x00
+	byte	CUBE_LIST_END
+	byte	5, 0xaa, 0x00, 0xaa
+	byte	CUBE_LIST_END
+	byte	4, 0xaa, 0x00, 0x00
+	byte	6, 0xaa, 0x55, 0x00
+	byte	CUBE_LIST_END
+	byte	6, 0xaa, 0x55, 0x00
+	byte	CUBE_LIST_END
+	byte	7, 0xaa, 0xaa, 0xaa
+	byte	24, 0x88, 0x88, 0x88
+	byte	25, 0x99, 0x99, 0x99
+	byte	CUBE_LIST_END
+	byte	7, 0xaa, 0xaa, 0xaa
+	byte	27, 0xbb, 0xbb, 0xbb
+	byte	CUBE_LIST_END
+	byte	4, 0xaa, 0x00, 0x00
+	byte	6, 0xaa, 0x55, 0x00
+	byte	12, 0xff, 0x55, 0x55
+	byte	CUBE_LIST_END
+	byte	12, 0xff, 0x55, 0x55
+	byte	CUBE_LIST_END
+	byte	5, 0xaa, 0x00, 0xaa
+	byte	13, 0xff, 0x55, 0xff
+	byte	CUBE_LIST_END
+	byte	13, 0xff, 0x55, 0xff
+	byte	CUBE_LIST_END
+	byte	6, 0xaa, 0x55, 0x00
+	byte	12, 0xff, 0x55, 0x55
+	byte	CUBE_LIST_END
+	byte	14, 0xff, 0xff, 0x55
+	byte	CUBE_LIST_END
+	byte	27, 0xbb, 0xbb, 0xbb
+	byte	28, 0xcc, 0xcc, 0xcc
+	byte	29, 0xdd, 0xdd, 0xdd
+	byte	CUBE_LIST_END
+	byte	29, 0xdd, 0xdd, 0xdd
+	byte	30, 0xee, 0xee, 0xee
+	byte	CUBE_LIST_END
+	byte	15, 0xff, 0xff, 0xff
+	byte	30, 0xee, 0xee, 0xee
+	byte	CUBE_LIST_END
 
 GraphicsSemiCommon ends
