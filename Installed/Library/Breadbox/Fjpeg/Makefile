@@ -4,13 +4,14 @@
 # If you edit it, you will lose your changes, should it be regenerated.
 #
 GEODE           = fjpeg
-CODE            = decode.c init.c main.c
+CODE            = main.c init.c decode.c
+ASMTOOLS        = asmtoolsManager.asm
 UI_TO_RDFS      =
-OBJS            = decode.obj init.obj main.obj
-COMMON          = fjpeg.h intern.h
-MODULES         =
+OBJS            = main.obj init.obj decode.obj
+COMMON          = intern.h fjpeg.h
+MODULES         = ASMTOOLS
 CMODULES        = code
-SRCS            = $(CODE) $(COMMON)
+SRCS            = $(CODE) $(ASMTOOLS) $(COMMON)
 LOBJS           =
 LIBOBJ          = $(DEVEL_DIR)/Include/$(GEODE).ldf
 LIBNAME         = fjpeg

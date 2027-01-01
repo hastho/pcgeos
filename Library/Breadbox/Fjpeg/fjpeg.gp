@@ -18,6 +18,8 @@ library	geos
 library ui
 library ansic
 
+resource JpegCoreCode code read-only shared
+
 entry FJPEGENTRY
 
 # the following export matching the above one but are suffixed by fjpeg

@@ -244,8 +244,7 @@ typedef struct {
    * than HUFF_LOOKAHEAD bits long, we can obtain its length and
    * the corresponding symbol directly from these tables.
    */
-  int look_nbits[1<<HUFF_LOOKAHEAD]; /* # bits, or 0 if too long */
-  UINT8 look_sym[1<<HUFF_LOOKAHEAD]; /* symbol, or unused */
+  UINT16 look[1<<HUFF_LOOKAHEAD]; /* # bits | symbol << 8; 0 if too long */
 } d_derived_tbl;
 
 typedef struct {		/* Bitreading state saved across MCUs */

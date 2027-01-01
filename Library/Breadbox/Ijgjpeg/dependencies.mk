@@ -1,5 +1,5 @@
 ASMTOOLS.obj \
-ASMTOOLS.eobj: ASMTOOLS/asmtoolsManager.asm \
+ASMTOOLS.eobj: ASMTOOLS/asmtoolsManager.asm ASMTOOLS/jpeg386.asm \
                 
 JFDCTFLT.obj \
 JFDCTFLT.eobj: ./jinclude.h jconfig.h Ansi/stdio.h geos.h Ansi/string.h \

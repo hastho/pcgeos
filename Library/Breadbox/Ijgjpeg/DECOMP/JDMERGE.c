@@ -67,6 +67,9 @@ typedef struct {
 
   JDIMENSION out_row_width;	/* samples per output row */
   JDIMENSION rows_to_go;	/* counts rows remaining in image */
+#ifdef JPEG_386_ASM
+  word table_seg;		/* table for the assembler code */
+#endif
 } jdmerge_upsampler;
 
 typedef jdmerge_upsampler * jdmerge_upsample_ptr;
@@ -76,6 +79,7 @@ typedef jdmerge_upsampler * jdmerge_upsample_ptr;
 #define FIX(x)		((INT32) ((x) * (1L<<SCALEBITS) + 0.5))
 
 
+#ifndef JPEG_386_ASM
 /*
  * Initialize tables for YCC->RGB colorspace conversion.
  * This is taken directly from jdcolor.c; see that file for more info.
@@ -118,6 +122,7 @@ build_ycc_rgb_table (j_decompress_ptr cinfo)
     upsample->Cb_g_tab[i] = (- FIX(0.34414)) * x + ONE_HALF;
   }
 }
+#endif
 
 
 /*
@@ -219,6 +224,40 @@ merged_1v_upsample (j_decompress_ptr cinfo,
  * has been rounded up to an even width.
  */
 
+
+#ifdef JPEG_386_ASM
+
+METHODDEF(void)
+h2v1_merged_upsample (j_decompress_ptr cinfo,
+		      JSAMPIMAGE input_buf, JDIMENSION in_row_group_ctr,
+		      JSAMPARRAY output_buf)
+{
+  jdmerge_upsample_ptr upsample = (jdmerge_upsample_ptr) cinfo->upsample;
+
+  jpeg_ycc_rgb_row2(input_buf[0][in_row_group_ctr],
+		    input_buf[1][in_row_group_ctr],
+		    input_buf[2][in_row_group_ctr],
+		    output_buf[0], cinfo->output_width, upsample->table_seg);
+}
+
+
+METHODDEF(void)
+h2v2_merged_upsample (j_decompress_ptr cinfo,
+		      JSAMPIMAGE input_buf, JDIMENSION in_row_group_ctr,
+		      JSAMPARRAY output_buf)
+{
+  jdmerge_upsample_ptr upsample = (jdmerge_upsample_ptr) cinfo->upsample;
+  int i;
+
+  for (i = 0; i < 2; i++)
+    jpeg_ycc_rgb_row2(input_buf[0][in_row_group_ctr*2 + i],
+		      input_buf[1][in_row_group_ctr],
+		      input_buf[2][in_row_group_ctr],
+		      output_buf[i], cinfo->output_width,
+		      upsample->table_seg);
+}
+
+#else
 
 /*
  * Upsample and color convert for the case of 2:1 horizontal and 1:1 vertical.
@@ -359,6 +398,8 @@ h2v2_merged_upsample (j_decompress_ptr cinfo,
   }
 }
 
+#endif /* JPEG_386_ASM */
+
 
 /*
  * Module initialization routine for merged upsampling/color conversion.
@@ -396,7 +437,11 @@ jinit_merged_upsampler (j_decompress_ptr cinfo)
     upsample->spare_row = NULL;
   }
 
+#ifdef JPEG_386_ASM
+  upsample->table_seg = jpeg_make_ycc_table(cinfo);
+#else
   build_ycc_rgb_table(cinfo);
+#endif
 }
 
 #endif /* UPSAMPLE_MERGING_SUPPORTED */

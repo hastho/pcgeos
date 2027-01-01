@@ -245,12 +245,16 @@ h2v1_upsample (j_decompress_ptr cinfo, jpeg_component_info * compptr,
   for (inrow = 0; inrow < cinfo->max_v_samp_factor; inrow++) {
     inptr = input_data[inrow];
     outptr = output_data[inrow];
+#ifdef JPEG_386_ASM
+    jpeg_double_row(inptr, outptr, (cinfo->output_width + 1) >> 1);
+#else
     outend = outptr + cinfo->output_width;
     while (outptr < outend) {
       invalue = *inptr++;	/* don't need GETJSAMPLE() here */
       *outptr++ = invalue;
       *outptr++ = invalue;
     }
+#endif
   }
 }
 
@@ -274,12 +278,16 @@ h2v2_upsample (j_decompress_ptr cinfo, jpeg_component_info * compptr,
   while (outrow < cinfo->max_v_samp_factor) {
     inptr = input_data[inrow];
     outptr = output_data[outrow];
+#ifdef JPEG_386_ASM
+    jpeg_double_row(inptr, outptr, (cinfo->output_width + 1) >> 1);
+#else
     outend = outptr + cinfo->output_width;
     while (outptr < outend) {
       invalue = *inptr++;	/* don't need GETJSAMPLE() here */
       *outptr++ = invalue;
       *outptr++ = invalue;
     }
+#endif
     jcopy_sample_rows(output_data, outrow, output_data, outrow+1,
 		      1, cinfo->output_width);
     inrow++;
@@ -316,6 +324,9 @@ h2v1_fancy_upsample (j_decompress_ptr cinfo, jpeg_component_info * compptr,
   for (inrow = 0; inrow < cinfo->max_v_samp_factor; inrow++) {
     inptr = input_data[inrow];
     outptr = output_data[inrow];
+#ifdef JPEG_386_ASM
+    jpeg_fancy_h2v1_row(inptr, outptr, compptr->downsampled_width);
+#else
     /* Special case for first column */
     invalue = GETJSAMPLE(*inptr++);
     *outptr++ = (JSAMPLE) invalue;
@@ -332,6 +343,7 @@ h2v1_fancy_upsample (j_decompress_ptr cinfo, jpeg_component_info * compptr,
     invalue = GETJSAMPLE(*inptr);
     *outptr++ = (JSAMPLE) ((invalue * 3 + GETJSAMPLE(inptr[-1]) + 1) >> 2);
     *outptr++ = (JSAMPLE) invalue;
+#endif
   }
 }
 
@@ -369,6 +381,9 @@ h2v2_fancy_upsample (j_decompress_ptr cinfo, jpeg_component_info * compptr,
 	inptr1 = input_data[inrow+1];
       outptr = output_data[outrow++];
 
+#ifdef JPEG_386_ASM
+      jpeg_fancy_h2v2_row(inptr0, inptr1, outptr, compptr->downsampled_width);
+#else
       /* Special case for first column */
       thiscolsum = GETJSAMPLE(*inptr0++) * 3 + GETJSAMPLE(*inptr1++);
       nextcolsum = GETJSAMPLE(*inptr0++) * 3 + GETJSAMPLE(*inptr1++);
@@ -388,6 +403,7 @@ h2v2_fancy_upsample (j_decompress_ptr cinfo, jpeg_component_info * compptr,
       /* Special case for last column */
       *outptr++ = (JSAMPLE) ((thiscolsum * 3 + lastcolsum + 8) >> 4);
       *outptr++ = (JSAMPLE) ((thiscolsum * 4 + 7) >> 4);
+#endif
     }
     inrow++;
   }

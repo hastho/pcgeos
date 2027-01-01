@@ -23,6 +23,9 @@ typedef struct {
   int * Cb_b_tab;		/* => table for Cb to B conversion */
   INT32 * Cr_g_tab;		/* => table for Cr to G conversion */
   INT32 * Cb_g_tab;		/* => table for Cb to G conversion */
+#ifdef JPEG_386_ASM
+  word table_seg;		/* table for the assembler code */
+#endif
 } my_color_deconverter;
 
 typedef my_color_deconverter * jdcolor_cconvert_ptr;
@@ -105,6 +108,75 @@ build_ycc_rgb_table (j_decompress_ptr cinfo)
 }
 
 
+#ifdef JPEG_386_ASM
+
+/*
+ * The table for the assembler code: words, so that the low and the high half
+ * of the values for G are apart, then bytes to limit the results.  It begins
+ * at a paragraph, so that the code can use fixed offsets in the segment.
+ */
+
+typedef struct {
+  int cr_r[256];
+  word cr_g_low[256];
+  int cr_g_high[256];
+  int cb_b[256];
+  word cb_g_low[256];
+  int cb_g_high[256];
+  JSAMPLE limit[768];		/* for -256...511 */
+} ycc_table;
+
+CHECK_386(ycc, OFFSET_386(ycc_table, limit) == 3072);
+
+GLOBAL(word)
+jpeg_make_ycc_table (j_decompress_ptr cinfo)
+{
+  ycc_table * tab;
+  void * mem;
+  word seg;
+  int i;
+  INT32 x, g;
+
+  mem = MCALL3(alloc_small, cinfo->mem, (j_common_ptr) cinfo, JPOOL_IMAGE,
+				SIZEOF(ycc_table) + 15);
+  seg = PARA_SEG(mem);
+  tab = (ycc_table *) ((dword) seg << 16);
+
+  /* The values are those of build_ycc_rgb_table. */
+  for (i = 0, x = -CENTERJSAMPLE; i <= MAXJSAMPLE; i++, x++) {
+    tab->cr_r[i] = (int) ((FIX(1.40200) * x + ONE_HALF) >> SCALEBITS);
+    tab->cb_b[i] = (int) ((FIX(1.77200) * x + ONE_HALF) >> SCALEBITS);
+    g = (- FIX(0.71414)) * x;
+    tab->cr_g_low[i] = (word) g;
+    tab->cr_g_high[i] = (int) (g >> SCALEBITS);
+    g = (- FIX(0.34414)) * x + ONE_HALF;
+    tab->cb_g_low[i] = (word) g;
+    tab->cb_g_high[i] = (int) (g >> SCALEBITS);
+  }
+  for (i = 0; i < 768; i++)
+    tab->limit[i] = (JSAMPLE) (i < 256 ? 0 : i < 512 ? i - 256 : MAXJSAMPLE);
+  return seg;
+}
+
+
+METHODDEF(void)
+ycc_rgb_convert_386 (j_decompress_ptr cinfo,
+		     JSAMPIMAGE input_buf, JDIMENSION input_row,
+		     JSAMPARRAY output_buf, int num_rows)
+{
+  jdcolor_cconvert_ptr cconvert = (jdcolor_cconvert_ptr) cinfo->cconvert;
+
+  while (--num_rows >= 0) {
+    jpeg_ycc_rgb_row(input_buf[0][input_row], input_buf[1][input_row],
+		     input_buf[2][input_row], *output_buf++,
+		     cinfo->output_width, cconvert->table_seg);
+    input_row++;
+  }
+}
+
+#endif /* JPEG_386_ASM */
+
+
 /*
  * Convert some rows of samples to the output colorspace.
  *
@@ -116,6 +188,7 @@ build_ycc_rgb_table (j_decompress_ptr cinfo)
  * offset required on that side.
  */
 
+#ifndef JPEG_386_ASM
 METHODDEF(void)
 ycc_rgb_convert (j_decompress_ptr cinfo,
 		 JSAMPIMAGE input_buf, JDIMENSION input_row,
@@ -155,6 +228,7 @@ ycc_rgb_convert (j_decompress_ptr cinfo,
     }
   }
 }
+#endif
 
 
 /**************** Cases other than YCbCr -> RGB **************/
@@ -331,8 +405,13 @@ EC( if (cinfo->num_components < 1)
   case JCS_RGB:
     cinfo->out_color_components = RGB_PIXELSIZE;
     if (cinfo->jpeg_color_space == JCS_YCbCr) {
+#ifdef JPEG_386_ASM
+      MASSIGN(cconvert->pub.cd_color_convert, ycc_rgb_convert_386);
+      cconvert->table_seg = jpeg_make_ycc_table(cinfo);
+#else
       MASSIGN(cconvert->pub.cd_color_convert, ycc_rgb_convert);
       build_ycc_rgb_table(cinfo);
+#endif
     } else if (cinfo->jpeg_color_space == JCS_RGB && RGB_PIXELSIZE == 3) {
       MASSIGN(cconvert->pub.cd_color_convert, null_convert);
     } else

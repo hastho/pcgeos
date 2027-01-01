@@ -190,7 +190,7 @@ jpeg_make_d_derived_tbl (j_decompress_ptr cinfo, JHUFF_TBL * htbl,
    * with that code.
    */
 
-  MEMZERO(dtbl->look_nbits, SIZEOF(dtbl->look_nbits));
+  MEMZERO(dtbl->look, SIZEOF(dtbl->look));
 
   p = 0;
   for (l = 1; l <= HUFF_LOOKAHEAD; l++) {
@@ -199,8 +199,7 @@ jpeg_make_d_derived_tbl (j_decompress_ptr cinfo, JHUFF_TBL * htbl,
       /* Generate left-justified code followed by all possible bit sequences */
       lookbits = huffcode[p] << (HUFF_LOOKAHEAD-l);
       for (ctr = 1 << (HUFF_LOOKAHEAD-l); ctr > 0; ctr--) {
-	dtbl->look_nbits[lookbits] = l;
-	dtbl->look_sym[lookbits] = htbl->huffval[p];
+	dtbl->look[lookbits] = l | ((UINT16) htbl->huffval[p] << 8);
 	lookbits++;
       }
     }
@@ -299,7 +298,7 @@ jpeg_fill_bit_buffer (bitread_working_state * state,
     }
 
     /* OK, load c into get_buffer */
-    get_buffer = (get_buffer << 8) | c;
+    get_buffer = APPEND_BYTE(c);
     bits_left += 8;
   }
 
@@ -466,6 +465,20 @@ decode_mcu (j_decompress_ptr cinfo, JBLOCKROW *MCU_data)
     compptr = cinfo->cur_comp_info[ci];
     dctbl = entropy->dc_derived_tbls[compptr->dc_tbl_no];
     actbl = entropy->ac_derived_tbls[compptr->ac_tbl_no];
+
+#ifdef JPEG_386_ASM
+    if (compptr->component_needed && compptr->DCT_scaled_size > 1) {
+      br_state.get_buffer = get_buffer;
+      br_state.bits_left = bits_left;
+      if (! jpeg_huff_block(&br_state, dctbl, actbl, (JCOEFPTR) block,
+			    state.last_dc_val[ci]))
+	return FALSE;
+      get_buffer = br_state.get_buffer;
+      bits_left = br_state.bits_left;
+      state.last_dc_val[ci] = (*block)[0];
+      continue;
+    }
+#endif
 
     /* Decode a single block's worth of coefficients */
 

@@ -38,8 +38,7 @@ typedef struct {
    * than HUFF_LOOKAHEAD bits long, we can obtain its length and
    * the corresponding symbol directly from these tables.
    */
-  int look_nbits[1<<HUFF_LOOKAHEAD]; /* # bits, or 0 if too long */
-  UINT8 look_sym[1<<HUFF_LOOKAHEAD]; /* symbol, or unused */
+  UINT16 look[1<<HUFF_LOOKAHEAD]; /* # bits | symbol << 8; 0 if too long */
 } d_derived_tbl;
 
 /* Expand a Huffman table definition into the derived format */
@@ -142,11 +141,44 @@ typedef struct {		/* Bitreading working state within an MCU */
 	      { action; }  \
 	    get_buffer = (state).get_buffer; bits_left = (state).bits_left; } }
 
+#ifdef JPEG_386_ASM
+
+/* The low word of (buffer >> count), count = 0...31.  The compiler would
+ * make a loop that shifts one bit at a time.
+ */
+int bits_386(bit_buf_type buffer, int count);
+#pragma aux bits_386 = \
+	"test	cl, 16" \
+	"jz	small" \
+	"mov	ax, dx" \
+	"small:	and	cl, 15" \
+	"shrd	ax, dx, cl" \
+	parm [dx ax] [cx] value [ax] modify exact [ax cx];
+
+/* (buffer << 8) | c */
+bit_buf_type append_386(bit_buf_type buffer, unsigned char c);
+#pragma aux append_386 = \
+	"mov	dh, dl" \
+	"mov	dl, ah" \
+	"mov	ah, al" \
+	"mov	al, bl" \
+	parm [dx ax] [bl] value [dx ax] modify exact [ax dx];
+
+#define SHIFT_BUFFER(count)	bits_386(get_buffer, count)
+#define APPEND_BYTE(c)		append_386(get_buffer, (unsigned char) (c))
+
+#else
+
+#define SHIFT_BUFFER(count)	((int) (get_buffer >> (count)))
+#define APPEND_BYTE(c)		((get_buffer << 8) | (c))
+
+#endif
+
 #define GET_BITS(nbits) \
-	(((int) (get_buffer >> (bits_left -= (nbits)))) & ((1<<(nbits))-1))
+	(SHIFT_BUFFER(bits_left -= (nbits)) & ((1<<(nbits))-1))
 
 #define PEEK_BITS(nbits) \
-	(((int) (get_buffer >> (bits_left -  (nbits)))) & ((1<<(nbits))-1))
+	(SHIFT_BUFFER(bits_left -  (nbits)) & ((1<<(nbits))-1))
 
 #define DROP_BITS(nbits) \
 	(bits_left -= (nbits))
@@ -184,9 +216,10 @@ EXTERN(boolean) jpeg_fill_bit_buffer
     } \
   } \
   look = PEEK_BITS(HUFF_LOOKAHEAD); \
-  if ((nb = htbl->look_nbits[look]) != 0) { \
+  if ((look = htbl->look[look]) != 0) { \
+    nb = look & 0xff; \
     DROP_BITS(nb); \
-    result = htbl->look_sym[look]; \
+    result = (unsigned) look >> 8; \
   } else { \
     nb = HUFF_LOOKAHEAD+1; \
 slowlabel: \
@@ -200,3 +233,18 @@ slowlabel: \
 EXTERN(int) jpeg_huff_decode
 	JPP((bitread_working_state * state, register bit_buf_type get_buffer,
 	     register int bits_left, d_derived_tbl * htbl, int min_bits));
+
+#ifdef JPEG_386_ASM
+/* Decode a whole block (jpeg386.asm).  The bit buffer is in state->get_buffer
+ * and state->bits_left; the new DC value is the first value of the block.
+ */
+EXTERN(boolean) jpeg_huff_block JPP((bitread_working_state * state,
+		d_derived_tbl * dctbl, d_derived_tbl * actbl,
+		JCOEFPTR block, int last_dc));
+
+CHECK_386(tbl, OFFSET_386(d_derived_tbl, look) == 178);
+CHECK_386(st1, OFFSET_386(bitread_working_state, bytes_in_buffer) == 4);
+CHECK_386(st2, OFFSET_386(bitread_working_state, unread_marker) == 6);
+CHECK_386(st3, OFFSET_386(bitread_working_state, get_buffer) == 8);
+CHECK_386(st4, OFFSET_386(bitread_working_state, bits_left) == 12);
+#endif

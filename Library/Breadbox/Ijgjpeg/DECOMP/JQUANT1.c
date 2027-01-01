@@ -162,6 +162,9 @@ typedef struct {
   /* Variables for Floyd-Steinberg dithering */
   FSERRPTR fserrors[MAX_Q_COMPS]; /* accumulated errors */
   boolean on_odd_row;		/* flag to remember which row we are on */
+#ifdef JPEG_386_ASM
+  word fs_table[MAX_Q_COMPS];	/* segments of the tables for dithering */
+#endif
 } jquant1_cquantizer;
 
 typedef jquant1_cquantizer * jquant1_cquantize_ptr;
@@ -653,6 +656,13 @@ quantize_fs_dither (j_decompress_ptr cinfo, JSAMPARRAY input_buf,
 	dirnc = nc;
 	errorptr = cquantize->fserrors[ci]; /* => entry before first column */
       }
+#ifdef JPEG_386_ASM
+      if (cquantize->fs_table[ci]) {
+	jpeg_fs_dither_row(input_ptr, output_ptr, errorptr,
+			   cquantize->fs_table[ci], width, dirnc);
+	continue;
+      }
+#endif
       colorindex_ci = cquantize->colorindex[ci];
       colormap_ci = cquantize->sv_colormap[ci];
       /* Preset error values: no error propagated to first pixel from left */
@@ -714,6 +724,44 @@ quantize_fs_dither (j_decompress_ptr cinfo, JSAMPARRAY input_buf,
 }
 
 
+#ifdef JPEG_386_ASM
+
+/*
+ * Make the tables for the assembler code: for each value from -256 to 511
+ * the color and the error of a component.  If an error does not fit into a
+ * signed byte, there is no table, and quantize_fs_dither uses the C code.
+ */
+
+LOCAL(void)
+make_fs_tables (j_decompress_ptr cinfo)
+{
+  jquant1_cquantize_ptr cquantize = (jquant1_cquantize_ptr) cinfo->cquantize;
+  void * mem;
+  word * tab;
+  int ci, i, val, err;
+  JSAMPLE pixcode;
+
+  for (ci = 0; ci < cinfo->out_color_components; ci++) {
+    mem = MCALL3(alloc_small, cinfo->mem, (j_common_ptr) cinfo, JPOOL_IMAGE,
+				768 * SIZEOF(word) + 15);
+    cquantize->fs_table[ci] = PARA_SEG(mem);
+    tab = (word *) ((dword) cquantize->fs_table[ci] << 16);
+    for (i = -256; i < 512; i++) {
+      val = (i < 0) ? 0 : (i > MAXJSAMPLE) ? MAXJSAMPLE : i;
+      pixcode = cquantize->colorindex[ci][val];
+      err = val - GETJSAMPLE(cquantize->sv_colormap[ci][pixcode]);
+      if (err < -128 || err > 127) {
+	cquantize->fs_table[ci] = 0;
+	break;
+      }
+      *tab++ = pixcode | ((word) err << 8);
+    }
+  }
+}
+
+#endif
+
+
 /*
  * Allocate workspace for Floyd-Steinberg errors.
  */
@@ -731,6 +779,9 @@ alloc_fs_workspace (j_decompress_ptr cinfo)
       MCALL3(alloc_large, cinfo->mem,
                           (j_common_ptr) cinfo, JPOOL_IMAGE, arraysize);
   }
+#ifdef JPEG_386_ASM
+  make_fs_tables(cinfo);
+#endif
 }
 
 

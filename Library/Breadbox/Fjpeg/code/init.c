@@ -211,6 +211,38 @@ void prepare_range_limit_table (j_decompress_ptr cinfo)
  * Initialize tables for YCC->RGB colorspace conversion.
  */
 
+#ifdef JPEG_386_ASM
+
+void build_ycc_rgb_table (j_decompress_ptr cinfo)
+/* The same values as below, in the order for the assembler code. */
+{
+  ycc_table * tab;
+  void * mem;
+  int i;
+  INT32 x, g;
+
+  mem = smalloc(cinfo, sizeof(ycc_table) + 15);
+  if (mem == NULL) return;
+  tab = (ycc_table *) (((dword) mem & 0xffff0000) +
+		       ((dword) (((word) (dword) mem + 15) >> 4) << 16));
+  cinfo->upsample.Cr_r_tab = (int *) tab;
+
+  for (i = 0, x = -CENTERJSAMPLE; i <= MAXJSAMPLE; i++, x++) {
+    tab->cr_r[i] = (int) ((FIX(1.40200) * x + ONE_HALF) >> SCALEBITS);
+    tab->cb_b[i] = (int) ((FIX(1.77200) * x + ONE_HALF) >> SCALEBITS);
+    g = (- FIX(0.71414)) * x;
+    tab->cr_g_low[i] = (word) g;
+    tab->cr_g_high[i] = (int) (g >> SCALEBITS);
+    g = (- FIX(0.34414)) * x + ONE_HALF;
+    tab->cb_g_low[i] = (word) g;
+    tab->cb_g_high[i] = (int) (g >> SCALEBITS);
+  }
+  for (i = 0; i < 768; i++)
+    tab->limit[i] = (JSAMPLE) (i < 256 ? 0 : i < 512 ? i - 256 : MAXJSAMPLE);
+}
+
+#else
+
 void build_ycc_rgb_table (j_decompress_ptr cinfo)
 {
   int i;
@@ -237,6 +269,8 @@ void build_ycc_rgb_table (j_decompress_ptr cinfo)
     cinfo->upsample.Cb_g_tab[i] = (- FIX(0.34414)) * x + ONE_HALF;
   }
 }
+
+#endif
 
 
 
@@ -1676,7 +1710,7 @@ void jpeg_make_d_derived_tbl ( j_decompress_ptr cinfo, JHUFF_TBL * htbl,
    * with that code.
    */
 
-  jzero_far(dtbl->look_nbits, sizeof(dtbl->look_nbits));
+  jzero_far(dtbl->look, sizeof(dtbl->look));
 
   p = 0;
   for (l = 1; l <= HUFF_LOOKAHEAD; l++) {
@@ -1685,8 +1719,7 @@ void jpeg_make_d_derived_tbl ( j_decompress_ptr cinfo, JHUFF_TBL * htbl,
       /* Generate left-justified code followed by all possible bit sequences */
       lookbits = huffcode[p] << (HUFF_LOOKAHEAD-l);
       for (ctr = 1 << (HUFF_LOOKAHEAD-l); ctr > 0; ctr--) {
-	dtbl->look_nbits[lookbits] = l;
-	dtbl->look_sym[lookbits] = htbl->huffval[p];
+	dtbl->look[lookbits] = l | ((UINT16) htbl->huffval[p] << 8);
 	lookbits++;
       }
     }

@@ -20,6 +20,8 @@ library	geos
 library ui
 library ansic
 
+resource JpegCoreCode code read-only shared
+
 export JPEG_STD_ERROR
 export JPEG_CREATECOMPRESS   
 export JPEG_CREATEDECOMPRESS

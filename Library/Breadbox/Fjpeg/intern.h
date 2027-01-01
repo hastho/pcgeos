@@ -19,6 +19,11 @@
  *
  ***********************************************************************/
 
+/* Use the assembler versions of the inner loops */
+#ifdef __WATCOMC__
+#define JPEG_386_ASM
+#endif
+
 typedef enum {			/* Operating modes for buffer controllers */
 	JBUF_PASS_THRU,		/* Plain stripwise operation */
 	/* Remaining modes require a full-image buffer to have been created */
@@ -280,11 +285,44 @@ typedef enum {			/* Operating modes for buffer controllers */
 	      { action; }  \
 	    get_buffer = (state).get_buffer; bits_left = (state).bits_left; } }
 
+#ifdef JPEG_386_ASM
+
+/* The low word of (buffer >> count), count = 0...31.  The compiler would
+ * make a loop that shifts one bit at a time.
+ */
+int bits_386(INT32 buffer, int count);
+#pragma aux bits_386 = \
+	"test	cl, 16" \
+	"jz	small" \
+	"mov	ax, dx" \
+	"small:	and	cl, 15" \
+	"shrd	ax, dx, cl" \
+	parm [dx ax] [cx] value [ax] modify exact [ax cx];
+
+/* (buffer << 8) | c */
+INT32 append_386(INT32 buffer, unsigned char c);
+#pragma aux append_386 = \
+	"mov	dh, dl" \
+	"mov	dl, ah" \
+	"mov	ah, al" \
+	"mov	al, bl" \
+	parm [dx ax] [bl] value [dx ax] modify exact [ax dx];
+
+#define SHIFT_BUFFER(count)	bits_386(get_buffer, count)
+#define APPEND_BYTE(c)		append_386(get_buffer, (unsigned char) (c))
+
+#else
+
+#define SHIFT_BUFFER(count)	((int) (get_buffer >> (count)))
+#define APPEND_BYTE(c)		((get_buffer << 8) | (c))
+
+#endif
+
 #define GET_BITS(nbits) \
-	(((int) (get_buffer >> (bits_left -= (nbits)))) & ((1<<(nbits))-1))
+	(SHIFT_BUFFER(bits_left -= (nbits)) & ((1<<(nbits))-1))
 
 #define PEEK_BITS(nbits) \
-	(((int) (get_buffer >> (bits_left -  (nbits)))) & ((1<<(nbits))-1))
+	(SHIFT_BUFFER(bits_left -  (nbits)) & ((1<<(nbits))-1))
 
 #define DROP_BITS(nbits) \
 	(bits_left -= (nbits))
@@ -318,9 +356,10 @@ typedef enum {			/* Operating modes for buffer controllers */
     } \
   } \
   look = PEEK_BITS(HUFF_LOOKAHEAD); \
-  if ((nb = htbl->look_nbits[look]) != 0) { \
+  if ((look = htbl->look[look]) != 0) { \
+    nb = look & 0xff; \
     DROP_BITS(nb); \
-    result = htbl->look_sym[look]; \
+    result = (unsigned) look >> 8; \
   } else { \
     nb = HUFF_LOOKAHEAD+1; \
 slowlabel: \
@@ -358,6 +397,57 @@ typedef struct {		/* Bitreading working state within an MCU */
 typedef struct {
   int ifast_array[DCTSIZE2];
 } multiplier_table;
+
+#ifdef JPEG_386_ASM
+
+/*
+ * Assembler versions of the inner loops, see
+ * Library/Breadbox/Ijgjpeg/ASMTOOLS/jpeg386.asm.  They give the same results
+ * as the C code, which is compiled if JPEG_386_ASM is not defined.
+ */
+extern void _pascal jpeg_idct_ifast (j_decompress_ptr cinfo,
+	jpeg_component_info * compptr, JCOEFPTR coef_block,
+	JSAMPARRAY output_buf, JDIMENSION output_col);
+extern Boolean _pascal jpeg_huff_block (bitread_working_state * state,
+	d_derived_tbl * dctbl, d_derived_tbl * actbl,
+	JCOEFPTR block, int last_dc);
+extern void _pascal jpeg_ycc_rgb_row (JSAMPROW y, JSAMPROW cb, JSAMPROW cr,
+	JSAMPROW out, JDIMENSION width, word table_seg);
+/* the same with half as many cb and cr samples */
+extern void _pascal jpeg_ycc_rgb_row2 (JSAMPROW y, JSAMPROW cb, JSAMPROW cr,
+	JSAMPROW out, JDIMENSION width, word table_seg);
+extern void _pascal jpeg_double_row (JSAMPROW in, JSAMPROW out,
+	JDIMENSION width);
+
+/* The table for the color conversion; it begins at a paragraph.  Its
+ * segment is that of upsample.Cr_r_tab.
+ */
+typedef struct {
+  int cr_r[256];
+  word cr_g_low[256];
+  int cr_g_high[256];
+  int cb_b[256];
+  word cb_g_low[256];
+  int cb_g_high[256];
+  JSAMPLE limit[768];		/* for -256...511 */
+} ycc_table;
+
+/* A wrong offset in the assembler code makes the size of an array negative. */
+#define CHECK_386(name, cond)	typedef char check386_##name[(cond) ? 1 : -1]
+#define OFFSET_386(type, field)	((word) &(((type *) 0)->field))
+
+CHECK_386(dct, OFFSET_386(jpeg_component_info, dct_table) == 42);
+CHECK_386(lim, OFFSET_386(struct jpeg_decompress_struct,
+			  sample_range_limit) == 368);
+CHECK_386(tbl, OFFSET_386(d_derived_tbl, look) == 178);
+CHECK_386(ycc, OFFSET_386(ycc_table, limit) == 3072);
+CHECK_386(st1, OFFSET_386(bitread_working_state, bytes_in_buffer) == 4);
+CHECK_386(st2, OFFSET_386(bitread_working_state, unread_marker) == 6);
+CHECK_386(st3, OFFSET_386(bitread_working_state, get_buffer) == 8);
+CHECK_386(st4, OFFSET_386(bitread_working_state, bits_left) == 12);
+
+#endif /* JPEG_386_ASM */
+
 
 /* external data structures (defined in MAIN) */
 

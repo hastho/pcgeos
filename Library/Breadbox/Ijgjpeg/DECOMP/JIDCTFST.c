@@ -165,6 +165,16 @@
  * Perform dequantization and inverse DCT on one block of coefficients.
  */
 
+#ifdef JPEG_386_ASM
+
+/* The routine is in jpeg386.asm. */
+CHECK_386(dct, OFFSET_386(jpeg_component_info, dct_table) == 42);
+CHECK_386(lim, OFFSET_386(struct jpeg_decompress_struct,
+			  sample_range_limit) == 220);
+CHECK_386(mul, SIZEOF(IFAST_MULT_TYPE) == 2 && SIZEOF(JCOEF) == 2);
+
+#else
+
 GLOBAL(void)
 jpeg_idct_ifast (j_decompress_ptr cinfo, jpeg_component_info * compptr,
 		 JCOEFPTR coef_block,
@@ -364,5 +374,7 @@ jpeg_idct_ifast (j_decompress_ptr cinfo, jpeg_component_info * compptr,
     wsptr += DCTSIZE;		/* advance pointer to next row */
   }
 }
+
+#endif /* JPEG_386_ASM */
 
 #endif /* DCT_IFAST_SUPPORTED */

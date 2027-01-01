@@ -156,3 +156,14 @@ endif
 	SetGeosConvention
 
 idata ends
+
+;============================================================================
+;       inner loops of the decoder
+;============================================================================
+
+; offsets in the C structures, checked in jpeg386.h
+COMPPTR_DCT_TABLE	equ	42	; jpeg_component_info.dct_table
+CINFO_RANGE_LIMIT	equ	220	; jpeg_decompress_struct.sample_range_limit
+HUFF_LOOKAHEAD		equ	8
+
+include jpeg386.asm

@@ -39,8 +39,14 @@
 
 /* local define, alows different fill functions in different decode modules */
 #define FILL_INPUT_BUFFER fill_input_buffer_a
-#define JPEG_FILL_BIT_BUFFER jpeg_fill_bit_buffer_a
-#define JPEG_HUFF_DECODE jpeg_huff_decode_a
+/* (the assembler code calls these two, too) */
+#define JPEG_FILL_BIT_BUFFER jpeg_fill_bit_buffer
+#define JPEG_HUFF_DECODE jpeg_huff_decode
+#ifdef JPEG_386_ASM
+#define IDCT_IFAST jpeg_idct_ifast
+#else
+#define IDCT_IFAST idct_ifast_a
+#endif
 
 
 
@@ -234,7 +240,7 @@ Boolean fill_input_buffer_a (j_decompress_ptr cinfo)
   return TRUE;
 }
 
-Boolean jpeg_fill_bit_buffer_a (bitread_working_state * state,
+Boolean _pascal jpeg_fill_bit_buffer (bitread_working_state * state,
 		               register INT32 get_buffer,
                                register int bits_left,
 		               int nbits)
@@ -303,7 +309,7 @@ Boolean jpeg_fill_bit_buffer_a (bitread_working_state * state,
     }
 
     /* OK, load c into get_buffer */
-    get_buffer = (get_buffer << 8) | c;
+    get_buffer = APPEND_BYTE(c);
     bits_left += 8;
   }
 
@@ -342,7 +348,7 @@ void start_iMCU_row_a (j_decompress_ptr cinfo)
 
 
 
-int jpeg_huff_decode_a (bitread_working_state * state,
+int _pascal jpeg_huff_decode (bitread_working_state * state,
 		        register INT32 get_buffer,
                         register int bits_left,
 		        d_derived_tbl * htbl,
@@ -418,6 +424,8 @@ void skip_input_data_a (j_decompress_ptr cinfo, long num_bytes)
 /*
  * Perform dequantization and inverse DCT on one block of coefficients.
  */
+
+#ifndef JPEG_386_ASM
 
 void idct_ifast_a ( j_decompress_ptr cinfo,
                     jpeg_component_info * compptr,
@@ -617,6 +625,8 @@ void idct_ifast_a ( j_decompress_ptr cinfo,
     wsptr += DCTSIZE;		/* advance pointer to next row */
   }
 }
+
+#endif
 
 
 
@@ -892,6 +902,20 @@ Boolean decode_mcu_a (j_decompress_ptr cinfo, JBLOCKROW *MCU_data)
     dctbl = cinfo->entropy.dc_derived_tbls[compptr->dc_tbl_no];
     actbl = cinfo->entropy.ac_derived_tbls[compptr->ac_tbl_no];
 
+#ifdef JPEG_386_ASM
+    if (compptr->component_needed && compptr->DCT_scaled_size > 1) {
+      br_state.get_buffer = get_buffer;
+      br_state.bits_left = bits_left;
+      if (! jpeg_huff_block(&br_state, dctbl, actbl, (JCOEFPTR) block,
+			    state.last_dc_val[ci]))
+	return FALSE;
+      get_buffer = br_state.get_buffer;
+      bits_left = br_state.bits_left;
+      state.last_dc_val[ci] = (*block)[0];
+      continue;
+    }
+#endif
+
     /* Decode a single block's worth of coefficients */
 
     /* Section F.2.2.1: decode the DC coefficient difference */
@@ -1030,7 +1054,7 @@ int decompress_onepass_a (j_decompress_ptr cinfo, JSAMPIMAGE output_buf)
 	      yoffset+yindex < compptr->last_row_height) {
 	    output_col = start_col;
 	    for (xindex = 0; xindex < useful_width; xindex++) {
-              idct_ifast_a ( cinfo, compptr,
+              IDCT_IFAST ( cinfo, compptr,
 	                     (JCOEFPTR) cinfo->coef.MCU_buffer[blkn+xindex],
                              output_ptr,
                              output_col);
@@ -1069,6 +1093,23 @@ int decompress_onepass_a (j_decompress_ptr cinfo, JSAMPIMAGE output_buf)
  * offset required on that side.
  */
 
+#ifdef JPEG_386_ASM
+
+void ycc_rgb_convert_a ( j_decompress_ptr cinfo,
+		         JSAMPIMAGE input_buf, JDIMENSION input_row,
+		         JSAMPARRAY output_buf, int num_rows)
+{
+  while (--num_rows >= 0) {
+    jpeg_ycc_rgb_row(input_buf[0][input_row], input_buf[1][input_row],
+		     input_buf[2][input_row], *output_buf++,
+		     cinfo->image_width,
+		     (word) ((dword) cinfo->upsample.Cr_r_tab >> 16));
+    input_row++;
+  }
+}
+
+#else
+
 void ycc_rgb_convert_a ( j_decompress_ptr cinfo,
 		         JSAMPIMAGE input_buf, JDIMENSION input_row,
 		         JSAMPARRAY output_buf, int num_rows)
@@ -1105,6 +1146,8 @@ void ycc_rgb_convert_a ( j_decompress_ptr cinfo,
     }
   }
 }
+
+#endif
 
 /*
  * Color conversion for no colorspace change: just copy the data,
@@ -1233,12 +1276,16 @@ void h2v1_upsample_a ( j_decompress_ptr cinfo, jpeg_component_info * compptr,
   for (inrow = 0; inrow < cinfo->max_v_samp_factor; inrow++) {
     inptr = input_data[inrow];
     outptr = output_data[inrow];
+#ifdef JPEG_386_ASM
+    jpeg_double_row(inptr, outptr, (cinfo->image_width + 1) >> 1);
+#else
     outend = outptr + cinfo->image_width;
     while (outptr < outend) {
       invalue = *inptr++;	/* don't need GETJSAMPLE() here */
       *outptr++ = invalue;
       *outptr++ = invalue;
     }
+#endif
   }
 }
 
@@ -1261,12 +1308,16 @@ void h2v2_upsample_a ( j_decompress_ptr cinfo, jpeg_component_info * compptr,
   while (outrow < cinfo->max_v_samp_factor) {
     inptr = input_data[inrow];
     outptr = output_data[outrow];
+#ifdef JPEG_386_ASM
+    jpeg_double_row(inptr, outptr, (cinfo->image_width + 1) >> 1);
+#else
     outend = outptr + cinfo->image_width;
     while (outptr < outend) {
       invalue = *inptr++;	/* don't need GETJSAMPLE() here */
       *outptr++ = invalue;
       *outptr++ = invalue;
     }
+#endif
     jcopy_sample_rows_a( output_data, outrow, output_data, outrow+1,
 		         1, cinfo->image_width);
     inrow++;
@@ -1295,6 +1346,41 @@ void sep_upsample_a ( j_decompress_ptr cinfo,
   int ci;
   jpeg_component_info * compptr;
   JDIMENSION num_rows;
+#ifdef JPEG_386_ASM
+  int row, v;
+
+  /* The most frequent case, color with half the chroma: convert directly,
+   * without making full lines of the chroma samples.
+   */
+  v = cinfo->upsample.methods[1];
+  if ((cinfo->decomp_mode & DM_YCCRGB) && (v == NU_21_US || v == NU_22_US) &&
+      cinfo->upsample.methods[2] == v &&
+      cinfo->upsample.methods[0] == NU_FULL_US) {
+    v = (v == NU_22_US) ? 1 : 0;
+    if (cinfo->upsample.next_row_out >= cinfo->max_v_samp_factor)
+      cinfo->upsample.next_row_out = 0;
+    num_rows = (JDIMENSION) (cinfo->max_v_samp_factor - cinfo->upsample.next_row_out);
+    if (num_rows > cinfo->upsample.rows_to_go)
+      num_rows = cinfo->upsample.rows_to_go;
+    out_rows_avail -= *out_row_ctr;
+    if (num_rows > out_rows_avail)
+      num_rows = out_rows_avail;
+    for (ci = 0; ci < num_rows; ci++) {
+      row = cinfo->upsample.next_row_out++;
+      jpeg_ycc_rgb_row2(
+	input_buf[0][*in_row_group_ctr * cinfo->upsample.rowgroup_height[0] + row],
+	input_buf[1][*in_row_group_ctr * cinfo->upsample.rowgroup_height[1] + (row >> v)],
+	input_buf[2][*in_row_group_ctr * cinfo->upsample.rowgroup_height[2] + (row >> v)],
+	output_buf[*out_row_ctr], cinfo->image_width,
+	(word) ((dword) cinfo->upsample.Cr_r_tab >> 16));
+      (*out_row_ctr)++;
+    }
+    cinfo->upsample.rows_to_go -= num_rows;
+    if (cinfo->upsample.next_row_out >= cinfo->max_v_samp_factor)
+      (*in_row_group_ctr)++;
+    return;
+  }
+#endif
 
   /* Fill the conversion buffer, if it's empty */
   if (cinfo->upsample.next_row_out >= cinfo->max_v_samp_factor) {
