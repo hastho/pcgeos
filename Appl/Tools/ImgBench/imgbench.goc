@@ -112,7 +112,7 @@ static const Test tests[] = {
     ATTR_GEN_TEXT_DEFAULT_CHAR_ATTR =
 	((VTDS_12 << VTDCA_SIZE_OFFSET) | VTDF_URW_MONO);
     HINT_FIXED_SIZE = {
-	SST_PIXELS | 560, SST_LINES_OF_TEXT | 16, 0
+	SST_PIXELS | 560, SST_LINES_OF_TEXT | 20, 0
     };
 }
 @object GenTriggerClass IBRun = {
@@ -260,7 +260,8 @@ static void RunTest(const Test *t)
     } else {
 	if (t->T_decoder >= D_DRAW) {
 	    bm = MakeBitmap(t->T_decoder, fh, vm);
-	    gs = GrCreateState(@call IBPrimary::MSG_VIS_QUERY_WINDOW());
+	    /* the window of the text: nothing covers the bitmap there */
+	    gs = GrCreateState(@call IBText::MSG_VIS_QUERY_WINDOW());
 	    ok = (bm && gs);
 	} else {
 	    ok = Decode(t->T_decoder, fh, vm, &sum);
@@ -270,7 +271,7 @@ static void RunTest(const Test *t)
 	start++;
 	do {
 	    if (!ok) break;
-	    if (bm) GrDrawHugeBitmap(gs, 8, 24, vm, bm);
+	    if (bm) GrDrawHugeBitmap(gs, 8, 4, vm, bm);
 	    else ok = Decode(t->T_decoder, fh, vm, 0);
 	    runs++;
 	    ticks = TimerGetCount() - start;
@@ -289,7 +290,7 @@ static void RunTest(const Test *t)
     }
     if (gs) {
 	GrDestroyState(gs);
-	@call IBPrimary::MSG_VIS_INVALIDATE();
+	@call IBText::MSG_VIS_INVALIDATE();
     }
     AddReport(line);
     if (vm) VMClose(vm, FILE_NO_ERRORS);
