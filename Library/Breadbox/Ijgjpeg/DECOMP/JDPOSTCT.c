@@ -281,6 +281,9 @@ jinit_d_post_controller (j_decompress_ptr cinfo, boolean need_full_buffer)
 #endif /* QUANT_2PASS_SUPPORTED */
     } else {
       /* One-pass color quantization: just make a strip buffer. */
+      /* One row is enough, because the upsamplers can return single rows. */
+      /* It is in conventional memory, which is short on many machines. */
+      post->strip_height = 1;
       post->buffer = MCALL4(alloc_sarray, cinfo->mem,
          (j_common_ptr) cinfo, JPOOL_IMAGE,
 	 cinfo->output_width * cinfo->out_color_components,

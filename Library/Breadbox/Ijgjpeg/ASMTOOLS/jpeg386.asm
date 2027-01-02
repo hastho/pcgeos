@@ -1124,7 +1124,7 @@ JPEG_DOUBLE_ROW	endp
 ; ax = error from the last pixel * 16, cx = belowerr, dx = bpreverr,
 ; es:si = errors of the column before, di = offset of the output
 
-DitherPixel macro	step
+DitherPixel macro	step, clamp, inRange
 	add	ax, es:[si+2*step]
 	add	ax, 8
 	sar	ax, 4
@@ -1134,9 +1134,12 @@ DitherPixel macro	step
 	add	bx, ax
 	mov	ax, inStep
 	add	inPtr.offset, ax
+	tst	bh
+	jnz	clamp			; not in 0...255
+inRange:
 	add	bx, bx
 	mov	ds, tableSeg
-	mov	bx, ds:[bx+512]		; bl = color, bh = error
+	mov	bx, ds:[bx]		; bl = color, bh = error
 	mov	ds, outPtr.segment
 	add	ds:[di], bl
 	mov	al, bh
@@ -1157,9 +1160,20 @@ DitherPixel macro	step
 	dec	rowWidth
 endm
 
+; bx = -256...-1: 0, bx = 256...511: 255
+
+ClampPixel macro	clamp, inRange
+clamp:
+	mov	bl, bh
+	sar	bl, 7
+	not	bl
+	clr	bh
+	jmp	inRange
+endm
+
 ; void jpeg_fs_dither_row(JSAMPROW in, JSAMPROW out, FSERRPTR errors,
 ;	word tableSegment, JDIMENSION width, int inStep)
-; The table has a word for each value from -256 to 511: the color in the low
+; The table has a word for each value from 0 to 255: the color in the low
 ; byte, the error (signed) in the high byte.  inStep < 0: from right to left.
 
 JPEG_FS_DITHER_ROW proc	far	inPtr:fptr, outPtr:fptr, errPtr:fptr,
@@ -1174,16 +1188,19 @@ JPEG_FS_DITHER_ROW proc	far	inPtr:fptr, outPtr:fptr, errPtr:fptr,
 	tst	inStep
 	js	backward
 forward:
-	DitherPixel 1
+	DitherPixel 1, clampForward, inRangeForward
 	jnz	forward
 	jmp	done
 backward:
-	DitherPixel -1
+	DitherPixel -1, clampBackward, inRangeBackward
 	jnz	backward
 done:
 	mov	es:[si], dx
 	.leave
 	ret
+
+	ClampPixel clampForward, inRangeForward
+	ClampPixel clampBackward, inRangeBackward
 JPEG_FS_DITHER_ROW endp
 
 	SetDefaultConvention
