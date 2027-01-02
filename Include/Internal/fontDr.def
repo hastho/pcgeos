@@ -233,7 +233,9 @@ KernPair	ends
 FontBufFlags	record
 	FBF_DEFAULT_FONT:1	;TRUE if font is default (GState only)
 	FBF_MAPPED_FONT:1	;TRUE if font is substituted (GState only)
-	:1
+	FBF_KERN_SORTED:1	;TRUE if the kernel sorted the kerning pairs
+				;  (by the word KernPair, stable), so a
+				;  binary search finds the first match
 	FBF_IS_OUTLINE:1	;TRUE if generated from outline data
 	FBF_IS_REGION:1		;TRUE if character data stored as regions
 	FBF_IS_COMPLEX:1	;TRUE if complex transformation used

@@ -3122,10 +3122,21 @@ scanLoop:
 		;	ds:si = source pointer
 		;	es:di = dest pointer.  if there is a mask, this also
 		;		points at the mask.
+
+		; With the default palette a whole scan line is mapped at once.
+
+		push	es
+		mov	es, BMframe.BF_window
+		tst	es:[W_palette]		; custom palette?
+		pop	es
+		jnz	byteLoop
+		call	MapRGBScanToDefaultIndex
+		jmp	scanDone
 byteLoop:
 		GetRGBIndex256
 		stosb
 		loop	byteLoop
+scanDone:
 
 		; on to the next scan line
 

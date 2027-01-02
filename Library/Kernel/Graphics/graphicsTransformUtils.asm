@@ -2457,11 +2457,12 @@ complexTrans:
 
 TransCoordFixed	endp
 
-GraphicsText ends
 
 ;---
 
-GraphicsTextObscure segment resource
+; TransCoordFixedComplex is in GraphicsText with TransCoordFixed, its
+; main caller: in GraphicsTextObscure each scaled transform was one more
+; ResourceCallInt.
 
 TransCoordFixedComplex	proc	far
 tempX		local	WWFixed
@@ -2518,4 +2519,4 @@ done:
 
 TransCoordFixedComplex endp
 
-GraphicsTextObscure ends
+GraphicsText ends

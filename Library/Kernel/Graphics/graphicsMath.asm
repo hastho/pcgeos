@@ -410,9 +410,22 @@ EC <	mov	si, di				; ds:si = multiplier	>
 EC <	call	ECCheckBounds						>
 EC <	pop	ds, si							>
 endif
-	movdw	dxcx, ds:[si]
-	movdw	bxax, es:[di]
-	call	GrRegMul32ToDDF
+	;
+	; One 386 IMUL: dx.cx is bits 16-47 of the 64-bit product, as
+	; GrRegMul32ToDDF gives it.  The 32-bit registers are kept whole.
+	;
+.386
+	push	eax
+	push	edx
+	mov	eax, ds:[si]
+	imul	{dword} es:[di]			;edx:eax <- product
+	shr	eax, 16
+	mov	cx, ax				;cx <- fraction
+	mov	bx, dx				;bx <- integer
+	pop	edx
+	pop	eax
+	mov	dx, bx				;dx.cx <- result
+.186
 	.leave
 	ret
 GrMulWWFixedPtr	endp
@@ -484,6 +497,39 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 GrRegMul32ToDDF	proc	near
+	;
+	; One 386 IMUL gives the exact 64-bit product.  (The 16-bit code
+	; this replaces could lose a carry into the highest word; dx.cx was
+	; always right.)  The 32-bit registers are kept whole.
+	;
+.386
+	push	esi
+	push	edi
+	mov	si, dx
+	shl	esi, 16
+	mov	si, cx				;esi <- multiplicand
+	mov	di, bx
+	shl	edi, 16
+	mov	di, ax				;edi <- multiplier
+	push	eax
+	push	edx
+	mov	eax, esi
+	imul	edi				;edx:eax <- product
+	mov	esi, eax
+	mov	edi, edx
+	pop	edx
+	pop	eax
+	mov	ax, si				;bxdx.cxax <- product
+	shr	esi, 16
+	mov	cx, si
+	mov	dx, di
+	shr	edi, 16
+	mov	bx, di
+	pop	edi
+	pop	esi
+	ret
+.186
+if 0	; the 16-bit code, before the 386 IMUL
 	uses	bp, si, di
 	.enter
 
@@ -550,6 +596,7 @@ neg_bxdxcxax:
 	adc	bx, 0
 	jmp	short done
 
+endif
 GrRegMul32ToDDF	endp
 
 
@@ -833,6 +880,47 @@ intIntInt:
 		ret			;carry clear from tst_clc
 divisorBig:
 endif
+	;
+	; The divisor is 1.0 or more (bx != 0).  The kernel needs a 386, so
+	; one DIV does what the loop below did bit by bit: the quotient of
+	; (dx.cx << 16) / bx.ax, truncated, with overflow if it does not fit
+	; in 32 bits, that is if dx >= bx.ax.  The 32-bit registers used
+	; are saved whole.
+	;
+.386
+		push	esi
+		push	edi
+		mov	si, bx
+		shl	esi, 16
+		mov	si, ax			;esi <- divisor
+		xor	edi, edi
+		mov	di, dx			;edi <- dividend >> 16
+		cmp	edi, esi
+		jae	divOverflow		;quotient too big (carry clear)
+		push	eax
+		push	edx
+		mov	edx, edi		;edx:eax <- dividend << 16
+		xor	eax, eax
+		mov	ax, cx
+		shl	eax, 16
+		div	esi			;eax <- quotient
+		mov	cx, ax			;cx <- fraction
+		shr	eax, 16
+		mov	di, ax			;di <- integer
+		pop	edx
+		pop	eax			;ax <- divisor fraction again
+		mov	dx, di			;dx.cx <- quotient
+		pop	edi
+		pop	esi
+		clc
+		ret
+divOverflow:
+		pop	edi
+		pop	esi
+		stc
+		ret
+.186
+if 0	; the loop, before the 386 DIV
 
 		push	si, di, bp	; save registers trashed
 
@@ -904,6 +992,7 @@ GUD_rippleCarry:
 		jnz	GUD_afterRipple
 		inc	dx
 		jmp	GUD_afterRipple
+endif
 
 GrUDiv32	endp
 

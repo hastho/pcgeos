@@ -211,6 +211,12 @@ ReloadFont	proc	near
 	clr	dx				;ds:dx <- buffer
 	clr	al				;return errors
 	call	FileReadFar			;read in the data
+	;
+	; Only SortKernPairs may set this flag: do not trust the file.
+	;
+	pushf					;save read error (carry)
+	andnf	ds:FB_flags, not mask FBF_KERN_SORTED
+	popf
 
 	mov	ax, ds				;ax <- seg addr of font
 	ret
@@ -878,7 +884,7 @@ PASS:		ds:di - ptr to FontInfo
 		bp:si - ptr to TMatrix
 
 RETURN:		if found:
-			carry - set
+			carry - clear
 			ax - seg addr of font (P'locked)
 			bx - handle of font
 		else:
@@ -904,11 +910,161 @@ CheckCallDriver	proc	near
 	mov	ax, ds:[di].FI_maker		;ax <- font manufacturer
 	mov	cx, si				;bp:cx <- ptr to transform
 	mov	di, DR_FONT_GEN_WIDTHS		;di <- function to call
-	call	GrCallFontDriverID
-
+	call	GrCallFontDriverID		;carry set on error
+	jc	done
+	call	SortKernPairs			;new font: sort its pairs
+	clc
+done:
 	.leave
 	ret
 CheckCallDriver	endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		SortKernPairs
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Sort the kerning pairs of a font just built, so that
+		KernPairFind can use a binary search
+
+CALLED BY:	CheckCallDriver
+
+PASS:		ax - seg addr of font (P'locked, not in use yet)
+
+RETURN:		FBF_KERN_SORTED set in FB_flags if sorted
+
+DESTROYED:	nothing (flags)
+
+PSEUDO CODE/STRATEGY:
+		Each lookup of a pair used to scan the whole table: a
+		TrueType font has hundreds of pairs.  The pairs are sorted
+		by their word (left character high, right character low),
+		as REPNE SCASW compares them, and the values move with them.
+		The sort is stable (insertion sort), so of two equal pairs
+		the first one still wins.  It runs once per font buffer.
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+KERN_SORT_MIN_PAIRS	equ	8		;fewer: the scan is as fast
+
+SortKernPairs	proc	near
+	uses	ax, bx, cx, dx, si, di, bp, es
+	.enter
+	mov	es, ax
+	mov	cx, es:FB_kernCount
+	cmp	cx, KERN_SORT_MIN_PAIRS
+	jb	done
+	mov	di, es:FB_kernPairPtr		;di <- first pair
+	mov	bx, es:FB_kernValuePtr
+	sub	bx, di				;bx <- values - pairs
+	shl	cx, 1
+	add	cx, di				;cx <- end of pairs
+	mov	dx, di
+outer:
+	inc	dx
+	inc	dx				;dx <- next pair to insert
+	cmp	dx, cx
+	jae	sorted
+	mov	si, dx
+	mov	ax, es:[si]			;ax <- pair to insert
+	cmp	es:[si-2], ax
+	jbe	outer				;in order already
+	push	es:[bx][si]			;save its value
+inner:
+	mov	bp, es:[si-2]			;move the bigger pair up
+	mov	es:[si], bp
+	mov	bp, es:[bx][si]-2
+	mov	es:[bx][si], bp
+	dec	si
+	dec	si
+	cmp	si, di
+	jbe	place
+	cmp	es:[si-2], ax
+	ja	inner
+place:
+	mov	es:[si], ax
+	pop	es:[bx][si]
+	jmp	outer
+sorted:
+	ornf	es:FB_flags, mask FBF_KERN_SORTED
+done:
+	.leave
+	ret
+SortKernPairs	endp
+
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		KernPairFind
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Find a kerning pair: REPNE SCASW, or a binary search if
+		the pairs are sorted
+
+CALLED BY:	GrTextWidthWBFixed, text object width code
+
+PASS:		es - seg addr of font
+		es:di - kerning pair table
+		cx - number of pairs
+		ax - pair (ah = left character, al = right character)
+
+RETURN:		Z set:		found, es:di = just after the pair
+		Z clear:	not found
+
+DESTROYED:	cx
+
+REVISION HISTORY:
+	Name	Date		Description
+	----	----		-----------
+	cx	12/2026		Initial version
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+KernPairFind	proc	near
+	jcxz	notFound
+	test	es:FB_flags, mask FBF_KERN_SORTED
+	jnz	binary
+	repne scasw
+	ret
+
+binary:
+	push	bx, si
+	mov	bx, cx
+	shl	bx, 1
+	add	bx, di				;bx <- end of the pairs
+	push	bx
+search:
+	cmp	di, bx				;first pair >= ax is at di
+	jae	searched
+	mov	si, bx
+	sub	si, di
+	shr	si, 1
+	andnf	si, not 1
+	add	si, di				;si <- middle pair
+	cmp	es:[si], ax
+	jae	goLeft
+	lea	di, es:[si+2]
+	jmp	search
+goLeft:
+	mov	bx, si
+	jmp	search
+searched:
+	pop	bx
+	cmp	di, bx
+	jae	notFoundPop
+	cmp	es:[di], ax
+	jne	notFoundPop
+	lea	di, es:[di+2]			;Z still set
+	pop	bx, si
+	ret
+notFoundPop:
+	pop	bx, si
+notFound:
+	test	sp, sp				;Z clear: not found
+	ret
+KernPairFind	endp
 
 
 COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
