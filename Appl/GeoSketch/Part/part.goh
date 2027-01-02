@@ -34,7 +34,12 @@ extern void _pascal CadPartRemoveItem(void);
  * pointP - result */
 extern void _pascal CadPartGetPoint(RectDWFixed *frameP, PointDWFixed *pointP);
 
-/* Get the scale factor for the new objects, WWFixed */
-extern sdword _pascal CadPartGetFactor(void);
+/* Move the selected objects, which are the new part, to a layer */
+extern void _pascal CadPartUseLayer(CadLayerSheet *sheetP, word style);
+
+/* Get the scale factor and the angle for the new objects.
+ * vectorP - result: direction of the X axis with the factor as its length,
+ * Y downward, WWFixed. TRUE: the objects must change. */
+extern Boolean _pascal CadPartGetTurn(CadVector *vectorP);
 
 #endif

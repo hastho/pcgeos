@@ -506,6 +506,49 @@ CadObjProcessSelected(optr bodyO, void *dataP, CadObjectCallback *callback)
                        &walk);
 }
 
+/***********************************************************************
+ *              ObjLineTokenCallback
+ ***********************************************************************
+ * SYNOPSIS:    Get the line attributes of the first object.
+ * PARAMETERS:  objO - object
+ *              groupP - not used
+ *              dataP - result, word
+ * RETURN:      TRUE to stop
+ ***********************************************************************/
+Boolean _pascal
+ObjLineTokenCallback(optr objO, CadObjGroup *groupP, void *dataP)
+{
+    (void) groupP;
+    *(word *) dataP = @call objO::MSG_GO_GET_GROBJ_LINE_TOKEN();
+    return TRUE;
+}
+
+/***********************************************************************
+ *              CadObjGetLineToken
+ ***********************************************************************
+ * SYNOPSIS:    Get the line attributes of an object, which show its layer.
+ * PARAMETERS:  objO - object. For a group, the object at the back of it.
+ * RETURN:      token, or CA_NULL_ELEMENT
+ ***********************************************************************/
+word _pascal
+CadObjGetLineToken(optr objO)
+{
+    ObjWalk walk;
+    word token = CA_NULL_ELEMENT;
+
+    if (CadObjGetKind(objO) != COK_GROUP) {
+        return @call objO::MSG_GO_GET_GROBJ_LINE_TOKEN();
+    }
+    walk.OW_callback = ObjLineTokenCallback;
+    walk.OW_dataP = &token;
+    walk.OW_inGroups = TRUE;
+    walk.OW_selected = FALSE;
+    walk.OW_groupP = NULL;
+    ObjProcessChildren(objO, word_offsetof(GroupInstance, GI_drawHead),
+                       &walk);
+    return token;
+}
+
 /* State of CadObjGetSelectedBounds: a rectangle around a point */
 typedef struct {
     Boolean         OB_found;

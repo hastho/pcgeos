@@ -1,5 +1,23 @@
 # GeoSketch - Changes
 
+## 2027-01-02, step 15: part libraries
+
+Written by AI (Claude), not yet reviewed by a person.
+
+- Six part libraries with 74 parts in the folder Parts: Doors and Windows, Furniture, Kitchen and Bath, Garden, Electrical Symbols, Drawing Symbols. They are scrapbook files. Parts/README.md tells how to install them and how to make more.
+- Insert Part starts in the folder Parts of the Document folder, if it exists.
+- Insert Part reads the scale of the parts from the document notes of the scrapbook, for example "Furniture, 1:50", and sets Keep Real Size and the scale.
+- Insert Part has an angle.
+- Insert Part keeps the selected part when the dialog opens again. The list shows longer names.
+- A new part is completely on the current layer. Before, its lines stayed on the layer "Normal" of the scrapbook, which was visible after Ungroup and in a DXF file.
+- Groups are hidden, shown and locked with their layer. Before, a group had no layer, thus dimensions, polygons and parts stayed visible.
+
+Design: no message and no class, dgroup stays at 1008 of 1024. Save Options does not keep Keep Real Size any more, because the library decides.
+
+Tested in Basebox. EC: all six libraries in the dialog, parts with 0, 30 and 90 degrees, center and lower left corner (exact to 0.001 mm in an exported DXF file), 1:100 and 1:25 in a drawing of 1:50, undo and redo, a part with a red line and a blue dashed line on another layer, hide, show, lock and unlock a layer with a part, hide with a dimension, a plan with parts from four libraries, save, close, open, and the same DXF file after that. NC: Kitchen and Bath with an angle, undo and redo. Parts/chkparts.py: 74 parts, 0 errors. DXF test files: the same result as before.
+
+Not tested: 386 and real PC, a part with text, groups with objects on different layers.
+
 ## 2027-01-02, step 14: areas, polygons, text at a point
 
 Written by AI (Claude), not yet reviewed by a person.

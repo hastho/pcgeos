@@ -140,6 +140,73 @@ PartReadNames(VMFileHandle fileH)
 }
 
 /***********************************************************************
+ *              PartIsSameList
+ ***********************************************************************
+ * SYNOPSIS:    Compare two lists of parts.
+ * PARAMETERS:  firstH, secondH - blocks with a PartList, or NullHandle
+ * RETURN:      TRUE: both are there and have the same parts
+ ***********************************************************************/
+static Boolean _pascal
+PartIsSameList(MemHandle firstH, MemHandle secondH)
+{
+    PartList *firstP;
+    PartList *secondP;
+    Boolean isSame;
+    word i;
+
+    if (!firstH || !secondH) {
+        return FALSE;
+    }
+    firstP = MemLock(firstH);
+    secondP = MemLock(secondH);
+    isSame = (firstP->PL_count == secondP->PL_count);
+    for (i = 0; isSame && i < firstP->PL_count; i++) {
+        isSame = (firstP->PL_entries[i].PE_block ==
+                  secondP->PL_entries[i].PE_block) &&
+                 !strcmp(firstP->PL_entries[i].PE_name,
+                         secondP->PL_entries[i].PE_name);
+    }
+    MemUnlock(firstH);
+    MemUnlock(secondH);
+    return isSame;
+}
+
+/***********************************************************************
+ *              PartReadScale
+ ***********************************************************************
+ * SYNOPSIS:    Get the scale of the parts from the user notes of the file, for
+ *              example "Furniture, 1:50". The user writes them with the
+ *              command Edit Document Notes of Scrapbook.
+ * PARAMETERS:  fileH - scrapbook file
+ * RETURN:      50 for 1:50, or 0: no scale
+ ***********************************************************************/
+static word _pascal
+PartReadScale(VMFileHandle fileH)
+{
+    FileUserNotes notes;
+    TCHAR *textP = notes;
+    dword scale = 0;
+
+    if (FileGetHandleExtAttributes(fileH, FEA_USER_NOTES, notes,
+                                   sizeof(notes))) {
+        return 0;
+    }
+    notes[GFH_USER_NOTES_LENGTH] = 0;
+    while (*textP && !(textP[0] == '1' && textP[1] == ':' &&
+                       (textP == notes || textP[-1] < '0' ||
+                        textP[-1] > '9'))) {
+        textP++;
+    }
+    if (*textP) {
+        textP += 2;
+        while (*textP >= '0' && *textP <= '9' && scale <= CAD_MAX_SCALE) {
+            scale = scale * 10 + (*textP++ - '0');
+        }
+    }
+    return (scale <= CAD_MAX_SCALE) ? (word) scale : 0;
+}
+
+/***********************************************************************
  *              PartShow
  ***********************************************************************
  * SYNOPSIS:    Draw the picture of the selected part again.
@@ -170,16 +237,35 @@ PartShow(void)
 @extern method CadProcessClass, MSG_CAD_PROCESS_PART_FILE
 {
     VMFileHandle fileH;
+    MemHandle listH = NullHandle;
     PartList *listP;
+    Boolean isSame;
     word count = 0;
+    word scale;
 
-    if (global.partList) {
-        MemFree(global.partList);
-        global.partList = NullHandle;
-    }
     fileH = PartOpenFile();
     if (fileH) {
-        global.partList = PartReadNames(fileH);
+        listH = PartReadNames(fileH);
+    }
+    isSame = PartIsSameList(listH, global.partList);
+    if (global.partList) {
+        MemFree(global.partList);
+    }
+    global.partList = listH;
+    if (isSame) {
+        /* The file selector sends this message each time the dialog opens.
+         * Keep the part and the scale that the user selected. */
+        VMClose(fileH, FILE_NO_ERRORS);
+        return;
+    }
+    if (fileH) {
+        /* A file with a scale has parts with a real size. A file without a
+         * scale has symbols with a fixed size on the paper. */
+        scale = PartReadScale(fileH);
+        @call CadPartOptions::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(
+            scale ? CAD_PART_REAL_SIZE : 0, 0);
+        @call CadPartScaleValue::MSG_GEN_VALUE_SET_INTEGER_VALUE(
+            scale ? scale : 1, FALSE);
         VMClose(fileH, FILE_NO_ERRORS);
     }
     if (global.partList) {
@@ -361,6 +447,49 @@ CadPartRemoveItem(void)
     ClipboardRegisterItem(0, CIF_QUICK);
 }
 
+/* Data of PartLayerCallback */
+typedef struct {
+    CadLayerSheet   *PLD_sheetP;
+    word            PLD_style;
+} PartLayerData;
+
+/***********************************************************************
+ *              PartLayerCallback
+ ***********************************************************************
+ * SYNOPSIS:    Callback of CadObjProcessSelected: move one object of the part
+ *              to the layer.
+ * PARAMETERS:  see objgeom.goh, dataP - PartLayerData
+ * RETURN:      FALSE: continue
+ ***********************************************************************/
+Boolean _pascal
+PartLayerCallback(optr objO, CadObjGroup *groupP, void *dataP)
+{
+    PartLayerData *layerP = dataP;
+
+    (void) groupP;
+    CadLayerMoveObject(layerP->PLD_sheetP, objO, layerP->PLD_style);
+    return FALSE;
+}
+
+/***********************************************************************
+ *              CadPartUseLayer
+ ***********************************************************************
+ * SYNOPSIS:    Move the new part to a layer. Without this, its objects stay on
+ *              the layer with the name that they had in the scrapbook.
+ * PARAMETERS:  sheetP - style sheet
+ *              style - layer
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadPartUseLayer(CadLayerSheet *sheetP, word style)
+{
+    PartLayerData data;
+
+    data.PLD_sheetP = sheetP;
+    data.PLD_style = style;
+    CadObjProcessSelected(global.body, &data, PartLayerCallback);
+}
+
 /***********************************************************************
  *              CadPartGetPoint
  ***********************************************************************
@@ -383,24 +512,32 @@ CadPartGetPoint(RectDWFixed *frameP, PointDWFixed *pointP)
 }
 
 /***********************************************************************
- *              CadPartGetFactor
+ *              CadPartGetTurn
  ***********************************************************************
- * SYNOPSIS:    Get the scale factor for the new objects. A part that is drawn
- *              at 1:50 must be half as large in a drawing of 1:100.
- * PARAMETERS:  void
- * RETURN:      factor, WWFixed
+ * SYNOPSIS:    Get the scale factor and the angle for the new objects. A part
+ *              that is drawn at 1:50 must be half as large in a drawing of
+ *              1:100.
+ * PARAMETERS:  vectorP - result: direction of the X axis with the factor as
+ *                        its length, Y downward, WWFixed
+ * RETURN:      TRUE: the objects must change
  ***********************************************************************/
-sdword _pascal
-CadPartGetFactor(void)
+Boolean _pascal
+CadPartGetTurn(CadVector *vectorP)
 {
     CadUnits units;
+    CadVector unit;
+    sdword factor = MakeWWFixed(1);
+    sdword angle = @call CadPartAngleValue::MSG_GEN_VALUE_GET_INTEGER_VALUE();
     word scale;
 
-    if (!@call CadPartOptions::MSG_GEN_BOOLEAN_GROUP_IS_BOOLEAN_SELECTED(
+    if (@call CadPartOptions::MSG_GEN_BOOLEAN_GROUP_IS_BOOLEAN_SELECTED(
             CAD_PART_REAL_SIZE)) {
-        return MakeWWFixed(1);
+        scale = @call CadPartScaleValue::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+        CadMeasureGetUnits(&units);
+        factor = CadMulDiv(MakeWWFixed(units.CU_paper), scale, units.CU_real);
     }
-    scale = @call CadPartScaleValue::MSG_GEN_VALUE_GET_INTEGER_VALUE();
-    CadMeasureGetUnits(&units);
-    return CadMulDiv(MakeWWFixed(units.CU_paper), scale, units.CU_real);
+    CadPointGetDirection(angle * 10000, &unit);
+    vectorP->CV_x = CadMulDiv(unit.CV_x, factor, CAD_UNIT_ONE);
+    vectorP->CV_y = CadMulDiv(unit.CV_y, factor, CAD_UNIT_ONE);
+    return angle || factor != MakeWWFixed(1);
 }

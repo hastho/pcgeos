@@ -64,6 +64,10 @@ extern void _pascal CadObjProcessAll(optr bodyO, Boolean inGroups, void *dataP,
 extern void _pascal CadObjProcessSelected(optr bodyO, void *dataP,
                                           CadObjectCallback *callback);
 
+/* Get the line attributes of an object. They show its layer. For a group: those
+ * of the object at the back of it, because a group has none. */
+extern word _pascal CadObjGetLineToken(optr objO);
+
 /* Get the bounds of the selected objects without the width of their lines. The
  * bounds of the library include it. FALSE: nothing is selected. */
 extern Boolean _pascal CadObjGetSelectedBounds(optr bodyO,

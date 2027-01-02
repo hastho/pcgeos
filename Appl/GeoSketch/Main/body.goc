@@ -111,12 +111,10 @@ Boolean _pascal
 BodySetLocksCallback(optr objO, CadObjGroup *groupP, void *dataP)
 {
     BodyLocksData *locksP = dataP;
-    word lineToken;
 
     (void) groupP;
 
-    lineToken = @call objO::MSG_GO_GET_GROBJ_LINE_TOKEN();
-    if (CadLayerGetFromLine(&locksP->BLD_sheet, lineToken) ==
+    if (CadLayerGetFromLine(&locksP->BLD_sheet, CadObjGetLineToken(objO)) ==
         locksP->BLD_style) {
         @call objO::MSG_GO_CHANGE_LOCKS(locksP->BLD_locks,
                                         BODY_LAYER_LOCKS & ~locksP->BLD_locks);

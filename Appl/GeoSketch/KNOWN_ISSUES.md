@@ -17,7 +17,10 @@ GeoSketch:
 - Area: only the first and the last edge are shown while the user clicks the corners. The corners must not cross.
 - Make Area: the ends must connect with a gap of 1/16 point or less, and at a branch the result can be wrong. At most 800 lines and arcs. The area does not follow if the lines change later. A DXF file does not get areas.
 - Paste at Point uses the center of the objects. Insert Part also has the corners and sides.
-- Insert Part: a scrapbook has no scale, thus the user must enter the scale of the part. The list shows at most 1000 parts, and 31 characters of a name.
+- Insert Part: the scale of the parts comes from the document notes of the scrapbook. Without a scale there, the parts keep their size on paper, or the user enters it in the dialog. The list shows at most 1000 parts, and 31 characters of a name.
+- Insert Part: in a new drawing with the scale 1:1, furniture in real size is larger than the page. Set the scale first.
+- The part libraries have English names only.
+- A part in the drawing has no link to its library and no item number. A list of parts is not possible yet, see DESIGN.md 0.8.
 - Seen once: the EC version stopped with KR-06 while the program started. 19 more starts in two series had no error, 8 of them with mouse clicks during the start. The cause is not known.
 - Zoom Box and Set Origin stay active after use. Select another tool to continue.
 - Zoom Last goes back one step. The second call returns to the area before.
@@ -45,7 +48,7 @@ GeoSketch:
 - An arc or a circle through three points has a radius of at most 16000 points (5.6 m) on the paper.
 - Rotate and Mirror: the second point must also be on the page. Near the edge of the page type a short distance, for example @0.1<180.
 - Rotate: many rotations of the same object add small errors, up to 2 / 100000 of the size for each rotation. Turns of 90 degrees are exact.
-- A group is not hidden with its layer. Hide the layer first, then group, or ungroup.
+- A group with objects on different layers follows the layer of the object at its back.
 - Undo of Delete, and Paste, can show an object on a hidden layer. Hide the layer again.
 - The commands of the Layers dialog cannot be undone. Delete Layer and Use Current Line also delete the list of undo actions. This is the same for styles in GeoDraw.
 - The current layer cannot be locked or hidden. Make Current and Move Selection Here unlock and show a layer.

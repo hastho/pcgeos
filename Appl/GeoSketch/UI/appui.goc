@@ -1255,7 +1255,7 @@
                  FSA_HAS_FILE_LIST;
     GFSI_destination = process;
     GFSI_notificationMsg = MSG_CAD_PROCESS_PART_FILE;
-    ATTR_GEN_PATH_DATA = { SP_DOCUMENT, "" };
+    ATTR_GEN_PATH_DATA = { SP_DOCUMENT, "Parts" };
     ATTR_GEN_FILE_SELECTOR_TOKEN_MATCH = {{"scbk"}, MANUFACTURER_ID_GEOWORKS};
 }
 
@@ -1266,8 +1266,8 @@
     GDLI_queryMsg = MSG_CAD_PROCESS_PART_QUERY;
     HINT_ITEM_GROUP_SCROLLABLE;
     HINT_PLACE_MONIKER_ABOVE;
-    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 20,
-                        SST_LINES_OF_TEXT | 8, 8 };
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 27,
+                        SST_LINES_OF_TEXT | 13, 13 };
 }
 
 @object GenViewClass CadPartView = {
@@ -1279,7 +1279,8 @@
 }
 
 @object GenInteractionClass CadPartOptionGroup = {
-    GI_comp = @CadPartPlaceList, @CadPartOptions, @CadPartScaleValue;
+    GI_comp = @CadPartPlaceList, @CadPartAngleValue, @CadPartOptions,
+              @CadPartScaleValue;
     HINT_ORIENT_CHILDREN_HORIZONTALLY;
     ATTR_GEN_INIT_FILE_PROPAGATE_TO_CHILDREN;
 }
@@ -1320,9 +1321,18 @@
     GII_identifier = CAD_PP_CORNER | CAD_PP_UPPER | CAD_PP_RIGHT;
 }
 
+@object GenValueClass CadPartAngleValue = {
+    GI_visMoniker = 'A', "Angle:";
+    GVLI_value = MakeWWFixed(0);
+    GVLI_minimum = MakeWWFixed(0);
+    GVLI_maximum = MakeWWFixed(359);
+    GVLI_increment = MakeWWFixed(90);
+    HINT_VALUE_WRAP;
+}
+
+/* The selected file sets the scale, see PartReadScale */
 @object GenBooleanGroupClass CadPartOptions = {
     GI_comp = @CadPartRealOption;
-    ATTR_GEN_INIT_FILE_KEY = "partOptions";
 }
 
 @object GenBooleanClass CadPartRealOption = {

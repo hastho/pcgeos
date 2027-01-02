@@ -168,6 +168,7 @@
 @extern object CadPartList;
 @extern object CadPartView;
 @extern object CadPartPlaceList;
+@extern object CadPartAngleValue;
 @extern object CadPartOptions;
 @extern object CadPartScaleValue;
 @extern object CadImportTrigger;

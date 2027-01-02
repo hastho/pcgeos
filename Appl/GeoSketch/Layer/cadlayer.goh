@@ -118,6 +118,12 @@ extern CadLayerFlags _pascal CadLayerGetFlags(CadLayerSheet *sheetP,
                                               word style);
 extern void _pascal CadLayerSetFlags(CadLayerSheet *sheetP, word style,
                                      CadLayerFlags flags);
+
+/* Move an object to a layer. Lines and areas like those of its old layer get
+ * the attributes of the new one, all others stay as they are. Not for groups.
+ * The library makes the undo actions. */
+extern void _pascal CadLayerMoveObject(CadLayerSheet *sheetP, optr objO,
+                                       word style);
 extern MemHandle _pascal CadLayerCreateNotify(CadLayerSheet *sheetP);
 
 #endif

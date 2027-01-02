@@ -566,15 +566,19 @@ CadModifyPaste(CadCommand command, PointDWFixed *pointP)
     RectDWFixed frame;
     TransMatrix matrix;
     CadVector way;
-    sdword factor;
+    CadLayerSheet sheet;
+    word layer;
 
     if (command == CTC_PART) {
         if (!CadPartMakeItem()) {
             return;
         }
+        CadBodyGetSheet(global.body, &sheet);
+        layer = CadLayerGetCurrent(&sheet);
         CadToolStartChange(command);
         @call global.body::MSG_GB_QUICK_PASTE(pointP);
         CadPartRemoveItem();
+        CadPartUseLayer(&sheet, layer);
     } else {
         ClipboardQueryItem(TIF_NORMAL, &query);
         ClipboardDoneWithItem(query.CQA_header);
@@ -593,9 +597,8 @@ CadModifyPaste(CadCommand command, PointDWFixed *pointP)
     if (@call global.body::MSG_GB_GET_NUM_SELECTED_GROBJS()) {
         @call global.body::MSG_GB_GET_CENTER_OF_SELECTED_GROBJS(&place);
         if (command == CTC_PART) {
-            factor = CadPartGetFactor();
-            if (factor != MakeWWFixed(1)) {
-                ModifySetMatrix(&place, factor, 0, FALSE, &matrix);
+            if (CadPartGetTurn(&way)) {
+                ModifySetMatrix(&place, way.CV_x, way.CV_y, FALSE, &matrix);
                 ModifyApplyMatrix(&matrix, FALSE);
             }
             if (CadObjGetSelectedBounds(global.body, &frame)) {

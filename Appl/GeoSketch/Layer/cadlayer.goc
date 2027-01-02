@@ -512,6 +512,66 @@ CadLayerGetTokens(CadLayerSheet *sheetP, word style, word *lineTokenP,
 }
 
 /***********************************************************************
+ *              CadLayerMoveObject
+ ***********************************************************************
+ * SYNOPSIS:    Move an object to a layer and keep its own attributes. The
+ *              library (MSG_META_STYLED_OBJECT_APPLY_STYLE) would replace
+ *              all of them, also a color that the user selected.
+ * PARAMETERS:  sheetP - style sheet
+ *              objO - object, not a group
+ *              style - new layer
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadLayerMoveObject(CadLayerSheet *sheetP, optr objO, word style)
+{
+    byte element[LAYER_ELEMENT_SIZE];
+    optr goamO = sheetP->CLS_goam;
+    word lineToken = @call objO::MSG_GO_GET_GROBJ_LINE_TOKEN();
+    word areaToken = @call objO::MSG_GO_GET_GROBJ_AREA_TOKEN();
+    word oldStyle = CadLayerGetFromLine(sheetP, lineToken);
+    word oldLine = CA_NULL_ELEMENT;
+    word oldArea = CA_NULL_ELEMENT;
+    word newLine;
+    word newArea;
+
+    if (oldStyle == style || lineToken == CA_NULL_ELEMENT ||
+        areaToken == CA_NULL_ELEMENT) {
+        return;
+    }
+    if (oldStyle != CA_NULL_ELEMENT) {
+        CadLayerGetTokens(sheetP, oldStyle, &oldLine, &oldArea);
+    }
+    CadLayerGetTokens(sheetP, style, &newLine, &newArea);
+
+    if (lineToken == oldLine) {
+        @call objO::MSG_GO_SET_GROBJ_LINE_TOKEN(newLine);
+    } else {
+        LayerCopyElement(sheetP,
+            LayerGetArrayBlock(goamO, MSG_GOAM_GET_LINE_ATTR_ARRAY),
+            lineToken, style, element);
+        newLine = @call goamO::MSG_GOAM_ADD_LINE_ATTR_ELEMENT(
+            (GrObjBaseLineAttrElement *) element);
+        @call objO::MSG_GO_SET_GROBJ_LINE_TOKEN(newLine);
+
+        /* The object has its own reference now */
+        @call goamO::MSG_GOAM_DEREF_LINE_ATTR_ELEMENT_TOKEN(newLine);
+    }
+
+    if (areaToken == oldArea) {
+        @call objO::MSG_GO_SET_GROBJ_AREA_TOKEN(newArea);
+    } else {
+        LayerCopyElement(sheetP,
+            LayerGetArrayBlock(goamO, MSG_GOAM_GET_AREA_ATTR_ARRAY),
+            areaToken, style, element);
+        newArea = @call goamO::MSG_GOAM_ADD_AREA_ATTR_ELEMENT(
+            (GrObjBaseAreaAttrElement *) element);
+        @call objO::MSG_GO_SET_GROBJ_AREA_TOKEN(newArea);
+        @call goamO::MSG_GOAM_DEREF_AREA_ATTR_ELEMENT_TOKEN(newArea);
+    }
+}
+
+/***********************************************************************
  *              CadLayerRedefine
  ***********************************************************************
  * SYNOPSIS:    Change the attributes of a layer and of its objects. The

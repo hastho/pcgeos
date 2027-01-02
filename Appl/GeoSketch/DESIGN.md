@@ -522,6 +522,12 @@ Hatching uses the system hatch patterns of the area attributes (vertical, horizo
 
 A library of parts is a scrapbook file. The system program Scrapbook makes and changes it: copy objects, paste them there, type a name. Objects in a scrapbook keep the GrObj format, thus nothing is lost. GeoSketch inserts a part with the dialog Insert Part. It reads the file for a moment, puts the part into the quick-transfer item, and sends MSG_GB_QUICK_PASTE, thus the clipboard does not change. An inserted part is a group of normal objects, without a link to the library.
 
+Scale: the document notes of the scrapbook contain it, for example "Furniture, 1:50". The notes are a standard attribute of each GEOS file, and Scrapbook has a dialog for them. Thus a user can give a library a scale without a new file format. Without a scale the parts keep their size on paper.
+
+Layer: a part goes to the current layer, as all new objects. Lines with their own color or style keep them.
+
+Libraries: the folder Parts has six of them with 74 parts, and the script that draws them. They are catalogs in the meaning of 0.8: only data, and a new one needs no code. The item number of 0.8 is still open.
+
 Changed on 2027-01-02. The first plan was a GeoSketch document with named groups. It needed a new palette and a new way to name groups, and the scrapbook already has both.
 
 ### 7.4 DXF
