@@ -181,6 +181,7 @@ PASS:		DS	= GState segment
 RETURN:		Carry	= Set if drawn
 			  Clear if not (thin or dashed line, rotation,
 			  outside the window): use the polyline
+		ES	= Window segment (may have moved)
 
 DESTROYED:	Nothing
 
@@ -209,7 +210,7 @@ FAT_RING_FLAGS	equ	CET_ELLIPSE or \
 			(CET_DONT_TRANSFORM shl offset CEF_TRANSFORM)
 
 DrawFatEllipseRing	proc	near
-		uses	ax, bx, cx, dx, si, di, ds, es
+		uses	ax, bx, cx, dx, si, di, ds
 params		local	word
 highW		local	word
 lowW		local	word
@@ -332,7 +333,7 @@ clean:
 		clr	bx				; no Y offset
 		mov	di, DR_VID_REGION
 		push	bp
-		call	es:[W_driverStrategy]
+		call	es:[W_driverStrategy]		; Window => ES, may move
 		pop	bp
 		mov	bx, ss:[regH]
 		call	MemFree

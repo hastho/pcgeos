@@ -211,6 +211,12 @@ ReloadFont	proc	near
 	clr	dx				;ds:dx <- buffer
 	clr	al				;return errors
 	call	FileReadFar			;read in the data
+	;
+	; Only SortKernPairs may set this flag: do not trust the file.
+	;
+	pushf					;save read error (carry)
+	andnf	ds:FB_flags, not mask FBF_KERN_SORTED
+	popf
 
 	mov	ax, ds				;ax <- seg addr of font
 	ret
