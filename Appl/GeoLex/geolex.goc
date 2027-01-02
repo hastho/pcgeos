@@ -277,7 +277,8 @@ static char glArticle[GL_ARTICLE_BUF];  /* decoded article text */
 /*
  * Strip the inline format markers the decoder keeps in-band so the
  * article text can be set into a plain GenText.  0x1b+arg, 0xb1 and
- * 0xb2 are removed; 0xb0 is already dropped by the decoder.
+ * 0xb2 are removed; 0xb0 is already dropped by the decoder.  The text
+ * never grows, so src and dst can be the same buffer.
  *
  * ATTENTION: styled rendering via VisText character attribute runs
  * would keep these markers and map them to char-attr tokens.
@@ -302,33 +303,23 @@ static word glStripMarkers(const char *src, word srclen, char *dst,
 
 /*
  * Decode article idx, strip format markers, and set the text into the
- * article GenText.
+ * article GenText.  The buffer is too large for the stack, so both steps
+ * work in glArticle.
  */
 static void ShowArticle(dword idx)
 {
-    char raw[GL_ARTICLE_BUF];
-    word rawlen, artlen;
+    word len;
 
-    rawlen = GLGetArticle(&glBook, idx, raw, sizeof(raw));
-    if (rawlen > 0) {
-        artlen = glStripMarkers(raw, rawlen, glArticle,
-                                sizeof(glArticle));
+    len = GLGetArticle(&glBook, idx, glArticle, sizeof(glArticle));
+    if (len > 0) {
+        len = glStripMarkers(glArticle, len, glArticle, sizeof(glArticle));
+        @call GeoLexArticleText::MSG_VIS_TEXT_REPLACE_ALL_PTR(
+                                        glArticle, len);
     } else {
-        const char *s = (const char *)LMemDeref(@GeoLexNoArticleText);
-        artlen = 0;
-        while (s[artlen]) {
-            artlen++;
-        }
-        {
-            word k;
-            for (k = 0; k < artlen; k++) {
-                glArticle[k] = s[k];
-            }
-        }
-        glArticle[artlen] = '\0';
+        /* the text object locks the block of the string itself */
+        @call GeoLexArticleText::MSG_VIS_TEXT_REPLACE_ALL_OPTR(
+                                        @GeoLexNoArticleText, 0);
     }
-    @call GeoLexArticleText::MSG_VIS_TEXT_REPLACE_ALL_PTR(
-                                    glArticle, artlen);
 }
 
 /*
