@@ -1,0 +1,63 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        cadgeom.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Vectors on the paper. A vector is the way from one point to another
+ *      one, in points (1/72 inch) as WWFixed. Y goes down, as in the document.
+ *
+ ***********************************************************************/
+
+#ifndef _CADGEOM_GOH_
+#define _CADGEOM_GOH_
+
+typedef struct {
+    sdword          CV_x;
+    sdword          CV_y;
+} CadVector;
+
+/* The value 1 in a unit vector: 30 bits for the fraction */
+#define CAD_UNIT_ONE            0x40000000L
+
+#define CadAbs(a)               (((a) < 0) ? -(a) : (a))
+
+/* One radian in 1/10000 degree, the unit for angles */
+#define CAD_RADIAN              572958L
+
+/* Points with this distance (WWFixed, 1/1000 mm) are the same for the user */
+#define CAD_SAME_DISTANCE       186L
+
+/* a * b / divisor, rounded, with a 64-bit product. In Fast/fastManager.asm. */
+extern sdword _pascal CadMulDiv(sdword a, sdword b, sdword divisor);
+
+extern void _pascal CadGeomGetVector(PointDWFixed *fromP, PointDWFixed *toP,
+                                     CadVector *vectorP);
+extern void _pascal CadGeomAddVector(PointDWFixed *pointP, CadVector *vectorP,
+                                     PointDWFixed *resultP);
+
+/* Length, and the unit vector of the same direction (0, 0 for no length) */
+extern sdword _pascal CadGeomGetLength(CadVector *vectorP);
+extern sdword _pascal CadGeomGetUnit(CadVector *vectorP, CadVector *unitP);
+
+/* Direction of a vector, 0 to 3599999, counterclockwise from the X axis */
+extern sdword _pascal CadGeomGetAngle(CadVector *vectorP);
+
+/* Square root of a * b, or 0 if one of them is not more than 0 */
+extern sdword _pascal CadGeomGetMean(sdword a, sdword b);
+
+/* Distance of a vector from a line (cross) and its way along it (dot) */
+extern sdword _pascal CadGeomGetCross(CadVector *vectorP, CadVector *unitP);
+extern sdword _pascal CadGeomGetDot(CadVector *vectorP, CadVector *unitP);
+
+/* Get a point on a line, and the intersection of two lines */
+extern void _pascal CadGeomGoAlong(PointDWFixed *pointP, CadVector *unitP,
+                                   sdword distance, PointDWFixed *resultP);
+extern Boolean _pascal CadGeomIntersect(PointDWFixed *aP, CadVector *aUnitP,
+                                        PointDWFixed *bP, CadVector *bUnitP,
+                                        sdword *distP);
+
+#endif

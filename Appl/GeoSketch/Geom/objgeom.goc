@@ -1,0 +1,615 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Geom/objgeom.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Read the geometry of the objects of the library, see objgeom.goh.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+
+/***********************************************************************
+ *              CadObjGetKind
+ ***********************************************************************
+ * SYNOPSIS:    Get the kind of an object.
+ * PARAMETERS:  objO - object
+ * RETURN:      CadObjectKind. COK_RECT also for a rectangle with round corners.
+ ***********************************************************************/
+CadObjectKind _pascal
+CadObjGetKind(optr objO)
+{
+    if (ObjIsObjectInClass(objO, (ClassStruct *) &LineClass)) {
+        return COK_LINE;
+    }
+    if (ObjIsObjectInClass(objO, (ClassStruct *) &ArcClass)) {
+        return COK_ARC;
+    }
+    /* EllipseClass is a subclass of RectClass */
+    if (ObjIsObjectInClass(objO, (ClassStruct *) &EllipseClass)) {
+        return COK_ELLIPSE;
+    }
+    if (ObjIsObjectInClass(objO, (ClassStruct *) &RectClass)) {
+        return COK_RECT;
+    }
+    if (ObjIsObjectInClass(objO, (ClassStruct *) &GroupClass)) {
+        return COK_GROUP;
+    }
+    return COK_OTHER;
+}
+
+/***********************************************************************
+ *              ObjGetTransform
+ ***********************************************************************
+ * SYNOPSIS:    Get the position and size of an object.
+ * PARAMETERS:  objO - locked object
+ * RETURN:      pointer, valid while the block does not change
+ ***********************************************************************/
+static ObjectTransform * _pascal
+ObjGetTransform(optr objO)
+{
+    GrObjInstance *objP = ObjDerefGrObj(objO);
+
+    return LMemDerefHandles(OptrToHandle(objO), objP->GOI_normalTransform);
+}
+
+/***********************************************************************
+ *              ObjApplyMatrix
+ ***********************************************************************
+ * SYNOPSIS:    Multiply a vector by a matrix.
+ * PARAMETERS:  vectorP - vector, changed
+ *              e11, e12, e21, e22 - matrix, WWFixed
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ObjApplyMatrix(CadVector *vectorP, sdword e11, sdword e12, sdword e21,
+               sdword e22)
+{
+    sdword x = vectorP->CV_x;
+    sdword y = vectorP->CV_y;
+
+    vectorP->CV_x = CadMulDiv(x, e11, MakeWWFixed(1)) +
+                    CadMulDiv(y, e21, MakeWWFixed(1));
+    vectorP->CV_y = CadMulDiv(x, e12, MakeWWFixed(1)) +
+                    CadMulDiv(y, e22, MakeWWFixed(1));
+}
+
+/***********************************************************************
+ *              ObjLeaveGroup
+ ***********************************************************************
+ * SYNOPSIS:    Calculate the document position of a point in a group.
+ * PARAMETERS:  groupP - group
+ *              pointP - point in the group, changed
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ObjLeaveGroup(CadObjGroup *groupP, PointDWFixed *pointP)
+{
+    PointDWFixed zero;
+    CadVector way;
+
+    memset(&zero, 0, sizeof(zero));
+    CadGeomGetVector(&zero, pointP, &way);
+    ObjApplyMatrix(&way, groupP->COG_e11, groupP->COG_e12, groupP->COG_e21,
+                   groupP->COG_e22);
+    CadGeomAddVector(&groupP->COG_center, &way, pointP);
+}
+
+/***********************************************************************
+ *              CadObjGetPoint
+ ***********************************************************************/
+void _pascal
+CadObjGetPoint(optr objO, CadObjGroup *groupP, sdword x, sdword y,
+               PointDWFixed *pointP)
+{
+    ObjectTransform *transP = ObjGetTransform(objO);
+    CadVector way;
+
+    way.CV_x = x;
+    way.CV_y = y;
+    ObjApplyMatrix(&way, CadFixedToDWord(transP->OT_transform.GTM_e11),
+                   CadFixedToDWord(transP->OT_transform.GTM_e12),
+                   CadFixedToDWord(transP->OT_transform.GTM_e21),
+                   CadFixedToDWord(transP->OT_transform.GTM_e22));
+    CadGeomAddVector(&transP->OT_center, &way, pointP);
+    if (groupP) {
+        ObjLeaveGroup(groupP, pointP);
+    }
+}
+
+/***********************************************************************
+ *              CadObjGetHalfSize
+ ***********************************************************************/
+void _pascal
+CadObjGetHalfSize(optr objO, CadVector *halfP)
+{
+    ObjectTransform *transP = ObjGetTransform(objO);
+
+    halfP->CV_x = (sdword) CadFixedToDWord(transP->OT_width) / 2;
+    halfP->CV_y = (sdword) CadFixedToDWord(transP->OT_height) / 2;
+}
+
+/***********************************************************************
+ *              CadObjGetLine
+ ***********************************************************************/
+void _pascal
+CadObjGetLine(optr lineO, PointDWFixed *startP, PointDWFixed *endP)
+{
+    CadVector half;
+
+    ObjLockObjBlock(OptrToHandle(lineO));
+    CadObjGetHalfSize(lineO, &half);
+    CadObjGetPoint(lineO, NULL, -half.CV_x, -half.CV_y, startP);
+    CadObjGetPoint(lineO, NULL, half.CV_x, half.CV_y, endP);
+    MemUnlock(OptrToHandle(lineO));
+}
+
+/***********************************************************************
+ *              ObjAddBound
+ ***********************************************************************
+ * SYNOPSIS:    Make the bounds larger so that a point is inside.
+ * PARAMETERS:  lowP, highP - corners of the bounds
+ *              x, y - point
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ObjAddBound(CadVector *lowP, CadVector *highP, sdword x, sdword y)
+{
+    lowP->CV_x = min(lowP->CV_x, x);
+    lowP->CV_y = min(lowP->CV_y, y);
+    highP->CV_x = max(highP->CV_x, x);
+    highP->CV_y = max(highP->CV_y, y);
+}
+
+/***********************************************************************
+ *              CadObjGetArcCenter
+ ***********************************************************************
+ * SYNOPSIS:    Get the center of the circle of an arc. The object has only the
+ *              center of the bounds of the arc, and three points that start at
+ *              the center of the circle.
+ * PARAMETERS:  objO - locked arc
+ *              centerP - result
+ * RETURN:      void
+ * STRATEGY:    Same as ArcCalcBounds in Library/GrObj/Shape/arc.asm.
+ ***********************************************************************/
+void _pascal
+CadObjGetArcCenter(optr objO, CadVector *centerP)
+{
+    ArcInstance *arcP = ObjDerefGrObj(objO);
+    sdword radius = CadFixedToDWord(arcP->AI_radius);
+    sdword start = CadFixedToDWord(arcP->AI_startAngle);
+    sdword turn = CadFixedToDWord(arcP->AI_endAngle) - start;
+    sdword angle;
+    CadVector low;
+    CadVector high;
+    word i;
+
+    low.CV_x = high.CV_x = CadFixedToDWord(arcP->AI_startPoint.PF_x);
+    low.CV_y = high.CV_y = CadFixedToDWord(arcP->AI_startPoint.PF_y);
+    ObjAddBound(&low, &high, CadFixedToDWord(arcP->AI_endPoint.PF_x),
+                CadFixedToDWord(arcP->AI_endPoint.PF_y));
+    ObjAddBound(&low, &high, CadFixedToDWord(arcP->AI_midPoint.PF_x),
+                CadFixedToDWord(arcP->AI_midPoint.PF_y));
+    if (arcP->AI_arcCloseType == ACT_PIE) {
+        ObjAddBound(&low, &high, 0, 0);
+    }
+
+    /* Add the outer points of the circle that are on the arc */
+    if (turn < 0) {
+        turn += MakeWWFixed(360);
+    }
+    for (i = 0; i < 4; i++) {
+        angle = MakeWWFixed(90) * i - start;
+        while (angle < 0) {
+            angle += MakeWWFixed(360);
+        }
+        if (angle % MakeWWFixed(360) <= turn) {
+            ObjAddBound(&low, &high,
+                        (i == 0) ? radius : (i == 2) ? -radius : 0,
+                        (i == 1) ? -radius : (i == 3) ? radius : 0);
+        }
+    }
+    centerP->CV_x = -(low.CV_x + high.CV_x) / 2;
+    centerP->CV_y = -(low.CV_y + high.CV_y) / 2;
+}
+
+/***********************************************************************
+ *              ObjIsSameLength
+ ***********************************************************************
+ * SYNOPSIS:    Compare two radii. The library stores them with an error.
+ * PARAMETERS:  a, b - lengths
+ * RETURN:      TRUE if they differ by less than 1/1000 or 1/100 point
+ ***********************************************************************/
+static Boolean _pascal
+ObjIsSameLength(sdword a, sdword b)
+{
+    sdword difference = CadAbs(a - b);
+
+    return difference < a / 1000 || difference < MakeWWFixed(1) / 100;
+}
+
+/***********************************************************************
+ *              ObjGetArcCurve
+ ***********************************************************************
+ * SYNOPSIS:    Get the curve of an arc.
+ * PARAMETERS:  arcO - locked arc
+ *              groupP - group of the arc, or NULL
+ *              curveP - result
+ * RETURN:      FALSE if it is a part of an ellipse
+ ***********************************************************************/
+static Boolean _pascal
+ObjGetArcCurve(optr arcO, CadObjGroup *groupP, CadCurve *curveP)
+{
+    ArcInstance *arcP = ObjDerefGrObj(arcO);
+    CadVector ways[3];                  /* start, middle, end */
+    CadVector center;
+    PointDWFixed middle;
+    PointDWFixed point;
+    sdword lengths[3];
+    sdword start;
+    sdword end;
+    sdword turn;
+    word i;
+
+    ways[0].CV_x = CadFixedToDWord(arcP->AI_startPoint.PF_x);
+    ways[0].CV_y = CadFixedToDWord(arcP->AI_startPoint.PF_y);
+    ways[1].CV_x = CadFixedToDWord(arcP->AI_midPoint.PF_x);
+    ways[1].CV_y = CadFixedToDWord(arcP->AI_midPoint.PF_y);
+    ways[2].CV_x = CadFixedToDWord(arcP->AI_endPoint.PF_x);
+    ways[2].CV_y = CadFixedToDWord(arcP->AI_endPoint.PF_y);
+
+    CadObjGetArcCenter(arcO, &center);
+    CadObjGetPoint(arcO, groupP, center.CV_x, center.CV_y, &middle);
+    for (i = 0; i < 3; i++) {
+        CadObjGetPoint(arcO, groupP, center.CV_x + ways[i].CV_x,
+                       center.CV_y + ways[i].CV_y, &point);
+        CadGeomGetVector(&middle, &point, &ways[i]);
+        lengths[i] = CadGeomGetLength(&ways[i]);
+    }
+    if (!lengths[0] || !ObjIsSameLength(lengths[0], lengths[1]) ||
+        !ObjIsSameLength(lengths[0], lengths[2])) {
+        return FALSE;
+    }
+
+    /* A mirrored arc goes clockwise. Then its end is the start. */
+    start = CadGeomGetAngle(&ways[0]);
+    end = CadGeomGetAngle(&ways[2]);
+    turn = end - start;
+    if (turn < 0) {
+        turn += CAD_FULL_TURN;
+    }
+    CadCurveSetCircle(curveP, &middle, lengths[0], start, turn);
+    if (!CadCurveIsOn(curveP, CadGeomGetAngle(&ways[1]) - start +
+                      ((CadGeomGetAngle(&ways[1]) < start) ?
+                       CAD_FULL_TURN : 0))) {
+        curveP->CCV_start = end;
+        curveP->CCV_length = CAD_FULL_TURN - turn;
+    }
+    return TRUE;
+}
+
+/***********************************************************************
+ *              CadObjGetCurves
+ ***********************************************************************
+ * SYNOPSIS:    Get the lines and circles of an object.
+ * PARAMETERS:  objO - object
+ *              groupP - group of the object, or NULL
+ *              curvesP - result, space for CAD_OBJECT_CURVES
+ * RETURN:      number of curves
+ ***********************************************************************/
+word _pascal
+CadObjGetCurves(optr objO, CadObjGroup *groupP, CadCurve *curvesP)
+{
+    CadObjectKind kind;
+    GrObjInstance *objP;
+    PointDWFixed corners[4];
+    PointDWFixed center;
+    CadVector half;
+    CadVector way;
+    sdword radius;
+    word count = 0;
+
+    ObjLockObjBlock(OptrToHandle(objO));
+    kind = CadObjGetKind(objO);
+    objP = ObjDerefGrObj(objO);
+    if (kind != COK_OTHER && kind != COK_GROUP &&
+        !(objP->GOI_locks & GOL_DRAW)) {
+        CadObjGetHalfSize(objO, &half);
+        CadObjGetPoint(objO, groupP, -half.CV_x, -half.CV_y, &corners[0]);
+        CadObjGetPoint(objO, groupP, half.CV_x, half.CV_y, &corners[2]);
+        switch (kind) {
+            case COK_LINE:
+                CadCurveSetLine(curvesP, &corners[0], &corners[2]);
+                count = 1;
+                break;
+
+            case COK_RECT:
+                CadObjGetPoint(objO, groupP, half.CV_x, -half.CV_y, &corners[1]);
+                CadObjGetPoint(objO, groupP, -half.CV_x, half.CV_y, &corners[3]);
+                for (; count < 4; count++) {
+                    CadCurveSetLine(&curvesP[count], &corners[count],
+                                    &corners[(count + 1) & 3]);
+                }
+                break;
+
+            case COK_ELLIPSE:
+                CadObjGetPoint(objO, groupP, 0, 0, &center);
+                CadObjGetPoint(objO, groupP, half.CV_x, 0, &corners[0]);
+                CadObjGetPoint(objO, groupP, 0, half.CV_y, &corners[1]);
+                CadGeomGetVector(&center, &corners[0], &way);
+                radius = CadGeomGetLength(&way);
+                CadGeomGetVector(&center, &corners[1], &way);
+                if (radius && ObjIsSameLength(radius,
+                                              CadGeomGetLength(&way))) {
+                    CadCurveSetCircle(curvesP, &center, radius, 0,
+                                      CAD_FULL_TURN);
+                    count = 1;
+                }
+                break;
+
+            default:
+                count = ObjGetArcCurve(objO, groupP, curvesP) ? 1 : 0;
+        }
+    }
+    MemUnlock(OptrToHandle(objO));
+    return count;
+}
+
+/* State of CadObjProcessAll in the body or in one group */
+typedef struct {
+    CadObjectCallback *OW_callback;
+    void            *OW_dataP;
+    Boolean         OW_inGroups;
+    Boolean         OW_selected;        /* only these, and their groups */
+    CadObjGroup     *OW_groupP;         /* NULL: body */
+} ObjWalk;
+
+/* Call of a routine that can be in any code resource */
+typedef Boolean _pascal ObjCallCallback(optr objO, CadObjGroup *groupP,
+                                        void *dataP, void *routine);
+
+static void _pascal ObjProcessChildren(optr parentO, word compOffset,
+                                       ObjWalk *walkP);
+
+/***********************************************************************
+ *              ObjWalkCallback
+ ***********************************************************************
+ * SYNOPSIS:    Go into a group, or call the routine for an object.
+ * PARAMETERS:  parentO - body or group
+ *              objO - object
+ *              dataP - ObjWalk
+ * RETURN:      TRUE to stop
+ ***********************************************************************/
+Boolean _pascal
+ObjWalkCallback(optr parentO, optr objO, void *dataP)
+{
+    ObjWalk *walkP = dataP;
+    ObjWalk inner;
+    CadObjGroup group;
+    CadObjGroup *outerP = walkP->OW_groupP;
+    ObjectTransform *transP;
+    GrObjInstance *objP;
+    CadVector row;
+
+    (void) parentO;
+    objP = ObjDerefGrObj(objO);
+    if (walkP->OW_selected && !outerP &&
+        !(objP->GOI_tempState & GOTM_SELECTED)) {
+        return FALSE;
+    }
+    if (!walkP->OW_inGroups || CadObjGetKind(objO) != COK_GROUP) {
+        return ((ObjCallCallback *) ProcCallFixedOrMovable_pascal)(
+            objO, outerP, walkP->OW_dataP, walkP->OW_callback);
+    }
+    if (objP->GOI_locks & GOL_DRAW) {
+        return FALSE;
+    }
+
+    transP = ObjGetTransform(objO);
+    group.COG_center = transP->OT_center;
+    group.COG_e11 = CadFixedToDWord(transP->OT_transform.GTM_e11);
+    group.COG_e12 = CadFixedToDWord(transP->OT_transform.GTM_e12);
+    group.COG_e21 = CadFixedToDWord(transP->OT_transform.GTM_e21);
+    group.COG_e22 = CadFixedToDWord(transP->OT_transform.GTM_e22);
+    if (outerP) {
+        /* Add the matrix of the group outside */
+        ObjLeaveGroup(outerP, &group.COG_center);
+        row.CV_x = group.COG_e11;
+        row.CV_y = group.COG_e12;
+        ObjApplyMatrix(&row, outerP->COG_e11, outerP->COG_e12,
+                       outerP->COG_e21, outerP->COG_e22);
+        group.COG_e11 = row.CV_x;
+        group.COG_e12 = row.CV_y;
+        row.CV_x = group.COG_e21;
+        row.CV_y = group.COG_e22;
+        ObjApplyMatrix(&row, outerP->COG_e11, outerP->COG_e12,
+                       outerP->COG_e21, outerP->COG_e22);
+        group.COG_e21 = row.CV_x;
+        group.COG_e22 = row.CV_y;
+    }
+    inner = *walkP;
+    inner.OW_groupP = &group;
+    ObjProcessChildren(objO, word_offsetof(GroupInstance, GI_drawHead),
+                       &inner);
+    return FALSE;
+}
+
+/***********************************************************************
+ *              ObjProcessChildren
+ ***********************************************************************
+ * SYNOPSIS:    Process the objects of the body or of a group.
+ * PARAMETERS:  parentO - body or group
+ *              compOffset - instance data with the first child
+ *              walkP - state
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ObjProcessChildren(optr parentO, word compOffset, ObjWalk *walkP)
+{
+    /* ATTENTION: ObjCompProcessChildren does not lock the parent, see
+     * Library/Kernel/Object/objectC.asm. Only a mouse message has locked it. */
+    ObjLockObjBlock(OptrToHandle(parentO));
+
+    /* GrObj_offset and Vis_offset are equal, see bodyProcessChildren.asm */
+    ObjCompProcessChildren(parentO, NullOptr, OCCT_SAVE_PARAMS_TEST_ABORT,
+                           walkP, word_offsetof(GrObjBase, GrObj_offset),
+                           compOffset,
+                           word_offsetof(GrObjInstance, GOI_drawLink),
+                           ObjWalkCallback);
+    MemUnlock(OptrToHandle(parentO));
+}
+
+/***********************************************************************
+ *              CadObjProcessAll
+ ***********************************************************************
+ * SYNOPSIS:    Call a routine for all objects of the drawing.
+ * PARAMETERS:  see objgeom.goh
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadObjProcessAll(optr bodyO, Boolean inGroups, void *dataP,
+                 CadObjectCallback *callback)
+{
+    ObjWalk walk;
+
+    walk.OW_callback = callback;
+    walk.OW_dataP = dataP;
+    walk.OW_inGroups = inGroups;
+    walk.OW_selected = FALSE;
+    walk.OW_groupP = NULL;
+    ObjProcessChildren(bodyO, word_offsetof(GrObjBodyInstance, GBI_drawComp),
+                       &walk);
+}
+
+/***********************************************************************
+ *              CadObjProcessSelected
+ ***********************************************************************
+ * SYNOPSIS:    Call a routine for the selected objects.
+ * PARAMETERS:  see objgeom.goh
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadObjProcessSelected(optr bodyO, void *dataP, CadObjectCallback *callback)
+{
+    ObjWalk walk;
+
+    walk.OW_callback = callback;
+    walk.OW_dataP = dataP;
+    walk.OW_inGroups = TRUE;
+    walk.OW_selected = TRUE;
+    walk.OW_groupP = NULL;
+    ObjProcessChildren(bodyO, word_offsetof(GrObjBodyInstance, GBI_drawComp),
+                       &walk);
+}
+
+/* State of CadObjGetSelectedBounds: a rectangle around a point */
+typedef struct {
+    Boolean         OB_found;
+    PointDWFixed    OB_point;           /* of the first object */
+    CadVector       OB_min;             /* from the point */
+    CadVector       OB_max;
+} ObjBounds;
+
+/***********************************************************************
+ *              ObjAddBoundsPoint
+ ***********************************************************************
+ * SYNOPSIS:    Make the bounds larger if a point is outside.
+ * PARAMETERS:  boundsP - bounds
+ *              pointP - point
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ObjAddBoundsPoint(ObjBounds *boundsP, PointDWFixed *pointP)
+{
+    CadVector way;
+
+    if (!boundsP->OB_found) {
+        boundsP->OB_found = TRUE;
+        boundsP->OB_point = *pointP;    /* min and max are 0 */
+        return;
+    }
+    CadGeomGetVector(&boundsP->OB_point, pointP, &way);
+    boundsP->OB_min.CV_x = min(boundsP->OB_min.CV_x, way.CV_x);
+    boundsP->OB_min.CV_y = min(boundsP->OB_min.CV_y, way.CV_y);
+    boundsP->OB_max.CV_x = max(boundsP->OB_max.CV_x, way.CV_x);
+    boundsP->OB_max.CV_y = max(boundsP->OB_max.CV_y, way.CV_y);
+}
+
+/***********************************************************************
+ *              ObjBoundsCallback
+ ***********************************************************************
+ * SYNOPSIS:    Add an object to the bounds. Text and ellipses count as a
+ *              rectangle.
+ * PARAMETERS:  objO, groupP - object
+ *              dataP - ObjBounds
+ * RETURN:      FALSE to continue
+ ***********************************************************************/
+Boolean _pascal
+ObjBoundsCallback(optr objO, CadObjGroup *groupP, void *dataP)
+{
+    CadCurve curves[CAD_OBJECT_CURVES];
+    CadCurve *curveP = curves;
+    CadVector half;
+    PointDWFixed point;
+    sdword position;
+    word count = CadObjGetCurves(objO, groupP, curves);
+    word i;
+
+    if (!count) {
+        CadObjGetHalfSize(objO, &half);
+        for (i = 0; i < 4; i++) {
+            CadObjGetPoint(objO, groupP, (i & 1) ? half.CV_x : -half.CV_x,
+                           (i & 2) ? half.CV_y : -half.CV_y, &point);
+            ObjAddBoundsPoint(dataP, &point);
+        }
+    }
+    for (; count; count--) {
+        CadCurveGetPoint(curveP, 0, &point);
+        ObjAddBoundsPoint(dataP, &point);
+        CadCurveGetPoint(curveP, curveP->CCV_length, &point);
+        ObjAddBoundsPoint(dataP, &point);
+        if (curveP->CCV_isCircle) {
+            /* Also the quadrants that are on the arc */
+            for (i = 0; i < 4; i++) {
+                position = (CAD_FULL_TURN + i * (CAD_FULL_TURN / 4) -
+                            curveP->CCV_start) % CAD_FULL_TURN;
+                if (CadCurveIsOn(curveP, position)) {
+                    CadCurveGetPoint(curveP, position, &point);
+                    ObjAddBoundsPoint(dataP, &point);
+                }
+            }
+        }
+        curveP++;
+    }
+    return FALSE;
+}
+
+/***********************************************************************
+ *              CadObjGetSelectedBounds
+ ***********************************************************************
+ * SYNOPSIS:    Get the bounds of the selected objects without line widths.
+ * PARAMETERS:  bodyO - body
+ *              boundsP - result
+ * RETURN:      FALSE if nothing is selected
+ ***********************************************************************/
+Boolean _pascal
+CadObjGetSelectedBounds(optr bodyO, RectDWFixed *boundsP)
+{
+    ObjBounds bounds;
+    PointDWFixed point;
+
+    memset(&bounds, 0, sizeof(bounds));
+    CadObjProcessSelected(bodyO, &bounds, ObjBoundsCallback);
+
+    CadGeomAddVector(&bounds.OB_point, &bounds.OB_min, &point);
+    boundsP->RDWF_left = point.PDF_x;
+    boundsP->RDWF_top = point.PDF_y;
+    CadGeomAddVector(&bounds.OB_point, &bounds.OB_max, &point);
+    boundsP->RDWF_right = point.PDF_x;
+    boundsP->RDWF_bottom = point.PDF_y;
+    return bounds.OB_found;
+}

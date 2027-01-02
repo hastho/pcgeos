@@ -1,0 +1,1564 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        UI/appui.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Application, main window, menus, toolbars and the tool head.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/doctempl.goh"
+
+@extern object CadSpeed;
+
+/*
+ * Application
+ */
+@start AppResource;
+
+@object GenApplicationClass CadApp = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = list { @CadAppMoniker, @CadAppColorMoniker,
+                           @CadAppMonoMoniker, @CadAppTinyMoniker };
+    GI_comp = @CadPrimary;
+    gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS) = @CadPrimary;
+    gcnList(MANUFACTURER_ID_GEOWORKS, MGCNLT_APP_STARTUP) =
+        @CadDocumentControl;
+    gcnList(MANUFACTURER_ID_GEOWORKS, MGCNLT_ACTIVE_LIST) =
+        @CadDocumentControl, @CadDisplayControl, @CadViewControl;
+    gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_STARTUP_LOAD_OPTIONS) =
+        @CadToolControl, @CadViewOptions, @CadAssistOptions,
+        @CadSnapOptions, @CadArrayDialog, @CadPolygonDialog, @CadDimDialog,
+        @CadPartDialog;
+    gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_SELF_LOAD_OPTIONS) =
+        @CadDocumentControl, @CadDisplayControl, @CadEditControl,
+        @CadViewControl, @CadGuideControl, @CadHandleControl,
+        @CadGrObjToolControl, @CadLineColorControl,
+        @CadLineAttrControl, @CadLayerControl, @CadFlipControl,
+        @CadRotateControl, @CadPrintControl, @CadPageControl,
+        @CadAreaColorControl, @CadArcControl, @CadDepthControl,
+        @CadAlignControl, @CadGroupControl, @CadFontControl,
+        @CadPointSizeControl, @CadTextStyleControl, @CadJustifyControl,
+        @CadTextColorControl;
+    ATTR_GEN_APPLICATION_PRINT_CONTROL = @CadPrintControl;
+    ATTR_GEN_INIT_FILE_CATEGORY = "gsketch";
+}
+
+@visMoniker CadAppMoniker = "GeoSketch";
+
+@end AppResource;
+
+/* The system copies the icons to its token file and then does not need them */
+@start IconResource, data;
+@include "Art/appicon.goh"
+@end IconResource;
+
+/*
+ * Main window
+ */
+@start Interface;
+
+@object GenPrimaryClass CadPrimary = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @CadFileMenu, @CadEditMenu, @CadViewMenu,
+              @CadLayerMenu, @CadFormatMenu, @CadTextMenu,
+              @CadDrawMenu, @CadModifyMenu, @CadMeasureMenu,
+              @CadArrangeMenu, @CadOptionsMenu,
+              @CadDisplayControl, @CadTopToolbar, @CadMiddleGroup,
+              @CadStatusLine,
+              @CadGrObjToolControl, @CadAboutDialog;
+    HINT_PRIMARY_FULL_SCREEN;
+}
+
+@object GenInteractionClass CadMiddleGroup = {
+    GI_comp = @CadLeftToolbar, @CadDisplayGroup;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
+}
+
+@object GenDisplayGroupClass CadDisplayGroup = {
+    HINT_DEFAULT_FOCUS;
+    HINT_DEFAULT_TARGET;
+    HINT_DISPLAY_GROUP_FULL_SIZED_IF_TRANSPARENT_DOC_CTRL_MODE;
+}
+
+/* Status line. The coordinates come from Units/unitsui. */
+@object GenInteractionClass CadStatusLine = {
+    GI_comp = @CadStatusPrompt, @CadPointField, @CadStatusX,
+              @CadStatusY, @CadStatusUnits;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+
+/* ATTENTION: the status line must fit in 640 pixels, or else the window is
+ * wider than the screen.
+ *
+ * Name and next step of the CAD tool, from Tools/cadtool */
+@object GenTextClass CadStatusPrompt = {
+    GI_attrs = (@default | GA_READ_ONLY) & ~GA_TARGETABLE;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 32, 0, 0 };
+}
+
+/* Numeric input, see Input/pointui. Not targetable: the drawing must keep the
+ * target, else the tool stops. */
+@object CadPointFieldClass CadPointField = {
+    GI_states = @default & ~GS_ENABLED;
+    GI_visMoniker = 'P', "Point:";
+    GI_attrs = @default & ~GA_TARGETABLE;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    GTXI_maxLength = CAD_POINT_LENGTH - 1;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 15, 0, 0 };
+}
+
+@object CadCoordinateClass CadStatusX = {
+    GI_visMoniker = "X:";
+    GI_attrs = @default | GA_READ_ONLY;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 11, 0, 0 };
+}
+
+@object CadCoordinateClass CadStatusY = {
+    GI_visMoniker = "Y:";
+    GI_attrs = @default | GA_READ_ONLY;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 11, 0, 0 };
+}
+
+@object GenTextClass CadStatusUnits = {
+    GI_attrs = @default | GA_READ_ONLY;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 11, 0, 0 };
+}
+
+@object GenInteractionClass CadAboutDialog = {
+    GI_visMoniker = "About GeoSketch";
+    GI_comp = @CadAboutName, @CadAboutAuthor, @CadAboutAI;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_NOTIFICATION;
+    GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
+    HINT_CENTER_CHILDREN_HORIZONTALLY;
+}
+
+@object GenGlyphClass CadAboutName = {
+    GI_visMoniker = "GeoSketch 0.1";
+}
+
+@object GenGlyphClass CadAboutAuthor = {
+    GI_visMoniker = "by Thomas Hass";
+}
+
+@object GenGlyphClass CadAboutAI = {
+    GI_visMoniker = "The program code is AI-generated.";
+}
+
+@end Interface;
+
+/*
+ * Menus
+ */
+@start MenuResource;
+
+/* Menus with controllers need GA_KBD_SEARCH_PATH, or else the shortcuts of the
+ * controllers do not work */
+@object GenInteractionClass CadFileMenu = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @CadDocumentControl, @CadImportDialog, @CadExportDialog,
+              @CadPageControl, @CadPrintControl, @CadAboutTrigger, @CadExitTrigger;
+    GII_visibility = GIV_POPUP;
+    ATTR_GEN_INTERACTION_GROUP_TYPE = (GIGT_FILE_MENU);
+}
+
+@object GenDocumentControlClass CadDocumentControl = {
+    GDCI_documentToken = { "GSKD", CAD_MANUFACTURER_ID };
+    GDCI_noNameText = "No Drawing";
+    GDCI_attrs = @default | GDCA_MULTIPLE_OPEN_FILES;
+    GDCI_features = @default & ~GDCF_NAME_ON_PRIMARY;
+    GDCI_documentGroup = @CadDocumentGroup;
+    GDCI_enableDisableList = @CadEnableList;
+}
+
+/* Only usable with an open document */
+@chunk optr CadEnableList[] = {
+    @CadFormatMenu, @CadLayerMenu, @CadModifyMenu, @CadUnitsTrigger,
+    @CadOriginTrigger, @CadGridDialog,
+    @CadTextMenu, @CadArrangeMenu, @CadPageControl, @CadPrintControl,
+    @CadDrawMenu, @CadMeasureMenu, @CadPartDialog, @CadPasteTrigger, @CadZoomGroup,
+    @CadImportDialog, @CadExportDialog
+};
+
+@object PageSizeControlClass CadPageControl = {
+    GI_visMoniker = 'g', "Page Setup";
+    GI_states = @default & ~GS_ENABLED;
+    PZCI_attrs = PZCA_ACT_LIKE_GADGET;
+    GCI_output = (TO_APP_MODEL);
+    ATTR_GEN_DESTINATION_CLASS = (ClassStruct *) &CadDocumentClass;
+    ATTR_GEN_CONTROL_REQUIRE_UI = (PSIZECF_MARGINS);
+    HINT_SAME_CATEGORY_AS_PARENT;
+}
+
+/* One page, and only graphics */
+@object PrintControlClass CadPrintControl = {
+    GI_states = @default & ~GS_ENABLED;
+    PCI_attrs = @default & ~(PCA_PAGE_CONTROLS | PCA_TEXT_MODE);
+    PCI_output = (TO_APP_MODEL);
+    PCI_docNameOutput = @CadDocumentGroup;
+    ATTR_GEN_DESTINATION_CLASS = (ClassStruct *) &CadDocumentClass;
+    HINT_SAME_CATEGORY_AS_PARENT;
+}
+
+@object GenTriggerClass CadAboutTrigger = {
+    GI_visMoniker = 'b', "About GeoSketch";
+    GTI_destination = @CadAboutDialog;
+    GTI_actionMsg = MSG_GEN_INTERACTION_INITIATE;
+    HINT_TRIGGER_BRINGS_UP_WINDOW;
+}
+
+@object GenTriggerClass CadExitTrigger = {
+    GTI_destination = @CadPrimary;
+    GTI_actionMsg = MSG_GEN_DISPLAY_CLOSE;
+    ATTR_GEN_TRIGGER_INTERACTION_COMMAND = (IC_EXIT);
+}
+
+@object GenInteractionClass CadEditMenu = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @CadEditControl, @CadSelectTrigger, @CadPasteTrigger;
+    GII_visibility = GIV_POPUP;
+    ATTR_GEN_INTERACTION_GROUP_TYPE = (GIGT_EDIT_MENU);
+}
+
+@object GenEditControlClass CadEditControl = {
+}
+
+@object GenTriggerClass CadSelectTrigger = {
+    GI_visMoniker = 'W', "Select by Window";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_SELECT);
+}
+
+@object GenTriggerClass CadPasteTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'n', "Paste at Point";
+    GI_kbdAccelerator = ctrl shift 'p';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_PASTE);
+}
+
+@object GenInteractionClass CadViewMenu = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @CadViewControl, @CadZoomGroup;
+    GII_visibility = GIV_POPUP;
+    ATTR_GEN_INTERACTION_GROUP_TYPE = (GIGT_VIEW_MENU);
+}
+
+@object GenViewControlClass CadViewControl = {
+    GVCI_minZoom = CAD_MIN_ZOOM;
+    GVCI_maxZoom = CAD_MAX_ZOOM;
+}
+
+/* Zoom commands that the view controller does not have */
+@object GenInteractionClass CadZoomGroup = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @CadZoomBoxTrigger, @CadZoomLastTrigger, @CadZoomDrawingTrigger;
+}
+
+@object GenTriggerClass CadZoomBoxTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'B', "Zoom Box";
+    GI_kbdAccelerator = ctrl shift 'b';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_ZOOM_BOX);
+}
+
+@object GenTriggerClass CadZoomLastTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'L', "Zoom Last";
+    GI_kbdAccelerator = ctrl shift 'y';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_ZOOM_LAST);
+}
+
+@object GenTriggerClass CadZoomDrawingTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'D', "Zoom to Drawing";
+    GI_kbdAccelerator = ctrl shift 'w';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_ZOOM_DRAWING);
+}
+
+@object GenInteractionClass CadLayerMenu = {
+    GI_visMoniker = 'L', "Layer";
+    GI_comp = @CadLayerControl;
+    GII_visibility = GIV_POPUP;
+}
+
+@object CadLayerControlClass CadLayerControl = {
+    GI_visMoniker = 'L', "Layers";
+    GII_visibility = GIV_DIALOG;
+}
+
+@object GenInteractionClass CadFormatMenu = {
+    GI_visMoniker = 'm', "Format";
+    GI_comp = @CadLineColorControl, @CadLineAttrControl,
+              @CadAreaColorControl, @CadArcControl;
+    GII_visibility = GIV_POPUP;
+}
+
+@object GrObjLineColorSelectorClass CadLineColorControl = {
+    GI_visMoniker = 'C', "Line Color";
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_PROPERTIES;
+}
+
+@object GrObjLineAttrControlClass CadLineAttrControl = {
+    GI_visMoniker = 'L', "Line Attributes";
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_PROPERTIES;
+}
+
+/* Color and pattern of the area: the hatch of AutoSketch */
+@object GrObjAreaColorSelectorClass CadAreaColorControl = {
+    GI_visMoniker = 'A', "Area Color and Pattern";
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_PROPERTIES;
+}
+
+@object GrObjArcControlClass CadArcControl = {
+    GI_visMoniker = 'r', "Arcs";
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_PROPERTIES;
+}
+
+@object GenInteractionClass CadTextMenu = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'T', "Text";
+    GI_comp = @CadFontControl, @CadPointSizeControl,
+              @CadTextStyleControl, @CadJustifyControl,
+              @CadTextColorControl;
+    GII_visibility = GIV_POPUP;
+}
+
+@object FontControlClass CadFontControl = {
+    GI_visMoniker = 'F', "Fonts";
+    GII_visibility = GIV_POPUP;
+}
+
+@object PointSizeControlClass CadPointSizeControl = {
+    GI_visMoniker = 'z', "Sizes";
+    GII_visibility = GIV_POPUP;
+}
+
+@object TextStyleControlClass CadTextStyleControl = {
+    GI_visMoniker = 'S', "Styles";
+    GII_visibility = GIV_POPUP;
+}
+
+@object JustificationControlClass CadJustifyControl = {
+    GI_visMoniker = 'J', "Justification";
+    GII_visibility = GIV_POPUP;
+}
+
+@object CharFGColorControlClass CadTextColorControl = {
+    GI_visMoniker = 'C', "Text Color";
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_PROPERTIES;
+}
+
+@object GenInteractionClass CadArrangeMenu = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'r', "Arrange";
+    GI_comp = @CadDepthControl, @CadAlignControl, @CadGroupControl;
+    GII_visibility = GIV_POPUP;
+}
+
+@object GrObjDepthControlClass CadDepthControl = {
+    GII_visibility = GIV_SUB_GROUP;
+}
+
+@object GrObjAlignDistributeControlClass CadAlignControl = {
+    GI_visMoniker = 'A', "Align and Distribute";
+    HINT_SAME_CATEGORY_AS_PARENT;
+}
+
+@object GrObjGroupControlClass CadGroupControl = {
+}
+
+/* Each entry starts a tool. The action data is the command. */
+@object GenInteractionClass CadDrawMenu = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'D', "Draw";
+    GI_states = @default & ~GS_ENABLED;
+    GI_comp = @CadLineTrigger, @CadLinesTrigger, @CadRectangleTrigger,
+              @CadCircleTrigger, @CadCircleTwoTrigger,
+              @CadCircleThreeTrigger, @CadEllipseTrigger, @CadArcTrigger,
+              @CadArcCenterTrigger, @CadPolygonTrigger,
+              @CadPolygonSideTrigger, @CadPolygonDialog, @CadTextDialog,
+              @CadPartDialog;
+    GII_visibility = GIV_POPUP;
+}
+
+@object GenTriggerClass CadLineTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'L', "CAD Line";
+    GI_kbdAccelerator = ctrl shift 'l';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_LINE);
+}
+
+@object GenTriggerClass CadLinesTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'n', "Connected Lines";
+    GI_kbdAccelerator = ctrl shift 'n';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_LINES);
+}
+
+@object GenTriggerClass CadRectangleTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'R', "Rectangle";
+    GI_kbdAccelerator = ctrl shift 'r';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_RECTANGLE);
+}
+
+@object GenTriggerClass CadCircleTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'C', "Circle";
+    GI_kbdAccelerator = ctrl shift 'c';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_CIRCLE);
+}
+
+@object GenTriggerClass CadArcTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'A', "Arc";
+    GI_kbdAccelerator = ctrl shift 'a';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_ARC);
+}
+
+@object GenTriggerClass CadCircleTwoTrigger = {
+    GI_visMoniker = 'D', "Circle by Diameter";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_CIRCLE_TWO);
+}
+
+@object GenTriggerClass CadCircleThreeTrigger = {
+    GI_visMoniker = 'T', "Circle by Three Points";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_CIRCLE_THREE);
+}
+
+@object GenTriggerClass CadArcCenterTrigger = {
+    GI_visMoniker = 'F', "Arc From Center";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_ARC_CENTER);
+}
+
+@object GenTriggerClass CadEllipseTrigger = {
+    GI_visMoniker = 'E', "Ellipse";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_ELLIPSE);
+}
+
+@object GenTriggerClass CadPolygonTrigger = {
+    GI_visMoniker = 'P', "Polygon";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_POLYGON);
+}
+
+@object GenTriggerClass CadPolygonSideTrigger = {
+    GI_visMoniker = 'b', "Polygon by Side";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_POLYGON_SIDE);
+}
+
+@object GenInteractionClass CadMeasureMenu = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 's', "Measure";
+    GI_states = @default & ~GS_ENABLED;
+    GI_comp = @CadSizeGroup, @CadDimensionGroup, @CadDimDialog;
+    GII_visibility = GIV_POPUP;
+}
+
+@object GenInteractionClass CadSizeGroup = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @CadDistanceTrigger, @CadAngleTrigger, @CadAreaTrigger,
+              @CadPointTrigger, @CadPropertiesTrigger;
+}
+
+@object GenInteractionClass CadDimensionGroup = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @CadHorizontalTrigger, @CadVerticalTrigger,
+              @CadAlignedTrigger, @CadDimAngleTrigger,
+              @CadDimRadiusTrigger, @CadDimDiameterTrigger,
+              @CadLeaderTrigger, @CadCenterMarkTrigger;
+}
+
+@object GenTriggerClass CadDistanceTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'D', "Distance";
+    GI_kbdAccelerator = ctrl shift 'd';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_DISTANCE);
+}
+
+@object GenTriggerClass CadAngleTrigger = {
+    GI_visMoniker = 'A', "Angle";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_ANGLE);
+}
+
+@object GenTriggerClass CadAreaTrigger = {
+    GI_visMoniker = 'r', "Area";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_AREA);
+}
+
+@object GenTriggerClass CadPointTrigger = {
+    GI_visMoniker = 'P', "Point";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_POINT);
+}
+
+@object GenTriggerClass CadPropertiesTrigger = {
+    GI_visMoniker = 'o', "Properties";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_PROPERTIES);
+}
+
+@object GenTriggerClass CadHorizontalTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'H', "Horizontal Dimension";
+    GI_kbdAccelerator = ctrl shift 'h';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_DIM_HORIZONTAL);
+}
+
+@object GenTriggerClass CadVerticalTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'V', "Vertical Dimension";
+    GI_kbdAccelerator = ctrl shift 'v';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_DIM_VERTICAL);
+}
+
+@object GenTriggerClass CadAlignedTrigger = {
+    GI_visMoniker = 'g', "Aligned Dimension";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_DIM_ALIGNED);
+}
+
+@object GenTriggerClass CadDimAngleTrigger = {
+    GI_visMoniker = 'n', "Angle Dimension";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_DIM_ANGLE);
+}
+
+@object GenTriggerClass CadDimRadiusTrigger = {
+    GI_visMoniker = 'R', "Radius Dimension";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_DIM_RADIUS);
+}
+
+@object GenTriggerClass CadDimDiameterTrigger = {
+    GI_visMoniker = 'm', "Diameter Dimension";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_DIM_DIAMETER);
+}
+
+@object GenTriggerClass CadLeaderTrigger = {
+    GI_visMoniker = 'L', "Leader";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_LEADER);
+}
+
+@object GenTriggerClass CadCenterMarkTrigger = {
+    GI_visMoniker = 'C', "Center Mark";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_CENTER_MARK);
+}
+
+@object GenInteractionClass CadModifyMenu = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'y', "Modify";
+    GI_comp = @CadModifyGroup, @CadEditGroup, @CadArrayGroup,
+              @CadTransformMenu;
+    GII_visibility = GIV_POPUP;
+}
+
+@object GenInteractionClass CadModifyGroup = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @CadMoveTrigger, @CadCopyTrigger, @CadRotateTrigger,
+              @CadMirrorTrigger, @CadScaleTrigger, @CadMatchTrigger;
+}
+
+@object GenTriggerClass CadMoveTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'M', "Move";
+    GI_kbdAccelerator = ctrl shift 'm';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_MOVE);
+}
+
+@object GenTriggerClass CadCopyTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'C', "Copy";
+    GI_kbdAccelerator = ctrl shift 'k';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_COPY);
+}
+
+@object GenTriggerClass CadRotateTrigger = {
+    GI_visMoniker = 'R', "Rotate";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_ROTATE);
+}
+
+@object GenTriggerClass CadMirrorTrigger = {
+    GI_visMoniker = 'i', "Mirror";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_MIRROR);
+}
+
+@object GenTriggerClass CadScaleTrigger = {
+    GI_visMoniker = 'S', "Scale";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_SCALE);
+}
+
+@object GenTriggerClass CadMatchTrigger = {
+    GI_visMoniker = 'u', "Match Attributes";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_MATCH);
+}
+
+@object GenInteractionClass CadEditGroup = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @CadTrimTrigger, @CadExtendTrigger, @CadBreakTrigger,
+              @CadFilletTrigger, @CadChamferTrigger, @CadOffsetTrigger,
+              @CadStretchTrigger, @CadExplodeTrigger, @CadAreaMakeTrigger;
+}
+
+@object GenTriggerClass CadTrimTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'T', "Trim";
+    GI_kbdAccelerator = ctrl shift 't';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_TRIM);
+}
+
+@object GenTriggerClass CadExtendTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'x', "Extend";
+    GI_kbdAccelerator = ctrl shift 'e';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_EXTEND);
+}
+
+@object GenTriggerClass CadBreakTrigger = {
+    GI_visMoniker = 'k', "Break";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_BREAK);
+}
+
+@object GenTriggerClass CadFilletTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'F', "Fillet";
+    GI_kbdAccelerator = ctrl shift 'f';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_FILLET);
+}
+
+@object GenTriggerClass CadChamferTrigger = {
+    GI_visMoniker = 'h', "Chamfer";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_CHAMFER);
+}
+
+@object GenTriggerClass CadOffsetTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'O', "Offset";
+    GI_kbdAccelerator = ctrl shift 'g';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_OFFSET);
+}
+
+@object GenTriggerClass CadStretchTrigger = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'e', "Stretch";
+    GI_kbdAccelerator = ctrl shift 's';
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_STRETCH);
+}
+
+@object GenTriggerClass CadExplodeTrigger = {
+    GI_visMoniker = 'p', "Explode";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_EXPLODE);
+}
+
+@object GenTriggerClass CadAreaMakeTrigger = {
+    GI_visMoniker = 'A', "Make Area";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_MAKE_AREA);
+}
+
+@object GenInteractionClass CadArrayGroup = {
+    GI_comp = @CadBoxArrayTrigger, @CadRingArrayTrigger,
+              @CadArrayDialog;
+}
+
+@object GenTriggerClass CadBoxArrayTrigger = {
+    GI_visMoniker = 'B', "Box Array";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_BOX_ARRAY);
+}
+
+@object GenTriggerClass CadRingArrayTrigger = {
+    GI_visMoniker = 'g', "Ring Array";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_RING_ARRAY);
+}
+
+/* The library turns each object around its own center. For one center for all
+ * objects, see the tools. */
+@object GenInteractionClass CadTransformMenu = {
+    GI_visMoniker = 'j', "Each Object";
+    GI_comp = @CadFlipControl, @CadRotateControl;
+    GII_visibility = GIV_POPUP;
+}
+
+@object GrObjFlipControlClass CadFlipControl = {
+    GI_visMoniker = 'F', "Flip";
+    GII_visibility = GIV_POPUP;
+}
+
+@object GrObjRotateControlClass CadRotateControl = {
+    GI_visMoniker = 'R', "Rotate";
+    GII_visibility = GIV_POPUP;
+}
+
+@object GenInteractionClass CadOptionsMenu = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @CadViewOptions, @CadAssistOptions, @CadSnapMenu,
+              @CadUnitsTrigger, @CadOriginTrigger, @CadGridDialog,
+              @CadGuideControl, @CadHandleControl, @CadToolControl,
+              @CadSpeedTrigger,
+              @CadSaveOptionsTrigger;
+    GII_visibility = GIV_POPUP;
+    ATTR_GEN_INTERACTION_GROUP_TYPE = (GIGT_OPTIONS_MENU);
+}
+
+@object GenBooleanGroupClass CadViewOptions = {
+    GI_comp = @CadCrossHairOption, @CadPolarOption, @CadThinLinesOption;
+    GBGI_selectedBooleans = CAD_VO_CROSS_HAIR | CAD_VO_POLAR;
+    GBGI_destination = process;
+    GBGI_applyMsg = MSG_CAD_PROCESS_USE_OPTIONS;
+    ATTR_GEN_INIT_FILE_KEY = "viewOptions";
+}
+
+@object GenBooleanGroupClass CadAssistOptions = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @CadOrthoOption;
+    GBGI_destination = process;
+    GBGI_applyMsg = MSG_CAD_PROCESS_USE_OPTIONS;
+    ATTR_GEN_INIT_FILE_KEY = "ortho";
+}
+
+@object GenBooleanClass CadOrthoOption = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'O', "Ortho";
+    GI_kbdAccelerator = ctrl shift 'o';
+    GBI_identifier = TRUE;
+}
+
+@object GenInteractionClass CadSnapMenu = {
+    GI_visMoniker = 'b', "Object Snap";
+    GI_comp = @CadSnapOptions;
+    GII_visibility = GIV_POPUP;
+}
+
+@object GenBooleanGroupClass CadSnapOptions = {
+    GI_comp = @CadEndpointOption, @CadMidpointOption, @CadCenterOption,
+              @CadQuadrantOption, @CadIntersectionOption,
+              @CadPerpendicularOption, @CadTangentOption,
+              @CadNearestOption;
+    GBGI_selectedBooleans = CST_ENDPOINT | CST_MIDPOINT | CST_CENTER |
+                            CST_INTERSECTION;
+    GBGI_destination = process;
+    GBGI_applyMsg = MSG_CAD_PROCESS_USE_OPTIONS;
+    ATTR_GEN_INIT_FILE_KEY = "objectSnap";
+}
+
+@object GenBooleanClass CadEndpointOption = {
+    GI_visMoniker = 'E', "End Point";
+    GBI_identifier = CST_ENDPOINT;
+}
+
+@object GenBooleanClass CadMidpointOption = {
+    GI_visMoniker = 'M', "Midpoint";
+    GBI_identifier = CST_MIDPOINT;
+}
+
+@object GenBooleanClass CadCenterOption = {
+    GI_visMoniker = 'C', "Center";
+    GBI_identifier = CST_CENTER;
+}
+
+@object GenBooleanClass CadQuadrantOption = {
+    GI_visMoniker = 'Q', "Quadrant";
+    GBI_identifier = CST_QUADRANT;
+}
+
+@object GenBooleanClass CadIntersectionOption = {
+    GI_visMoniker = 'I', "Intersection";
+    GBI_identifier = CST_INTERSECTION;
+}
+
+@object GenBooleanClass CadPerpendicularOption = {
+    GI_visMoniker = 'P', "Perpendicular";
+    GBI_identifier = CST_PERPENDICULAR;
+}
+
+@object GenBooleanClass CadTangentOption = {
+    GI_visMoniker = 'T', "Tangent";
+    GBI_identifier = CST_TANGENT;
+}
+
+@object GenBooleanClass CadNearestOption = {
+    GI_visMoniker = 'N', "Nearest Point";
+    GBI_identifier = CST_NEAREST;
+}
+
+@object GenBooleanClass CadCrossHairOption = {
+    GI_visMoniker = 'C', "Cross-Hair";
+    GBI_identifier = CAD_VO_CROSS_HAIR;
+}
+
+/* Only while a CAD command waits for the next point */
+@object GenBooleanClass CadPolarOption = {
+    GI_visMoniker = 'L', "Length and Angle";
+    GBI_identifier = CAD_VO_POLAR;
+}
+
+@object GenBooleanClass CadThinLinesOption = {
+    GI_visMoniker = 'h', "Thin Lines on Screen";
+    GBI_identifier = CAD_VO_THIN_LINES;
+}
+
+/* For the development only, see Speed/speed.goh */
+/* Size of the selection handles. Invisible handles are faster when many objects
+ * are selected. */
+@object GrObjHandleControlClass CadHandleControl = {
+    GI_visMoniker = 'a', "Handles";
+    GII_visibility = GIV_POPUP;
+}
+
+@object GenTriggerClass CadSpeedTrigger = {
+    GI_visMoniker = 'e', "Speed Test";
+    GTI_destination = @CadSpeed;
+    GTI_actionMsg = MSG_CAD_SPEED_START;
+}
+
+@object GenTriggerClass CadUnitsTrigger = {
+    GI_visMoniker = 'n', "Units and Scale";
+    GTI_destination = (TO_APP_MODEL);
+    GTI_actionMsg = MSG_CAD_DOCUMENT_CHANGE_UNITS;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (FALSE);
+    HINT_TRIGGER_BRINGS_UP_WINDOW;
+}
+
+@object GenTriggerClass CadOriginTrigger = {
+    GI_visMoniker = 'i', "Set Origin";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_ORIGIN);
+}
+
+/* Not RulerGridControlClass: its distance is a size on the paper, and without
+ * RGCF_GRID_SPACING the system stops, because the controller always sends the
+ * distance to its own field. */
+@object GenInteractionClass CadGridDialog = {
+    GI_visMoniker = 'G', "Grid";
+    GI_states = @default & ~GS_ENABLED;
+    GI_comp = @CadGridField, @CadGridOptions;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_PROPERTIES;
+}
+
+@object GenTextClass CadGridField = {
+    GI_visMoniker = 'D', "Distance Between Lines:";
+    GTXI_maxLength = CAD_NUMBER_LENGTH - 1;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    GTXI_destination = (TO_APP_MODEL);
+    GTXI_applyMsg = MSG_CAD_DOCUMENT_USE_GRID;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 12, 0, 0 };
+}
+
+@object GenBooleanGroupClass CadGridOptions = {
+    GI_comp = @CadGridShowOption, @CadGridSnapOption;
+    GBGI_destination = (TO_APP_MODEL);
+    GBGI_applyMsg = MSG_CAD_DOCUMENT_SET_GRID_OPTIONS;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+}
+
+@object GenBooleanClass CadGridShowOption = {
+    GI_visMoniker = 'h', "Show Grid";
+    GBI_identifier = GO_SHOW_GRID;
+}
+
+@object GenBooleanClass CadGridSnapOption = {
+    GI_visMoniker = 'S', "Snap to Grid";
+    GBI_identifier = GO_SNAP_TO_GRID;
+}
+
+@object RulerGuideControlClass CadGuideControl = {
+    GI_visMoniker = 'u', "Guidelines";
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_PROPERTIES;
+}
+
+@object GenToolControlClass CadToolControl = {
+    GI_visMoniker = 'T', "Customize Tool Bars";
+    GII_visibility = GIV_DIALOG;
+    GTCI_toolboxList = @CadToolboxList;
+    GTCI_toolGroupList = @CadToolGroupList;
+}
+
+/* The init file stores positions in these two lists. Add new entries only at
+ * the end. */
+@chunk ToolboxInfo CadToolboxList[] = {
+    { @CadTopToolbar, @CadTopToolbarName },
+    { @CadLeftToolbar, @CadLeftToolbarName }
+};
+@chunk TCHAR CadTopToolbarName[] = "Above Drawing";
+@chunk TCHAR CadLeftToolbarName[] = "Left of Drawing";
+
+@chunk ToolGroupInfo CadToolGroupList[] = {
+    { @CadDocumentTools }, { @CadEditTools }, { @CadViewTools },
+    { @CadLayerTools }, { @CadGrObjTools }, { @CadLineColorTools },
+    { @CadLineAttrTools }
+};
+
+@object GenTriggerClass CadSaveOptionsTrigger = {
+    GI_visMoniker = 'S', "Save Options";
+    GTI_destination = @CadApp;
+    GTI_actionMsg = MSG_META_SAVE_OPTIONS;
+}
+
+@object GenDisplayControlClass CadDisplayControl = {
+    GII_visibility = GIV_POPUP;
+    ATTR_GEN_INTERACTION_GROUP_TYPE = (GIGT_WINDOW_MENU);
+}
+
+@end MenuResource;
+
+/*
+ * Settings of the array commands. The dialog has no Apply button: the command
+ * reads the values when it starts. The dialog is in this file, because GOC
+ * links parents and children only inside of one file.
+ */
+@start SettingsResource;
+
+@object GenInteractionClass CadArrayDialog = {
+    GI_visMoniker = 'y', "Array Settings";
+    GI_comp = @CadBoxGroup, @CadRingGroup;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_ORGANIZATIONAL;
+    ATTR_GEN_INIT_FILE_PROPAGATE_TO_CHILDREN;
+}
+
+@object GenInteractionClass CadBoxGroup = {
+    GI_visMoniker = "Box Array";
+    GI_comp = @CadColumnsValue, @CadRowsValue;
+    HINT_DRAW_IN_BOX;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    ATTR_GEN_INIT_FILE_PROPAGATE_TO_CHILDREN;
+}
+
+@object GenValueClass CadColumnsValue = {
+    GI_visMoniker = 'C', "Columns:";
+    GVLI_value = MakeWWFixed(3);
+    GVLI_minimum = MakeWWFixed(1);
+    GVLI_maximum = MakeWWFixed(100);
+    ATTR_GEN_INIT_FILE_KEY = "arrayColumns";
+}
+
+@object GenValueClass CadRowsValue = {
+    GI_visMoniker = 'R', "Rows:";
+    GVLI_value = MakeWWFixed(2);
+    GVLI_minimum = MakeWWFixed(1);
+    GVLI_maximum = MakeWWFixed(100);
+    ATTR_GEN_INIT_FILE_KEY = "arrayRows";
+}
+
+@object GenInteractionClass CadRingGroup = {
+    GI_visMoniker = "Ring Array";
+    GI_comp = @CadRingCountValue, @CadRingAngleValue, @CadRingOptions;
+    HINT_DRAW_IN_BOX;
+    ATTR_GEN_INIT_FILE_PROPAGATE_TO_CHILDREN;
+}
+
+@object GenValueClass CadRingCountValue = {
+    GI_visMoniker = 'N', "Number of Objects:";
+    GVLI_value = MakeWWFixed(6);
+    GVLI_minimum = MakeWWFixed(2);
+    GVLI_maximum = MakeWWFixed(360);
+    ATTR_GEN_INIT_FILE_KEY = "ringCount";
+}
+
+@object GenValueClass CadRingAngleValue = {
+    GI_visMoniker = 'g', "Angle (Degrees):";
+    GVLI_value = MakeWWFixed(360);
+    GVLI_minimum = MakeWWFixed(1);
+    GVLI_maximum = MakeWWFixed(360);
+    ATTR_GEN_INIT_FILE_KEY = "ringAngle";
+}
+
+@object GenBooleanGroupClass CadRingOptions = {
+    GI_comp = @CadRingTurnOption;
+    GBGI_selectedBooleans = CAD_RING_TURN;
+    ATTR_GEN_INIT_FILE_KEY = "ringOptions";
+}
+
+@object GenBooleanClass CadRingTurnOption = {
+    GI_visMoniker = 'T', "Turn Copies";
+    GBI_identifier = CAD_RING_TURN;
+}
+
+@object GenInteractionClass CadPolygonDialog = {
+    GI_visMoniker = 'S', "Polygon Settings";
+    GI_comp = @CadSidesValue, @CadPolygonList;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_ORGANIZATIONAL;
+    ATTR_GEN_INIT_FILE_PROPAGATE_TO_CHILDREN;
+}
+
+@object GenValueClass CadSidesValue = {
+    GI_visMoniker = 'N', "Number of Sides:";
+    GVLI_value = MakeWWFixed(6);
+    GVLI_minimum = MakeWWFixed(3);
+    GVLI_maximum = MakeWWFixed(CAD_MAX_SIDES);
+    ATTR_GEN_INIT_FILE_KEY = "polygonSides";
+}
+
+/* Only for the command Polygon */
+@object GenItemGroupClass CadPolygonList = {
+    GI_visMoniker = "Radius:";
+    GI_comp = @CadPolygonCornersItem, @CadPolygonSidesItem;
+    GIGI_selection = CAD_POLYGON_CORNERS;
+    GIGI_numSelections = 1;
+    ATTR_GEN_INIT_FILE_KEY = "polygonRadius";
+}
+
+@object GenItemClass CadPolygonCornersItem = {
+    GI_visMoniker = 'C', "To Corner";
+    GII_identifier = CAD_POLYGON_CORNERS;
+}
+
+@object GenItemClass CadPolygonSidesItem = {
+    GI_visMoniker = 'd', "To Side";
+    GII_identifier = CAD_POLYGON_SIDES;
+}
+
+/* The commands read the values when they draw a dimension */
+@object GenInteractionClass CadDimDialog = {
+    GI_visMoniker = 'S', "Dimension Settings";
+    GI_comp = @CadDimArrowList, @CadDimArrowSizeValue, @CadDimOptions;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_ORGANIZATIONAL;
+    ATTR_GEN_INIT_FILE_PROPAGATE_TO_CHILDREN;
+}
+
+@object GenItemGroupClass CadDimArrowList = {
+    GI_visMoniker = "Line Ends:";
+    GI_comp = @CadDimFilledItem, @CadDimOpenItem, @CadDimSlashItem;
+    GIGI_selection = CAD_ARROW_FILLED;
+    GIGI_numSelections = 1;
+    ATTR_GEN_INIT_FILE_KEY = "dimEnds";
+}
+
+@object GenItemClass CadDimFilledItem = {
+    GI_visMoniker = 'F', "Filled Arrow";
+    GII_identifier = CAD_ARROW_FILLED;
+}
+
+@object GenItemClass CadDimOpenItem = {
+    GI_visMoniker = 'O', "Open Arrow";
+    GII_identifier = CAD_ARROW_OPEN;
+}
+
+@object GenItemClass CadDimSlashItem = {
+    GI_visMoniker = 'l', "Slash";
+    GII_identifier = CAD_ARROW_SLASH;
+}
+
+@object GenValueClass CadDimArrowSizeValue = {
+    GI_visMoniker = 'z', "Size of Line Ends (points):";
+    GVLI_value = MakeWWFixed(9);
+    GVLI_minimum = MakeWWFixed(3);
+    GVLI_maximum = MakeWWFixed(72);
+    ATTR_GEN_INIT_FILE_KEY = "dimEndSize";
+}
+
+@object GenBooleanGroupClass CadDimOptions = {
+    GI_comp = @CadDimHorizontalOption, @CadDimUnitOption;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    ATTR_GEN_INIT_FILE_KEY = "dimOptions";
+}
+
+@object GenBooleanClass CadDimHorizontalOption = {
+    GI_visMoniker = 'H', "Horizontal Text";
+    GBI_identifier = CAD_DIM_HORIZONTAL_TEXT;
+}
+
+@object GenBooleanClass CadDimUnitOption = {
+    GI_visMoniker = 'U', "Show Unit";
+    GBI_identifier = CAD_DIM_SHOW_UNIT;
+}
+
+/* Insert Text: the tool reads the text at each click. Not targetable: the
+ * drawing must keep the target, else the tool stops. */
+@object GenInteractionClass CadTextDialog = {
+    GI_visMoniker = 'x', "Insert Text";
+    GI_attrs = @default & ~GA_TARGETABLE;
+    GI_comp = @CadTextField, @CadTextPlaceList, @CadTextAngleValue,
+              @CadTextPlaceTrigger;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_COMMAND;
+}
+
+@object GenTextClass CadTextField = {
+    GI_visMoniker = 'T', "Text:";
+    GI_attrs = @default & ~GA_TARGETABLE;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    GTXI_maxLength = CAD_TEXT_LENGTH - 1;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 32, 0, 0 };
+    HINT_DEFAULT_FOCUS;
+}
+
+/* The identifiers are the parameter across of CadDrawMakeText */
+@object GenItemGroupClass CadTextPlaceList = {
+    GI_visMoniker = "Point Is At:";
+    GI_comp = @CadTextLeftItem, @CadTextCenterItem, @CadTextRightItem;
+    GIGI_selection = 0;
+    GIGI_numSelections = 1;
+}
+
+@object GenItemClass CadTextLeftItem = {
+    GI_visMoniker = 'L', "Left";
+    GII_identifier = 0;
+}
+
+@object GenItemClass CadTextCenterItem = {
+    GI_visMoniker = 'C', "Center";
+    GII_identifier = 1;
+}
+
+@object GenItemClass CadTextRightItem = {
+    GI_visMoniker = 'R', "Right";
+    GII_identifier = 2;
+}
+
+@object GenValueClass CadTextAngleValue = {
+    GI_visMoniker = 'A', "Angle (Degrees):";
+    GVLI_value = MakeWWFixed(0);
+    GVLI_minimum = MakeWWFixed(0);
+    GVLI_maximum = MakeWWFixed(360);
+    GVLI_displayFormat = GVDF_DECIMAL;
+}
+
+@object GenTriggerClass CadTextPlaceTrigger = {
+    GI_visMoniker = 'P', "Place Text";
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_TEXT);
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+/* Insert Part: select a scrapbook and a part, see Part/part.goc. The process
+ * draws the picture. */
+@object GenInteractionClass CadPartDialog = {
+    GI_visMoniker = 'I', "Insert Part";
+    GI_comp = @CadPartGroup, @CadPartOptionGroup, @CadPartTrigger;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_COMMAND;
+    GII_attrs = @default | GIA_MODAL;
+    ATTR_GEN_INIT_FILE_PROPAGATE_TO_CHILDREN;
+}
+
+@object GenInteractionClass CadPartGroup = {
+    GI_comp = @CadPartSelector, @CadPartList, @CadPartView;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+}
+
+@object GenFileSelectorClass CadPartSelector = {
+    GFSI_fileCriteria = FSFC_DIRS | FSFC_GEOS_NON_EXECUTABLES;
+    GFSI_attrs = FSA_ALLOW_CHANGE_DIRS | FSA_HAS_CLOSE_DIR_BUTTON |
+                 FSA_HAS_OPEN_DIR_BUTTON | FSA_HAS_DOCUMENT_BUTTON |
+                 FSA_HAS_CHANGE_DIRECTORY_LIST | FSA_HAS_CHANGE_DRIVE_LIST |
+                 FSA_HAS_FILE_LIST;
+    GFSI_destination = process;
+    GFSI_notificationMsg = MSG_CAD_PROCESS_PART_FILE;
+    ATTR_GEN_PATH_DATA = { SP_DOCUMENT, "" };
+    ATTR_GEN_FILE_SELECTOR_TOKEN_MATCH = {{"scbk"}, MANUFACTURER_ID_GEOWORKS};
+}
+
+@object GenDynamicListClass CadPartList = {
+    GI_visMoniker = 'P', "Parts:";
+    GIGI_destination = process;
+    GIGI_applyMsg = MSG_CAD_PROCESS_PART_SHOW;
+    GDLI_queryMsg = MSG_CAD_PROCESS_PART_QUERY;
+    HINT_ITEM_GROUP_SCROLLABLE;
+    HINT_PLACE_MONIKER_ABOVE;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 20,
+                        SST_LINES_OF_TEXT | 8, 8 };
+}
+
+@object GenViewClass CadPartView = {
+    GI_attrs = @default & ~GA_TARGETABLE;
+    GVI_attrs = GVA_DONT_SEND_PTR_EVENTS;
+    GVI_docBounds = {0, 0, 100, 100};
+    GVI_content = process;
+    HINT_FIXED_SIZE = { SST_PIXELS | 100, SST_PIXELS | 100, 0 };
+}
+
+@object GenInteractionClass CadPartOptionGroup = {
+    GI_comp = @CadPartPlaceList, @CadPartOptions, @CadPartScaleValue;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    ATTR_GEN_INIT_FILE_PROPAGATE_TO_CHILDREN;
+}
+
+@object GenItemGroupClass CadPartPlaceList = {
+    GI_comp = @CadPartCenterItem, @CadPartLowerLeftItem,
+              @CadPartLowerRightItem, @CadPartUpperLeftItem,
+              @CadPartUpperRightItem;
+    GIGI_selection = CAD_PP_CENTER;
+    GIGI_numSelections = 1;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+    ATTR_GEN_INIT_FILE_KEY = "partPlace";
+}
+
+@object GenItemClass CadPartCenterItem = {
+    GI_visMoniker = "Place Center";
+    GII_identifier = CAD_PP_CENTER;
+}
+
+@object GenItemClass CadPartLowerLeftItem = {
+    GI_visMoniker = "Place Lower Left";
+    GII_identifier = CAD_PP_CORNER;
+}
+
+@object GenItemClass CadPartLowerRightItem = {
+    GI_visMoniker = "Place Lower Right";
+    GII_identifier = CAD_PP_CORNER | CAD_PP_RIGHT;
+}
+
+@object GenItemClass CadPartUpperLeftItem = {
+    GI_visMoniker = "Place Upper Left";
+    GII_identifier = CAD_PP_CORNER | CAD_PP_UPPER;
+}
+
+@object GenItemClass CadPartUpperRightItem = {
+    GI_visMoniker = "Place Upper Right";
+    GII_identifier = CAD_PP_CORNER | CAD_PP_UPPER | CAD_PP_RIGHT;
+}
+
+@object GenBooleanGroupClass CadPartOptions = {
+    GI_comp = @CadPartRealOption;
+    ATTR_GEN_INIT_FILE_KEY = "partOptions";
+}
+
+@object GenBooleanClass CadPartRealOption = {
+    GI_visMoniker = 'K', "Keep Real Size";
+    GBI_identifier = CAD_PART_REAL_SIZE;
+}
+
+@object GenValueClass CadPartScaleValue = {
+    GI_visMoniker = 'S', "Scale of Part 1:";
+    GVLI_value = MakeWWFixed(1);
+    GVLI_minimum = MakeWWFixed(1);
+    GVLI_maximum = MakeWWFixed(CAD_MAX_SCALE);
+}
+
+@object GenTriggerClass CadPartTrigger = {
+    GI_visMoniker = 'n', "Insert";
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_PART);
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+/* Import DXF: select a file */
+@object GenInteractionClass CadImportDialog = {
+    GI_visMoniker = 'I', "Import DXF";
+    GI_comp = @CadImportSelector, @CadImportTrigger;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_COMMAND;
+    GII_attrs = @default | GIA_MODAL;
+}
+
+@object GenFileSelectorClass CadImportSelector = {
+    GFSI_fileCriteria = FSFC_DIRS | FSFC_NON_GEOS_FILES |
+                        FSFC_MASK_CASE_INSENSITIVE;
+    GFSI_attrs = FSA_ALLOW_CHANGE_DIRS | FSA_HAS_CLOSE_DIR_BUTTON |
+                 FSA_HAS_OPEN_DIR_BUTTON | FSA_HAS_DOCUMENT_BUTTON |
+                 FSA_HAS_CHANGE_DIRECTORY_LIST | FSA_HAS_CHANGE_DRIVE_LIST |
+                 FSA_HAS_FILE_LIST;
+    ATTR_GEN_PATH_DATA = { SP_DOCUMENT, "" };
+    ATTR_GEN_FILE_SELECTOR_NAME_MASK = "*.DXF";
+}
+
+@object GenTriggerClass CadImportTrigger = {
+    GI_visMoniker = 'I', "Import";
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_IMPORT_DXF);
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+/* Export DXF: folder and name of the file */
+@object GenInteractionClass CadExportDialog = {
+    GI_visMoniker = 'x', "Export DXF";
+    GI_comp = @CadExportSelector, @CadExportName, @CadExportTrigger;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_COMMAND;
+    GII_attrs = @default | GIA_MODAL;
+}
+
+@object GenFileSelectorClass CadExportSelector = {
+    GFSI_fileCriteria = FSFC_DIRS | FSFC_NON_GEOS_FILES |
+                        FSFC_MASK_CASE_INSENSITIVE;
+    GFSI_attrs = FSA_ALLOW_CHANGE_DIRS | FSA_HAS_CLOSE_DIR_BUTTON |
+                 FSA_HAS_OPEN_DIR_BUTTON | FSA_HAS_DOCUMENT_BUTTON |
+                 FSA_HAS_CHANGE_DIRECTORY_LIST | FSA_HAS_CHANGE_DRIVE_LIST |
+                 FSA_HAS_FILE_LIST | FSA_SHOW_FILES_DISABLED;
+    ATTR_GEN_PATH_DATA = { SP_DOCUMENT, "" };
+    ATTR_GEN_FILE_SELECTOR_NAME_MASK = "*.DXF";
+}
+
+/* 8 characters, GeoSketch adds .DXF */
+@object GenTextClass CadExportName = {
+    GI_visMoniker = 'N', "Name:";
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    GTXI_maxLength = 8;
+    ATTR_GEN_TEXT_LEGAL_DOS_FILENAMES;
+    HINT_DEFAULT_FOCUS;
+}
+
+@object GenTriggerClass CadExportTrigger = {
+    GI_visMoniker = 'E', "Export";
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    GTI_destination = process;
+    GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_EXPORT_DXF);
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+@end SettingsResource;
+
+/*
+ * Toolbars
+ */
+@start ToolbarResource;
+
+@object GenInteractionClass CadTopToolbar = {
+    GI_comp = @CadDocumentTools, @CadEditTools, @CadViewTools,
+              @CadLayerTools, @CadLineAttrTools;
+    HINT_TOOLBOX;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_ALLOW_CHILDREN_TO_WRAP;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+
+@object GenInteractionClass CadLeftToolbar = {
+    GI_comp = @CadGrObjTools, @CadLineColorTools;
+    HINT_TOOLBOX;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_ALLOW_CHILDREN_TO_WRAP;
+    HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
+}
+
+@object GenToolGroupClass CadDocumentTools = {
+    GTGI_controller = @CadDocumentControl;
+    HINT_SAME_ORIENTATION_AS_PARENT;
+}
+@object GenToolGroupClass CadEditTools = {
+    GTGI_controller = @CadEditControl;
+    HINT_SAME_ORIENTATION_AS_PARENT;
+}
+@object GenToolGroupClass CadViewTools = {
+    GTGI_controller = @CadViewControl;
+    HINT_SAME_ORIENTATION_AS_PARENT;
+}
+@object GenToolGroupClass CadLayerTools = {
+    GTGI_controller = @CadLayerControl;
+    HINT_SAME_ORIENTATION_AS_PARENT;
+}
+@object GenToolGroupClass CadGrObjTools = {
+    GTGI_controller = @CadGrObjToolControl;
+    HINT_SAME_ORIENTATION_AS_PARENT;
+    HINT_MINIMIZE_CHILD_SPACING;
+}
+@object GenToolGroupClass CadLineColorTools = {
+    GTGI_controller = @CadLineColorControl;
+    HINT_SAME_ORIENTATION_AS_PARENT;
+}
+@object GenToolGroupClass CadLineAttrTools = {
+    GTGI_controller = @CadLineAttrControl;
+    HINT_SAME_ORIENTATION_AS_PARENT;
+}
+
+/* All drawing tools. The library adds our tools to its own item group, in the
+ * same way as the Edit Text tool of GeoWrite. */
+@object GrObjToolControlClass CadGrObjToolControl = {
+    GCI_output = @CadHead;
+    /* ATTENTION: this is an array, and GOC can only write its first entry.
+     * CadProcessClass writes all items at the start. */
+    ATTR_GEN_CONTROL_APP_TOOLBOX_UI = @CadLineToolItem;
+    ATTR_GROBJ_TOOL_CONTROL_POSITION_FOR_ADDED_TOOLS = CCO_LAST;
+}
+
+@include "Art/linetool.goh"
+@include "Art/movetool.goh"
+@include "Art/copytool.goh"
+@include "Art/rotatool.goh"
+@include "Art/mirrtool.goh"
+
+@object GrObjToolItemClass CadLineToolItem = {
+    GI_states = @default & ~GS_USABLE;
+    GI_visMoniker = list { @CadLineToolMoniker };
+    GOTII_toolClass = (ClassStruct *) &CadToolClass;
+    GOTII_specInitData = CTC_LINE;
+    GII_identifier = -1;
+    ATTR_GEN_FOCUS_HELP = @CadLineToolHelp;
+}
+
+@object GrObjToolItemClass CadMoveToolItem = {
+    GI_states = @default & ~GS_USABLE;
+    GI_visMoniker = list { @CadMoveToolMoniker };
+    GOTII_toolClass = (ClassStruct *) &CadToolClass;
+    GOTII_specInitData = CTC_MOVE;
+    GII_identifier = -2;
+    ATTR_GEN_FOCUS_HELP = @CadMoveToolHelp;
+}
+
+@object GrObjToolItemClass CadCopyToolItem = {
+    GI_states = @default & ~GS_USABLE;
+    GI_visMoniker = list { @CadCopyToolMoniker };
+    GOTII_toolClass = (ClassStruct *) &CadToolClass;
+    GOTII_specInitData = CTC_COPY;
+    GII_identifier = -3;
+    ATTR_GEN_FOCUS_HELP = @CadCopyToolHelp;
+}
+
+@object GrObjToolItemClass CadRotateToolItem = {
+    GI_states = @default & ~GS_USABLE;
+    GI_visMoniker = list { @CadRotateToolMoniker };
+    GOTII_toolClass = (ClassStruct *) &CadToolClass;
+    GOTII_specInitData = CTC_ROTATE;
+    GII_identifier = -4;
+    ATTR_GEN_FOCUS_HELP = @CadRotateToolHelp;
+}
+
+@object GrObjToolItemClass CadMirrorToolItem = {
+    GI_states = @default & ~GS_USABLE;
+    GI_visMoniker = list { @CadMirrorToolMoniker };
+    GOTII_toolClass = (ClassStruct *) &CadToolClass;
+    GOTII_specInitData = CTC_MIRROR;
+    GII_identifier = -5;
+    ATTR_GEN_FOCUS_HELP = @CadMirrorToolHelp;
+}
+
+@chunk TCHAR CadMoveToolHelp[] = "Move: select objects, then click or type a base point and a target";
+@chunk TCHAR CadCopyToolHelp[] = "Copy: select objects, then click or type a base point and a target";
+@chunk TCHAR CadRotateToolHelp[] = "Rotate: select objects, then click or type the center and a direction, for example @1<30";
+@chunk TCHAR CadMirrorToolHelp[] = "Mirror: select objects, then click or type two points of the mirror line to make a mirrored copy";
+@chunk TCHAR CadLineToolHelp[] = "CAD Line: click or type the start and the end";
+
+@end ToolbarResource;
+
+/*
+ * Document group and tool head (application thread)
+ */
+@start DocGroupResource;
+
+@object GenDocumentGroupClass CadDocumentGroup = {
+    GDGI_untitledName = "Drawing";
+    GDGI_genDocument = @CadDocument;
+    GDGI_genDisplayGroup = @CadDisplayGroup;
+    GDGI_genDisplay = @CadDisplay;
+    GDGI_genView = @CadMainView;
+    GDGI_documentControl = @CadDocumentControl;
+    GDGI_protocolMajor = CAD_DOC_PROTOCOL_MAJOR;
+    GDGI_protocolMinor = CAD_DOC_PROTOCOL_MINOR;
+    GDGI_attrs = @default | GDGA_VM_FILE_CONTAINS_OBJECTS |
+                 GDGA_LARGE_CONTENT;
+}
+
+@object GrObjHeadClass CadHead = {
+    GH_currentTool = (ClassStruct *) &PointerClass;
+}
+
+@end DocGroupResource;

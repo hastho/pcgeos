@@ -1,0 +1,44 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Dxf/dxf.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Exchange of drawings with other CAD programs: DXF files of the version
+ *      R12 (AC1009), ASCII. A DXF file is a sequence of pairs: a line with a
+ *      number, the group code, and a line with the value.
+ *
+ *      Sizes in the file are real sizes in the unit of the drawing. Y goes up,
+ *      and the origin is the origin of the drawing.
+ *
+ ***********************************************************************/
+
+#ifndef _DXF_GOH_
+#define _DXF_GOH_
+
+#define DXF_BUFFER_SIZE         2048    /* of the file */
+#define DXF_MAX_DECIMALS        4
+#define DXF_TEXT_LENGTH         256     /* longest value, with the null */
+#define DXF_NAME_LENGTH         32      /* R12: 31 characters and the null */
+
+/* Color numbers of AutoCAD */
+#define DXF_COLOR_BY_BLOCK      0
+#define DXF_COLOR_BLACK         7       /* white on a black screen */
+#define DXF_COLOR_BY_LAYER      256
+
+/* Get a color of the palette. index - 1 to 255, rgbP - 3 bytes */
+extern void _pascal DxfGetColor(word index, byte *rgbP);
+
+/* Get the number of the most similar color */
+extern word _pascal DxfFindColor(byte red, byte green, byte blue);
+
+/* Write the active drawing to the file of the dialog Export DXF */
+extern void _pascal CadDxfExport(void);
+
+/* Read the file of the dialog Import DXF into the active drawing */
+extern void _pascal CadDxfImport(void);
+
+#endif

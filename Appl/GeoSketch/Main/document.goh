@@ -1,0 +1,81 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Main/document.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Document class and format of the document file.
+ *
+ ***********************************************************************/
+
+#ifndef _DOCUMENT_GOH_
+#define _DOCUMENT_GOH_
+
+/* Increase the minor number when a field is added at the end of CadMapBlock.
+ * Increase the major number when old programs cannot read the file. */
+#define CAD_DOC_PROTOCOL_MAJOR  2
+#define CAD_DOC_PROTOCOL_MINOR  0
+
+/* Default bounds in points, used until the page size is known */
+#define CAD_DEFAULT_WIDTH       595
+#define CAD_DEFAULT_HEIGHT      842
+
+/* Map block of a GeoSketch document. Add new fields only at the end. */
+typedef struct {
+    word            CMB_size;           /* size of this structure */
+    VMBlockHandle   CMB_bodyBlock;      /* body, attribute manager, rulers */
+    VMBlockHandle   CMB_layerBlock;     /* layer table, see cadlayer.goh */
+    ChunkHandle     CMB_layerArray;     /* chunk array in CMB_layerBlock */
+    PageSizeReport  CMB_page;           /* paper size and margins, points */
+    CadUnits        CMB_units;          /* unit, scale and origin */
+} CadMapBlock;
+
+@class CadDocumentClass, GenDocumentClass;
+
+    /* Get the view that shows the drawing */
+    @message optr MSG_CAD_DOCUMENT_GET_VIEW() = cx:dx;
+
+    /* Remove the cross-hair until the next mouse event */
+    @message void MSG_CAD_DOCUMENT_HIDE_CROSS();
+
+    /* Draw the window again */
+    @message void MSG_CAD_DOCUMENT_REDRAW();
+
+    /* Open the dialog Units and Scale, and use its values */
+    @message void MSG_CAD_DOCUMENT_CHANGE_UNITS(Boolean use = cx);
+
+    /* Use the distance from the Grid dialog */
+    @message void MSG_CAD_DOCUMENT_USE_GRID();
+    @message (GEN_BOOLEAN_GROUP_APPLY_MSG) MSG_CAD_DOCUMENT_SET_GRID_OPTIONS;
+
+    /* Use the text of a point for the CAD tool. textH - block with the text,
+     * the handler frees it */
+    @message void MSG_CAD_DOCUMENT_ENTER_POINT(MemHandle textH = cx);
+
+    /* The CAD tools report each point that they use, a click or a text */
+    @message void MSG_CAD_DOCUMENT_SET_LAST_POINT(
+        PointDWFixed *pointP = cx:dx);
+
+    /* Last point of a CAD tool, relative coordinates start here. At first it
+     * is the origin. */
+    @instance PointDWFixed  CDI_lastPoint = {{0, 0}, {0, 0}};
+
+    /* Cross-hair, and the last position of the pointer in the window */
+    @instance CadCrossHair  CDI_cross = { FALSE };
+    @instance sword         CDI_pointerX = 0;
+    @instance sword         CDI_pointerY = 0;
+
+@endc
+
+extern void _pascal CadDocGetMapBlock(VMFileHandle fileH, CadMapBlock *mapP);
+
+/* Store and show the units of the active document */
+extern void _pascal CadDocSetUnits(VMFileHandle fileH, CadUnits *unitsP);
+
+/* Make a point the zero point of the active document. The objects stay. */
+extern void _pascal CadDocSetOrigin(PointDWFixed *pointP);
+
+#endif

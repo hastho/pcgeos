@@ -1,0 +1,384 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Layer/layerctl.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Layer controller. It works in the UI thread, gets the layers in a
+ *      CadLayerNotify block and sends its commands to the CadBody.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/strings.goh"
+
+@classdecl CadLayerControlClass;
+
+/* Longest translation of " (hidden)" and " (locked)" */
+#define LAYER_STATE_LENGTH      31
+
+/* Dialog. GenControlClass duplicates this resource. */
+@start LayerControlUI, notDetachable;
+
+@object GenInteractionClass LayerGroup = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @LayerList, @LayerTriggers;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+}
+
+@object GenDynamicListClass LayerList = {
+    GDLI_queryMsg = MSG_CLC_QUERY_LAYER;
+    GIGI_destination = (TO_OBJ_BLOCK_OUTPUT);
+    HINT_ITEM_GROUP_SCROLLABLE;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 24,
+                        SST_LINES_OF_TEXT | 8, 8 };
+}
+
+@object GenInteractionClass LayerTriggers = {
+    GI_comp = @LayerCurrentTrigger, @LayerMoveTrigger, @LayerHideTrigger,
+              @LayerLockTrigger, @LayerLineTrigger, @LayerDeleteTrigger;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+}
+
+@object GenTriggerClass LayerCurrentTrigger = {
+    GI_visMoniker = 'C', "Make Current";
+    GTI_destination = (TO_OBJ_BLOCK_OUTPUT);
+    GTI_actionMsg = MSG_CLC_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CLC_MAKE_CURRENT);
+}
+
+@object GenTriggerClass LayerMoveTrigger = {
+    GI_visMoniker = 'M', "Move Selection Here";
+    GTI_destination = (TO_OBJ_BLOCK_OUTPUT);
+    GTI_actionMsg = MSG_CLC_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CLC_MOVE_OBJECTS);
+}
+
+@object GenTriggerClass LayerHideTrigger = {
+    GI_visMoniker = 'H', "Hide or Show";
+    GTI_destination = (TO_OBJ_BLOCK_OUTPUT);
+    GTI_actionMsg = MSG_CLC_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CLC_HIDE);
+}
+
+@object GenTriggerClass LayerLockTrigger = {
+    GI_visMoniker = 'k', "Lock or Unlock";
+    GTI_destination = (TO_OBJ_BLOCK_OUTPUT);
+    GTI_actionMsg = MSG_CLC_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CLC_LOCK);
+}
+
+@object GenTriggerClass LayerLineTrigger = {
+    GI_visMoniker = 'U', "Use Current Line";
+    GTI_destination = (TO_OBJ_BLOCK_OUTPUT);
+    GTI_actionMsg = MSG_CLC_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CLC_SET_LINE);
+}
+
+@object GenTriggerClass LayerDeleteTrigger = {
+    GI_visMoniker = 'D', "Delete Layer";
+    GTI_destination = (TO_OBJ_BLOCK_OUTPUT);
+    GTI_actionMsg = MSG_CLC_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CLC_DELETE);
+}
+
+/* The name is for a new layer or for the selected one */
+@object GenInteractionClass NewLayerGroup = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @NewLayerText, @NewLayerTrigger, @RenameLayerTrigger;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+}
+
+@object GenTextClass NewLayerText = {
+    GI_visMoniker = 'N', "Name:";
+    GTXI_maxLength = CAD_LAYER_NAME_LENGTH;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    HINT_DEFAULT_FOCUS;
+}
+
+@object GenTriggerClass NewLayerTrigger = {
+    GI_visMoniker = 'L', "New Layer";
+    GTI_destination = (TO_OBJ_BLOCK_OUTPUT);
+    GTI_actionMsg = MSG_CLC_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CLC_NEW);
+}
+
+@object GenTriggerClass RenameLayerTrigger = {
+    GI_visMoniker = 'R', "Rename Layer";
+    GTI_destination = (TO_OBJ_BLOCK_OUTPUT);
+    GTI_actionMsg = MSG_CLC_COMMAND;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (CLC_RENAME);
+}
+
+@end LayerControlUI;
+
+/* Toolbar: list of the layers. A selection makes the layer current. */
+@start LayerControlToolUI, notDetachable;
+
+@object GenDynamicListClass LayerToolList = {
+    GI_states = @default & ~GS_USABLE;
+    GIGI_applyMsg = MSG_CLC_TOOL_SET_LAYER;
+    GIGI_destination = (TO_OBJ_BLOCK_OUTPUT);
+    GDLI_queryMsg = MSG_CLC_QUERY_LAYER;
+    HINT_ITEM_GROUP_MINIMIZE_SIZE;
+    HINT_ITEM_GROUP_DISPLAY_CURRENT_SELECTION;
+}
+
+@end LayerControlToolUI;
+
+/***********************************************************************
+ *              ControlGetItem
+ ***********************************************************************
+ * SYNOPSIS:    Copy one item of the last notification.
+ * PARAMETERS:  controlO - controller
+ *              index - position in the list
+ *              itemP - buffer
+ * RETURN:      TRUE if the item exists
+ ***********************************************************************/
+static Boolean _pascal
+ControlGetItem(optr controlO, word index, CadLayerNotifyItem *itemP)
+{
+    MemHandle *dataHP;
+    MemHandle dataH;
+    CadLayerNotify *notifyP;
+    Boolean found = FALSE;
+
+    dataHP = ObjVarFindData(controlO, TEMP_CAD_LAYER_CONTROL_DATA);
+    if (!dataHP) {
+        return FALSE;
+    }
+    dataH = *dataHP;
+    notifyP = MemLock(dataH);
+    if (index < notifyP->CLN_count) {
+        *itemP = ((CadLayerNotifyItem *) (notifyP + 1))[index];
+        found = TRUE;
+    }
+    MemUnlock(dataH);
+
+    return found;
+}
+
+/***********************************************************************
+ *              ControlGetSelected
+ ***********************************************************************
+ * SYNOPSIS:    Get the layer that is selected in the dialog.
+ * PARAMETERS:  controlO - controller
+ * RETURN:      style token, or CA_NULL_ELEMENT
+ ***********************************************************************/
+static word _pascal
+ControlGetSelected(optr controlO)
+{
+    TempGenControlInstance *tempP;
+    CadLayerNotifyItem item;
+    optr listO;
+    word index;
+
+    tempP = ObjVarDerefData(controlO, TEMP_GEN_CONTROL_INSTANCE);
+    listO = ConstructOptr(tempP->TGCI_childBlock, OptrToChunk(@LayerList));
+    index = @call listO::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    if (!ControlGetItem(controlO, index, &item)) {
+        return CA_NULL_ELEMENT;
+    }
+    return item.CLNI_style;
+}
+
+/***********************************************************************
+ *              MSG_GEN_CONTROL_GET_INFO for CadLayerControlClass
+ ***********************************************************************
+ * SYNOPSIS:    Describe the controller to GenControlClass.
+ * PARAMETERS:  info - buffer
+ * RETURN:      void
+ ***********************************************************************/
+@method CadLayerControlClass, MSG_GEN_CONTROL_GET_INFO
+{
+    static const char initFileKey[] = "cadLayerControl";
+
+    static const GCNListType gcnList[] = {
+        { CAD_MANUFACTURER_ID, CAD_GCNLT_LAYER_CHANGE }
+    };
+    static const NotificationType notifyList[] = {
+        { CAD_MANUFACTURER_ID, CAD_NT_LAYER_CHANGE }
+    };
+
+    static const GenControlChildInfo childList[] = {
+        { OptrToChunk(@LayerGroup), CLCF_LAYERS, GCCF_IS_DIRECTLY_A_FEATURE },
+        { OptrToChunk(@NewLayerGroup), CLCF_NEW, GCCF_IS_DIRECTLY_A_FEATURE }
+    };
+    /* The lowest feature bit is first */
+    static const GenControlFeaturesInfo featuresList[] = {
+        { OptrToChunk(@NewLayerGroup), @NewLayerName, 0 },
+        { OptrToChunk(@LayerGroup), @LayerListName, 0 }
+    };
+
+    static const GenControlChildInfo toolList[] = {
+        { OptrToChunk(@LayerToolList), CLCTF_LIST, GCCF_IS_DIRECTLY_A_FEATURE }
+    };
+    static const GenControlFeaturesInfo toolFeaturesList[] = {
+        { OptrToChunk(@LayerToolList), @LayerListName, 0 }
+    };
+
+    memset(info, 0, sizeof(GenControlBuildInfo));
+    info->GCBI_initFileKey = initFileKey;
+    info->GCBI_gcnList = gcnList;
+    info->GCBI_gcnCount = 1;
+    info->GCBI_notificationList = notifyList;
+    info->GCBI_notificationCount = 1;
+    info->GCBI_controllerName = @LayerControlName;
+
+    info->GCBI_dupBlock = HandleOf(@LayerGroup);
+    info->GCBI_childList = childList;
+    info->GCBI_childCount = 2;
+    info->GCBI_featuresList = featuresList;
+    info->GCBI_featuresCount = 2;
+    info->GCBI_features = CLC_DEFAULT_FEATURES;
+
+    info->GCBI_toolBlock = HandleOf(@LayerToolList);
+    info->GCBI_toolList = toolList;
+    info->GCBI_toolCount = 1;
+    info->GCBI_toolFeaturesList = toolFeaturesList;
+    info->GCBI_toolFeaturesCount = 1;
+    info->GCBI_toolFeatures = CLC_DEFAULT_TOOLBOX_FEATURES;
+}
+
+/***********************************************************************
+ *              MSG_GEN_CONTROL_UPDATE_UI for CadLayerControlClass
+ ***********************************************************************
+ * SYNOPSIS:    The layers or the document changed. Keep the data block, because
+ *              the lists ask for their text later.
+ * PARAMETERS:  data - CadLayerNotify block
+ *              childBlock, features - dialog
+ *              toolBlock, toolboxFeatures - toolbar
+ * RETURN:      void
+ ***********************************************************************/
+@method CadLayerControlClass, MSG_GEN_CONTROL_UPDATE_UI
+{
+    MemHandle *dataHP;
+    CadLayerNotify *notifyP;
+    optr listO;
+    word count;
+    word current;
+
+    MemIncRefCount(data);
+    dataHP = ObjVarFindData(oself, TEMP_CAD_LAYER_CONTROL_DATA);
+    if (dataHP) {
+        MemDecRefCount(*dataHP);
+    } else {
+        dataHP = ObjVarAddData(oself, TEMP_CAD_LAYER_CONTROL_DATA,
+                               sizeof(MemHandle));
+    }
+    *dataHP = data;
+
+    notifyP = MemLock(data);
+    count = notifyP->CLN_count;
+    current = notifyP->CLN_current;
+    MemUnlock(data);
+
+    if (features & CLCF_LAYERS) {
+        listO = ConstructOptr(childBlock, OptrToChunk(@LayerList));
+        @call listO::MSG_GEN_DYNAMIC_LIST_INITIALIZE(count);
+        @call listO::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(current, FALSE);
+    }
+    if (toolboxFeatures & CLCTF_LIST) {
+        listO = ConstructOptr(toolBlock, OptrToChunk(@LayerToolList));
+        @call listO::MSG_GEN_DYNAMIC_LIST_INITIALIZE(count);
+        @call listO::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(current, FALSE);
+    }
+}
+
+/***********************************************************************
+ *              MSG_CLC_QUERY_LAYER for CadLayerControlClass
+ ***********************************************************************
+ * SYNOPSIS:    A list needs the text of an item.
+ * PARAMETERS:  list - list object
+ *              item - position
+ * RETURN:      void
+ ***********************************************************************/
+@method CadLayerControlClass, MSG_CLC_QUERY_LAYER
+{
+    TCHAR text[CAD_LAYER_NAME_LENGTH + 2 * LAYER_STATE_LENGTH + 1];
+    CadLayerNotifyItem layer;
+
+    if (!ControlGetItem(oself, item, &layer)) {
+        return;
+    }
+    strcpy(text, layer.CLNI_name);
+    MemLock(OptrToHandle(@HiddenText));         /* both in one resource */
+    if (layer.CLNI_flags & CLF_HIDDEN) {
+        strncat(text, LMemDeref(@HiddenText), LAYER_STATE_LENGTH);
+    }
+    if (layer.CLNI_flags & CLF_LOCKED) {
+        strncat(text, LMemDeref(@LockedText), LAYER_STATE_LENGTH);
+    }
+    MemUnlock(OptrToHandle(@HiddenText));
+    @call list::MSG_GEN_DYNAMIC_LIST_REPLACE_ITEM_TEXT(item, text);
+}
+
+/***********************************************************************
+ *              ControlSend
+ ***********************************************************************
+ * SYNOPSIS:    Send a command to the body of the active document.
+ * PARAMETERS:  controlO - controller
+ *              command - CadLayerCommand
+ *              style - layer
+ *              nameH - block with a name, or NullHandle. The body frees it.
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ControlSend(optr controlO, word command, word style, MemHandle nameH)
+{
+    EventHandle eventH;
+
+    eventH = @record CadBodyClass::MSG_CAD_BODY_LAYER_COMMAND(command, style,
+                                                              nameH);
+    @call controlO::MSG_GEN_CONTROL_OUTPUT_ACTION(eventH);
+}
+
+/***********************************************************************
+ *              MSG_CLC_COMMAND for CadLayerControlClass
+ ***********************************************************************
+ * SYNOPSIS:    The user clicked a button of the dialog.
+ * PARAMETERS:  command - CadLayerCommand
+ * RETURN:      void
+ ***********************************************************************/
+@method CadLayerControlClass, MSG_CLC_COMMAND
+{
+    TempGenControlInstance *tempP;
+    MemHandle nameH = NullHandle;
+    optr textO;
+    word style = CA_NULL_ELEMENT;
+
+    if (command != CLC_NEW) {
+        style = ControlGetSelected(oself);
+        if (style == CA_NULL_ELEMENT) {
+            return;
+        }
+    }
+    if (command == CLC_NEW || command == CLC_RENAME) {
+        tempP = ObjVarDerefData(oself, TEMP_GEN_CONTROL_INSTANCE);
+        textO = ConstructOptr(tempP->TGCI_childBlock,
+                              OptrToChunk(@NewLayerText));
+        nameH = @call textO::MSG_VIS_TEXT_GET_ALL_BLOCK(0);
+        @call textO::MSG_VIS_TEXT_DELETE_ALL();
+    }
+    ControlSend(oself, command, style, nameH);
+}
+
+/***********************************************************************
+ *              MSG_CLC_TOOL_SET_LAYER for CadLayerControlClass
+ ***********************************************************************
+ * SYNOPSIS:    The user selected a layer in the toolbar.
+ * PARAMETERS:  selection, numSelections, stateFlags
+ * RETURN:      void
+ ***********************************************************************/
+@method CadLayerControlClass, MSG_CLC_TOOL_SET_LAYER
+{
+    CadLayerNotifyItem item;
+
+    if (ControlGetItem(oself, selection, &item)) {
+        ControlSend(oself, CLC_MAKE_CURRENT, item.CLNI_style, NullHandle);
+    }
+}

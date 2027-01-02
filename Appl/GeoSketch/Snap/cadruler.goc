@@ -1,0 +1,528 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Snap/cadruler.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Object snap. GrObj sends MSG_VIS_RULER_RULE_LARGE_PTR to the ruler, and
+ *      the ruler sends the two grid messages to itself. Both get the full
+ *      point, thus we can replace the grid position by an object position.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@classdecl CadRulerClass;
+
+/* Fatal error of the EC version, see SnapCheckIndex */
+#define SNAP_INDEX_WRONG        0
+
+/* Smallest distance of two grid lines on the screen, in pixels */
+#define SNAP_GRID_PIXELS        6
+
+/* Curves near the pointer that the search uses at most */
+#define SNAP_CURVES             8
+
+/***********************************************************************
+ *              SnapUsePoint
+ ***********************************************************************
+ * SYNOPSIS:    Test a snap point of an object, or add it to the index.
+ * PARAMETERS:  objO - locked object
+ *              groupP - its group, or NULL
+ *              x, y - point of the object, see CadObjGetPoint
+ *              searchP - search, or a null pointer for the index
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SnapUsePoint(optr objO, CadObjGroup *groupP, sdword x, sdword y,
+             CadSnapSearch *searchP)
+{
+    PointDWFixed point;
+
+    CadObjGetPoint(objO, groupP, x, y, &point);
+    if (searchP) {
+        CadSnapTestPoint(searchP, &point);
+    } else {
+        CadIndexAddPoint(&point);
+    }
+}
+
+/***********************************************************************
+ *              SnapUseSegment
+ ***********************************************************************
+ * SYNOPSIS:    Use the snap points of a straight side.
+ * PARAMETERS:  objO - locked object
+ *              groupP - its group, or NULL
+ *              x1, y1, x2, y2 - end points, see CadObjGetPoint
+ *              searchP - see SnapUsePoint
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SnapUseSegment(optr objO, CadObjGroup *groupP, sdword x1, sdword y1,
+               sdword x2, sdword y2, CadSnapSearch *searchP)
+{
+    if (global.snapTypes & CST_ENDPOINT) {
+        SnapUsePoint(objO, groupP, x1, y1, searchP);
+        SnapUsePoint(objO, groupP, x2, y2, searchP);
+    }
+    if (global.snapTypes & CST_MIDPOINT) {
+        SnapUsePoint(objO, groupP, (x1 + x2) / 2, (y1 + y2) / 2, searchP);
+    }
+}
+
+/***********************************************************************
+ *              SnapUseArc
+ ***********************************************************************
+ * SYNOPSIS:    Use the snap points of an arc.
+ * PARAMETERS:  arcO - locked arc
+ *              groupP - its group, or NULL
+ *              searchP - see SnapUsePoint
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SnapUseArc(optr arcO, CadObjGroup *groupP, CadSnapSearch *searchP)
+{
+    ArcInstance *arcP;
+    CadVector center;
+
+    CadObjGetArcCenter(arcO, &center);
+    if (global.snapTypes & CST_CENTER) {
+        SnapUsePoint(arcO, groupP, center.CV_x, center.CV_y, searchP);
+    }
+
+    /* The three points start at the center of the circle */
+    if (global.snapTypes & CST_ENDPOINT) {
+        arcP = ObjDerefGrObj(arcO);
+        SnapUsePoint(arcO, groupP,
+            center.CV_x + CadFixedToDWord(arcP->AI_startPoint.PF_x),
+            center.CV_y + CadFixedToDWord(arcP->AI_startPoint.PF_y), searchP);
+        SnapUsePoint(arcO, groupP,
+            center.CV_x + CadFixedToDWord(arcP->AI_endPoint.PF_x),
+            center.CV_y + CadFixedToDWord(arcP->AI_endPoint.PF_y), searchP);
+    }
+    if (global.snapTypes & CST_MIDPOINT) {
+        arcP = ObjDerefGrObj(arcO);
+        SnapUsePoint(arcO, groupP,
+            center.CV_x + CadFixedToDWord(arcP->AI_midPoint.PF_x),
+            center.CV_y + CadFixedToDWord(arcP->AI_midPoint.PF_y), searchP);
+    }
+}
+
+/***********************************************************************
+ *              SnapObjectCallback
+ ***********************************************************************
+ * SYNOPSIS:    Use the snap points of one object, if it is visible.
+ * PARAMETERS:  objO - object
+ *              groupP - its group, or NULL
+ *              dataP - CadSnapSearch to test the points, or a null pointer to
+ *                      add them to the index
+ * RETURN:      FALSE: continue with the next object
+ ***********************************************************************/
+Boolean _pascal
+SnapObjectCallback(optr objO, CadObjGroup *groupP, void *dataP)
+{
+    GrObjInstance *objP;
+    CadObjectKind kind = CadObjGetKind(objO);
+    CadCurve curves[CAD_OBJECT_CURVES];
+    CadVector half;
+    word count;
+
+    if (kind == COK_OTHER) {
+        return FALSE;
+    }
+
+    ObjLockObjBlock(OptrToHandle(objO));
+    objP = ObjDerefGrObj(objO);
+    if (!(objP->GOI_locks & GOL_DRAW)) {
+        CadObjGetHalfSize(objO, &half);
+        switch (kind) {
+            case COK_LINE:
+                SnapUseSegment(objO, groupP, -half.CV_x, -half.CV_y, half.CV_x,
+                               half.CV_y, dataP);
+                break;
+            case COK_RECT:
+                SnapUseSegment(objO, groupP, -half.CV_x, -half.CV_y, half.CV_x,
+                               -half.CV_y, dataP);
+                SnapUseSegment(objO, groupP, half.CV_x, -half.CV_y, half.CV_x,
+                               half.CV_y, dataP);
+                SnapUseSegment(objO, groupP, half.CV_x, half.CV_y, -half.CV_x,
+                               half.CV_y, dataP);
+                SnapUseSegment(objO, groupP, -half.CV_x, half.CV_y, -half.CV_x,
+                               -half.CV_y, dataP);
+                break;
+            case COK_ELLIPSE:
+                if (global.snapTypes & CST_QUADRANT) {
+                    SnapUsePoint(objO, groupP, -half.CV_x, 0, dataP);
+                    SnapUsePoint(objO, groupP, half.CV_x, 0, dataP);
+                    SnapUsePoint(objO, groupP, 0, -half.CV_y, dataP);
+                    SnapUsePoint(objO, groupP, 0, half.CV_y, dataP);
+                }
+                break;
+            default:
+                SnapUseArc(objO, groupP, dataP);
+        }
+        if ((kind == COK_RECT || kind == COK_ELLIPSE) &&
+            (global.snapTypes & CST_CENTER)) {
+            SnapUsePoint(objO, groupP, 0, 0, dataP);
+        }
+        if (!dataP && (global.snapTypes & CST_CURVES)) {
+            count = CadObjGetCurves(objO, groupP, curves);
+            while (count) {
+                CadIndexAddCurve(&curves[--count]);
+            }
+        }
+    }
+    MemUnlock(OptrToHandle(objO));
+
+    return FALSE;
+}
+
+#if ERROR_CHECK
+/***********************************************************************
+ *              SnapCheckIndex
+ ***********************************************************************
+ * SYNOPSIS:    Compare the result of the index with a search in all objects.
+ *              FatalError if they differ: then a change of an object did not
+ *              remove the index.
+ * PARAMETERS:  bodyO - body
+ *              startP - search before the index
+ *              resultP - search after the index
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SnapCheckIndex(optr bodyO, CadSnapSearch *startP, CadSnapSearch *resultP)
+{
+    CadSnapSearch check = *startP;
+
+    CadObjProcessAll(bodyO, TRUE, &check, SnapObjectCallback);
+    EC_ERROR_IF(check.CSR_found != resultP->CSR_found, SNAP_INDEX_WRONG);
+    EC_ERROR_IF(check.CSR_found &&
+                memcmp(&check.CSR_result, &resultP->CSR_result,
+                       sizeof(check.CSR_result)), SNAP_INDEX_WRONG);
+}
+#endif
+
+/***********************************************************************
+ *              SnapTestOnCurve
+ ***********************************************************************
+ * SYNOPSIS:    Test a point if it is between the ends of a curve.
+ * PARAMETERS:  searchP - search
+ *              curveP - curve
+ *              pointP - point of the curve without ends
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SnapTestOnCurve(CadSnapSearch *searchP, CadCurve *curveP,
+                PointDWFixed *pointP)
+{
+    if (CadCurveIsOn(curveP, CadCurveGetPosition(curveP, pointP))) {
+        CadSnapTestPoint(searchP, pointP);
+    }
+}
+
+/***********************************************************************
+ *              SnapTestFoot
+ ***********************************************************************
+ * SYNOPSIS:    Test the point of a curve that is nearest to a given point. The
+ *              way between them is perpendicular to the curve.
+ * PARAMETERS:  searchP - search
+ *              curveP - curve
+ *              fromP - given point
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SnapTestFoot(CadSnapSearch *searchP, CadCurve *curveP, PointDWFixed *fromP)
+{
+    PointDWFixed foot;
+    sdword position = CadCurveGetPosition(curveP, fromP);
+
+    if (CadCurveIsOn(curveP, position)) {
+        CadCurveGetPoint(curveP, position, &foot);
+        CadSnapTestPoint(searchP, &foot);
+    }
+}
+
+/***********************************************************************
+ *              SnapToCurves
+ ***********************************************************************
+ * SYNOPSIS:    Find the points that are not fixed points of one object:
+ *              intersection, perpendicular, tangent and nearest.
+ * PARAMETERS:  searchP - search. It can already have a point.
+ *              limit - snap distance
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SnapToCurves(CadSnapSearch *searchP, WWFixedAsDWord limit)
+{
+    CadCurve curves[SNAP_CURVES];
+    CadSnapSearch area = *searchP;
+    PointDWFixed points[2];
+    word count;
+    word found;
+    word i;
+    word j;
+
+    area.CSR_limit = limit;
+    count = CadIndexGetCurves(&area, curves, SNAP_CURVES);
+    if (global.snapTypes & CST_INTERSECTION) {
+        for (i = 1; i < count; i++) {
+            for (j = 0; j < i; j++) {
+                found = CadCurveIntersect(&curves[i], &curves[j], points);
+                while (found--) {
+                    if (CadCurveIsOn(&curves[i],
+                            CadCurveGetPosition(&curves[i], &points[found]))) {
+                        SnapTestOnCurve(searchP, &curves[j], &points[found]);
+                    }
+                }
+            }
+        }
+    }
+    if (global.toolStarted && !searchP->CSR_found) {
+        for (i = 0; i < count; i++) {
+            if (global.snapTypes & CST_PERPENDICULAR) {
+                SnapTestFoot(searchP, &curves[i], &global.toolPoint);
+            }
+            if ((global.snapTypes & CST_TANGENT) && curves[i].CCV_isCircle) {
+                found = CadCurveGetTangents(&curves[i], &global.toolPoint,
+                                            points);
+                while (found--) {
+                    SnapTestOnCurve(searchP, &curves[i], &points[found]);
+                }
+            }
+        }
+    }
+
+    /* There is always a nearest point, thus it comes last */
+    if ((global.snapTypes & CST_NEAREST) && !searchP->CSR_found) {
+        for (i = 0; i < count; i++) {
+            SnapTestFoot(searchP, &curves[i], &searchP->CSR_point);
+        }
+    }
+}
+
+/***********************************************************************
+ *              CadSnapGetDistance
+ ***********************************************************************
+ * SYNOPSIS:    Get the snap distance on the paper.
+ * PARAMETERS:  rulerO - ruler
+ * RETURN:      distance, WWFixed
+ ***********************************************************************/
+WWFixedAsDWord _pascal
+CadSnapGetDistance(optr rulerO)
+{
+    VisRulerInstance *rulerP;
+    WWFixedAsDWord distance;
+
+    ObjLockObjBlock(OptrToHandle(rulerO));
+    rulerP = ObjDerefVis(rulerO);
+
+    /* VRI_scale is the zoom factor of the view */
+    distance = GrUDivWWFixed(MakeWWFixed(CAD_SNAP_PIXELS),
+                             CadFixedToDWord(rulerP->VRI_scale));
+    MemUnlock(OptrToHandle(rulerO));
+    return distance;
+}
+
+/***********************************************************************
+ *              SnapToObject
+ ***********************************************************************
+ * SYNOPSIS:    Move the point to the nearest snap point, if there is one. This
+ *              comes for each mouse event, thus use the index.
+ * PARAMETERS:  rulerO - ruler
+ *              pointP - point, changed if a snap point is near
+ * RETURN:      TRUE if the point was changed
+ ***********************************************************************/
+static Boolean _pascal
+SnapToObject(optr rulerO, PointDWFixed *pointP)
+{
+    CadRulerInstance *rulerP = ObjDerefVis(rulerO);
+    CadSnapSearch search;
+    WWFixedAsDWord limit;
+#if ERROR_CHECK
+    CadSnapSearch start;
+#endif
+    optr bodyO = rulerP->CRI_body;
+
+    if (!global.snapTypes || rulerP->CRI_relative) {
+        return FALSE;
+    }
+
+    search.CSR_limit = CadSnapGetDistance(rulerO);
+    limit = search.CSR_limit;
+    search.CSR_point = *pointP;
+    search.CSR_found = FALSE;
+#if ERROR_CHECK
+    start = search;
+#endif
+
+    if (!CadIndexIsValid(bodyO)) {
+        CadIndexStart(bodyO);
+        CadObjProcessAll(bodyO, TRUE, NULL, SnapObjectCallback);
+    }
+    if (CadIndexIsValid(bodyO) && CadIndexSearch(&search)) {
+#if ERROR_CHECK
+        SnapCheckIndex(bodyO, &start, &search);
+#endif
+        if (global.snapTypes & CST_CURVES) {
+            SnapToCurves(&search, limit);
+        }
+    } else {
+        CadObjProcessAll(bodyO, TRUE, &search, SnapObjectCallback);
+    }
+
+    if (search.CSR_found) {
+        *pointP = search.CSR_result;
+    }
+    return search.CSR_found;
+}
+
+/***********************************************************************
+ *              MSG_VIS_RULER_GET_CONSTRAIN_STRATEGY for CadRulerClass
+ ***********************************************************************
+ * SYNOPSIS:    GrObj asks this at the start of a drag and snaps only if a grid
+ *              flag is set. Object snap must also work when the grid snap is
+ *              off.
+ * PARAMETERS:  void
+ * RETURN:      VisRulerConstrainStrategy
+ ***********************************************************************/
+@method CadRulerClass, MSG_VIS_RULER_GET_CONSTRAIN_STRATEGY
+{
+    VisRulerConstrainStrategy strategy;
+
+    strategy = @callsuper();
+    if (global.snapTypes) {
+        strategy |= VRCS_SNAP_TO_GRID_ABSOLUTE;
+    }
+    return strategy;
+}
+
+/***********************************************************************
+ *              MSG_VIS_RULER_UPDATE_GRID_CONTROLLER for CadRulerClass
+ ***********************************************************************
+ * SYNOPSIS:    The grid is changed or another document is active. Show the
+ *              grid in our own dialog, the program has no controller for it.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadRulerClass, MSG_VIS_RULER_UPDATE_GRID_CONTROLLER
+{
+    GridOptions options = 0;
+
+    if (pself->VRI_rulerAttrs & VRA_SHOW_GRID) {
+        options |= GO_SHOW_GRID;
+    }
+    if (pself->VRI_constrainStrategy & VRCS_SNAP_TO_GRID_ABSOLUTE) {
+        options |= GO_SNAP_TO_GRID;
+    }
+    if (pself->URI_units.CU_real) {     /* 0: a new file, not open yet */
+        CadGridShow(&pself->URI_units, CadFixedToDWord(pself->VRI_grid.G_x),
+                    options);
+    }
+}
+
+/***********************************************************************
+ *              CadRulerDrawGrid
+ ***********************************************************************
+ * SYNOPSIS:    Draw the grid. The library draws each line, also if there is no
+ *              space between them. With a small zoom factor draw only some of
+ *              the lines. The pointer still snaps to all.
+ * PARAMETERS:  rulerO - ruler, gstateH - gstate with the line attributes
+ * RETURN:      void
+ * STRATEGY:    The library has MSG_VIS_RULER_GET_STRATEGIC_GRID_SPACING for
+ *              this, but it takes the first line from VRI_grid. The lines
+ *              would not go through the origin.
+ ***********************************************************************/
+void _pascal
+CadRulerDrawGrid(optr rulerO, GStateHandle gstateH)
+{
+    CadRulerInstance *rulerP;
+    Grid grid;
+    sdword spacing;
+    sdword smallest;
+    sdword factor = 1;
+    word step = 0;
+
+    ObjLockObjBlock(OptrToHandle(rulerO));
+    rulerP = ObjDerefVis(rulerO);
+    grid = rulerP->VRI_grid;
+    spacing = CadFixedToDWord(grid.G_x);
+    smallest = GrUDivWWFixed(MakeWWFixed(SNAP_GRID_PIXELS),
+                             CadFixedToDWord(rulerP->VRI_scale));
+    while (spacing && spacing * factor < smallest) {
+        /* 1, 2, 5, 10, 20 ... or for inches and feet 1, 2, 4, 8 ... */
+        if (rulerP->URI_units.CU_unit < CUT_INCH && step++ % 3 == 1) {
+            factor = factor * 5 / 2;
+        } else {
+            factor *= 2;
+        }
+    }
+    CadFixedToDWord(rulerP->VRI_grid.G_x) = spacing * factor;
+    CadFixedToDWord(rulerP->VRI_grid.G_y) = spacing * factor;
+    @call rulerO::MSG_VIS_RULER_DRAW_GRID(gstateH);
+    rulerP = ObjDerefVis(rulerO);
+    rulerP->VRI_grid = grid;
+    MemUnlock(OptrToHandle(rulerO));
+}
+
+/***********************************************************************
+ *              MSG_VIS_RULER_SNAP_TO_GRID_X for CadRulerClass
+ ***********************************************************************
+ * SYNOPSIS:    Snap to an object, else to the grid if it is on. An end point
+ *              sets both coordinates. The Y message then finds the same point
+ *              again.
+ * PARAMETERS:  point - point to change
+ * RETURN:      void
+ ***********************************************************************/
+@method CadRulerClass, MSG_VIS_RULER_SNAP_TO_GRID_X
+{
+    if (SnapToObject(oself, point)) {
+        return;
+    }
+    pself = ObjDerefVis(oself);
+    if (pself->VRI_constrainStrategy & VRCS_SNAP_TO_GRID_X_ABSOLUTE) {
+        @callsuper();
+    }
+}
+
+@method CadRulerClass, MSG_VIS_RULER_SNAP_TO_GRID_Y
+{
+    if (SnapToObject(oself, point)) {
+        return;
+    }
+    pself = ObjDerefVis(oself);
+    if (pself->VRI_constrainStrategy & VRCS_SNAP_TO_GRID_Y_ABSOLUTE) {
+        @callsuper();
+    }
+}
+
+/***********************************************************************
+ *              MSG_VIS_RULER_SNAP_RELATIVE_TO_REFERENCE_X for CadRulerClass
+ ***********************************************************************
+ * SYNOPSIS:    GrObj uses this to move objects. The superclass sends the grid
+ *              message with a distance and not with a position, thus no object
+ *              snap.
+ * PARAMETERS:  point - point to change
+ * RETURN:      void
+ ***********************************************************************/
+@method CadRulerClass, MSG_VIS_RULER_SNAP_RELATIVE_TO_REFERENCE_X
+{
+    if (pself->VRI_constrainStrategy & VRCS_SNAP_TO_GRID_X_RELATIVE) {
+        pself->CRI_relative = TRUE;
+        @callsuper();
+        pself = ObjDerefVis(oself);
+        pself->CRI_relative = FALSE;
+    }
+}
+
+@method CadRulerClass, MSG_VIS_RULER_SNAP_RELATIVE_TO_REFERENCE_Y
+{
+    if (pself->VRI_constrainStrategy & VRCS_SNAP_TO_GRID_Y_RELATIVE) {
+        pself->CRI_relative = TRUE;
+        @callsuper();
+        pself = ObjDerefVis(oself);
+        pself->CRI_relative = FALSE;
+    }
+}

@@ -1,0 +1,83 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Units/cadunits.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Unit, scale and origin of a drawing. This is the only module that
+ *      converts between paper (points) and real sizes.
+ *
+ ***********************************************************************/
+
+#ifndef _CADUNITS_GOH_
+#define _CADUNITS_GOH_
+
+/* ATTENTION: the value is in the document file. Add new units at the end. */
+typedef enum {
+    CUT_MILLIMETER, CUT_CENTIMETER, CUT_METER, CUT_INCH, CUT_FOOT,
+    CUT_INCH_FRACTION,          /* inches, shown as 3 1/2" */
+    CUT_FOOT_INCH,              /* inches, shown as 5'-3 1/2" */
+    CUT_COUNT
+} CadUnitType;
+
+/* Limits of the dialog. The scale is paper : real, for example 1:50. */
+#define CAD_MAX_SCALE           10000
+#define CAD_MAX_DECIMALS        3
+
+#define CAD_NUMBER_LENGTH       20      /* text of a number, with the null */
+
+/* Part of the map block. ATTENTION: this is the file format. */
+typedef struct {
+    word            CU_unit;            /* CadUnitType */
+    word            CU_paper;           /* scale, 1 or more */
+    word            CU_real;            /* scale, 1 or more */
+    word            CU_decimals;        /* of a displayed size. Fractions: see
+                                         * CadUnitsGetFormat */
+    PointDWFixed    CU_origin;          /* zero point on paper, points */
+} CadUnits;
+
+/*
+ * A real size is an integer and a number of decimals (0 to 4): 12.34 is 1234
+ * with 2 decimals. The functions are exact and round half away from zero.
+ *
+ * For a size in fractions of an inch, "decimals" is CUF_INCH or CUF_FOOT plus
+ * the power of 2 of the divisor: 3 1/2 is 56 with CUF_INCH + 4 (1/16).
+ */
+#define CUF_INCH                0x10    /* 63 1/2" */
+#define CUF_FOOT                0x20    /* 5'-3 1/2" */
+#define CUF_FRACTION            (CUF_INCH | CUF_FOOT)
+#define CUF_POWER               0x0f
+
+/* Get the "decimals" that the user wants for the unit */
+extern word _pascal CadUnitsGetFormat(CadUnits *unitsP);
+
+extern sdword _pascal CadUnitsToReal(CadUnits *unitsP, DWFixed *paperP,
+                                     word decimals);
+extern void _pascal CadUnitsToPaper(CadUnits *unitsP, sdword real,
+                                    word decimals, DWFixed *paperP);
+
+/* Multiply a coordinate by the zoom factor of a view */
+extern void _pascal CadUnitsZoom(DWFixed *valueP, WWFixedAsDWord zoom,
+                                 DWFixed *resultP);
+
+/* Multiply a size by a fraction of 2^32. The result is rounded. */
+extern void _pascal CadUnitsMultiply(DWFixed *valueP, dword fraction,
+                                     DWFixed *resultP);
+
+/* Get a - b. resultP must not be aP or bP. */
+extern void _pascal CadUnitsSubtract(DWFixed *aP, DWFixed *bP,
+                                     DWFixed *resultP);
+
+/* Get the real coordinates of a document position. Y goes up. */
+extern void _pascal CadUnitsGetPosition(CadUnits *unitsP,
+                                        PointDWFixed *pointP, sdword *xP,
+                                        sdword *yP);
+
+/* Write a real size. textP - CAD_NUMBER_LENGTH characters */
+extern void _pascal CadUnitsFormat(TCHAR *textP, sdword real, word decimals,
+                                   word separator);
+
+#endif

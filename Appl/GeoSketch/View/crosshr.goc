@@ -1,0 +1,157 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        View/crosshr.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Cross-hair from ruler to ruler.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+#include <win.h>
+
+/***********************************************************************
+ *              CrossGetDistance
+ ***********************************************************************
+ * SYNOPSIS:    Get the distance from a coordinate to a window edge.
+ * PARAMETERS:  edge - window edge
+ *              valueP - coordinate
+ * RETURN:      signed distance
+ ***********************************************************************/
+static WWFixedAsDWord _pascal
+CrossGetDistance(sdword edge, DWFixed *valueP)
+{
+    return ((edge - valueP->DWF_int) << 16) - (dword) valueP->DWF_frac;
+}
+
+/***********************************************************************
+ *              CadCrossDraw
+ ***********************************************************************
+ * SYNOPSIS:    Draw the lines in invert mode. A second call removes them.
+ * PARAMETERS:  gstateH - gstate with the transformation of the window
+ *              pointP - document position
+ *              parts - lines to draw
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadCrossDraw(GStateHandle gstateH, PointDWFixed *pointP, CadCrossParts parts)
+{
+    RectDWord bounds;
+    WWFixedAsDWord fracX = (dword) pointP->PDF_x.DWF_frac;
+    WWFixedAsDWord fracY = (dword) pointP->PDF_y.DWF_frac;
+    WWFixedAsDWord from;
+    WWFixedAsDWord to;
+
+    GrGetWinBoundsDWord(gstateH, &bounds);
+
+    GrSaveState(gstateH);
+    GrSetMixMode(gstateH, MM_INVERT);
+    GrSetLineEnd(gstateH, LE_SQUARECAP);
+    GrSetLineWidth(gstateH, 0);
+    GrSetLineStyle(gstateH, LS_SOLID, 0, (void*)0, 0);
+    GrSetLineMaskSys(gstateH, SDM_100);
+
+    /* Move the origin, because GrMoveTo has only 16 bits */
+    GrApplyTranslationDWord(gstateH, pointP->PDF_x.DWF_int,
+                            pointP->PDF_y.DWF_int);
+    if (parts & CCP_HORIZONTAL) {
+        from = CrossGetDistance(bounds.RD_left, &pointP->PDF_x);
+        to = CrossGetDistance(bounds.RD_right, &pointP->PDF_x);
+        GrMoveToWWFixed(gstateH, from + fracX, fracY);
+        GrDrawRelLineTo(gstateH, to - from, 0);
+    }
+    if (parts & CCP_VERTICAL) {
+        from = CrossGetDistance(bounds.RD_top, &pointP->PDF_y);
+        to = CrossGetDistance(bounds.RD_bottom, &pointP->PDF_y);
+        GrMoveToWWFixed(gstateH, fracX, from + fracY);
+        GrDrawRelLineTo(gstateH, 0, to - from);
+    }
+    GrRestoreState(gstateH);
+}
+
+/***********************************************************************
+ *              CadCrossGetPoint
+ ***********************************************************************
+ * SYNOPSIS:    Get the document position of a mouse event.
+ * PARAMETERS:  gstateH - gstate of the window
+ *              xPos, yPos - position in the window
+ *              pointP - buffer
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadCrossGetPoint(GStateHandle gstateH, sword xPos, sword yPos,
+                 PointDWFixed *pointP)
+{
+    Rectangle window;
+
+    /* The position comes from a full pixel. Thus it is never near the limit
+     * between two pixels, and the lines stay on the same pixels when the
+     * view scrolls. GrUntransformDWFixed needs a position on the screen. */
+    WinGetWinScreenBounds(GrGetWinHandle(gstateH), &window);
+    pointP->PDF_x.DWF_int = (sdword) window.R_left + xPos;
+    pointP->PDF_x.DWF_frac = 0;
+    pointP->PDF_y.DWF_int = (sdword) window.R_top + yPos;
+    pointP->PDF_y.DWF_frac = 0;
+    GrUntransformDWFixed(gstateH, pointP);
+}
+
+/***********************************************************************
+ *              CadCrossMove
+ ***********************************************************************
+ * SYNOPSIS:    Show the cross-hair, or move it.
+ * PARAMETERS:  gstateH - gstate of the window
+ *              crossP - cross-hair
+ *              pointP - document position
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadCrossMove(GStateHandle gstateH, CadCrossHair *crossP,
+             PointDWFixed *pointP)
+{
+    if (crossP->CCH_visible) {
+        if (!memcmp(&crossP->CCH_point, pointP, sizeof(*pointP))) {
+            return;
+        }
+        CadCrossDraw(gstateH, &crossP->CCH_point, CCP_BOTH);
+    }
+    CadCrossDraw(gstateH, pointP, CCP_BOTH);
+    crossP->CCH_point = *pointP;
+    crossP->CCH_visible = TRUE;
+}
+
+/***********************************************************************
+ *              CadCrossHide
+ ***********************************************************************
+ * SYNOPSIS:    Remove the cross-hair.
+ * PARAMETERS:  gstateH - gstate of the window
+ *              crossP - cross-hair
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadCrossHide(GStateHandle gstateH, CadCrossHair *crossP)
+{
+    if (crossP->CCH_visible) {
+        CadCrossDraw(gstateH, &crossP->CCH_point, CCP_BOTH);
+        crossP->CCH_visible = FALSE;
+    }
+}
+
+/***********************************************************************
+ *              CadCrossRedraw
+ ***********************************************************************
+ * SYNOPSIS:    A part of the window was drawn again. Draw the lines there.
+ * PARAMETERS:  gstateH - gstate of the update
+ *              crossP - cross-hair
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadCrossRedraw(GStateHandle gstateH, CadCrossHair *crossP)
+{
+    if (crossP->CCH_visible) {
+        CadCrossDraw(gstateH, &crossP->CCH_point, CCP_BOTH);
+    }
+}

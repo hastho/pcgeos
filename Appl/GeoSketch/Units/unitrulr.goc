@@ -1,0 +1,425 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Units/unitrulr.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Draw a ruler with real sizes.
+ *
+ *      Each labeled position comes from the exact conversion. The short ticks
+ *      between two labels are only added, because the conversion is slow
+ *      without a coprocessor and a ruler has many ticks.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+#include <fontID.h>
+@classdecl CadUnitsRulerClass;
+
+/* Font as in the ruler library */
+#define RULER_POINTSIZE         9
+#define RULER_CHAR_WIDTH        6       /* pixels, widest digit */
+#define RULER_LABEL_SPACE       16      /* pixels, free after a label */
+
+/* Smallest and largest distance of two labels in pixels */
+#define RULER_MIN_STEP          40
+#define RULER_MAX_STEP          16000
+
+/* Tick lengths in pixels. A labeled tick uses the full ruler. */
+#define RULER_SHORT_TICK        3
+#define RULER_MIDDLE_TICK       5
+
+/* Distances of two labels for fractions, in 1/64 inch, and their parts. After
+ * 12 inches the distances for feet follow. */
+#define RULER_FRACTION          6       /* 1/64 = 1/2^6 */
+#define RULER_FOOT              (12 * 64L)
+typedef struct {
+    word    RS_step;
+    word    RS_parts;
+} RulerStep;
+#define RULER_INCH_STEPS        8
+static const RulerStep _far rulerSteps[RULER_INCH_STEPS] = {
+    { 8, 2 }, { 16, 4 }, { 32, 4 }, { 64, 8 }, { 2 * 64, 4 }, { 3 * 64, 3 },
+    { 6 * 64, 6 }, { 12 * 64, 12 }
+};
+
+/* Limits of the search for the distance of two labels */
+#define RULER_MAX_DECIMALS      4
+#define RULER_MAX_POWER         10000000L
+
+typedef struct {
+    GStateHandle    RD_gstateH;
+    Boolean         RD_horizontal;
+    sword           RD_size;            /* height, or width if vertical */
+    CadUnits        RD_units;
+    WWFixedAsDWord  RD_zoom;
+    DWFixed         RD_zero;            /* window position of the origin */
+    sdword          RD_base;            /* window position of GState 0 */
+
+    /* Distance of two labels, a real size */
+    sdword          RD_step;
+    word            RD_decimals;
+    word            RD_parts;           /* number of short ticks */
+    WWFixedAsDWord  RD_pixels;          /* the distance in pixels */
+} RulerDraw;
+
+/***********************************************************************
+ *              RulerGetPixels
+ ***********************************************************************
+ * SYNOPSIS:    Convert a real size to pixels.
+ * PARAMETERS:  drawP - unit, scale, zoom and decimals
+ *              real - real size
+ *              pixelsP - buffer
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+RulerGetPixels(RulerDraw *drawP, sdword real, DWFixed *pixelsP)
+{
+    DWFixed paper;
+
+    CadUnitsToPaper(&drawP->RD_units, real, drawP->RD_decimals, &paper);
+    CadUnitsZoom(&paper, drawP->RD_zoom, pixelsP);
+}
+
+/***********************************************************************
+ *              RulerFormat
+ ***********************************************************************
+ * SYNOPSIS:    Write the text of a label. All labels of a ruler have the same
+ *              number of decimals.
+ * PARAMETERS:  drawP - decimals
+ *              real - real size, a multiple of the step
+ *              textP - CAD_NUMBER_LENGTH characters
+ *              separator - decimal separator
+ * RETURN:      number of characters
+ ***********************************************************************/
+static word _pascal
+RulerFormat(RulerDraw *drawP, sdword real, TCHAR *textP, word separator)
+{
+    word decimals = drawP->RD_decimals;
+
+    if (decimals & CUF_FRACTION) {
+        if ((decimals & CUF_FOOT) && !(real % RULER_FOOT)) {
+            CadUnitsFormat(textP, real / RULER_FOOT, 0, 0);
+            strcat(textP, "'");         /* without 0 inches */
+            return strlen(textP);
+        }
+
+    /* The last decimal is only for the short ticks */
+    } else if (decimals) {
+        real /= 10;
+        decimals--;
+    }
+    CadUnitsFormat(textP, real, decimals, separator);
+    return strlen(textP);
+}
+
+/***********************************************************************
+ *              RulerTestStep
+ ***********************************************************************
+ * SYNOPSIS:    Test if a distance has space for the longest label.
+ * PARAMETERS:  drawP - RD_step, RD_decimals. RD_pixels gets the distance.
+ *              extentP - page size in points
+ *              separator - decimal separator
+ * RETURN:      TRUE if yes
+ ***********************************************************************/
+static Boolean _pascal
+RulerTestStep(RulerDraw *drawP, DWFixed *extentP, word separator)
+{
+    TCHAR text[CAD_NUMBER_LENGTH];
+    DWFixed pixels;
+    sdword real;
+    word length;
+
+    RulerGetPixels(drawP, drawP->RD_step, &pixels);
+    if (pixels.DWF_int < RULER_MIN_STEP) {
+        return FALSE;
+    }
+    real = CadUnitsToReal(&drawP->RD_units, extentP, drawP->RD_decimals);
+    if (drawP->RD_decimals & CUF_FRACTION) {
+        /* A label is never as long as the exact size of the page */
+        real -= real % drawP->RD_step + drawP->RD_step;
+    }
+    length = RulerFormat(drawP, real, text, separator) *
+             (drawP->RD_horizontal ? RULER_CHAR_WIDTH : RULER_POINTSIZE);
+    drawP->RD_pixels = (pixels.DWF_int << 16) | pixels.DWF_frac;
+    return pixels.DWF_int >= (sdword) length + RULER_LABEL_SPACE;
+}
+
+/***********************************************************************
+ *              RulerChooseStep
+ ***********************************************************************
+ * SYNOPSIS:    Find the smallest distance that has space for the longest label
+ *              of the page: 1, 2 or 5 * 10^n, or a step for inches and feet. It does not depend on the
+ *              visible part: a scroll draws only a strip, and its labels must
+ *              match the others.
+ * PARAMETERS:  drawP - the step fields get the result
+ *              extentP - page size in points
+ *              separator - decimal separator
+ * RETURN:      FALSE if no step is possible
+ ***********************************************************************/
+static Boolean _pascal
+RulerChooseStep(RulerDraw *drawP, DWFixed *extentP, word separator)
+{
+    sdword power = 10;
+    word mantissa = 1;
+    word i;
+
+    drawP->RD_decimals = CadUnitsGetFormat(&drawP->RD_units);
+    if (drawP->RD_decimals & CUF_FRACTION) {
+        drawP->RD_decimals &= CUF_FRACTION;
+        drawP->RD_decimals |= RULER_FRACTION;
+        for (i = 0; i < RULER_INCH_STEPS; i++) {
+            drawP->RD_step = rulerSteps[i].RS_step;
+            drawP->RD_parts = rulerSteps[i].RS_parts;
+            if (RulerTestStep(drawP, extentP, separator)) {
+                return (drawP->RD_pixels >> 16) < RULER_MAX_STEP;
+            }
+        }
+        power = RULER_FOOT;
+        mantissa = 2;
+    } else {
+        drawP->RD_decimals = RULER_MAX_DECIMALS;
+    }
+
+    while (power <= RULER_MAX_POWER) {
+        drawP->RD_step = mantissa * power;
+        if (RulerTestStep(drawP, extentP, separator)) {
+            drawP->RD_parts = (mantissa == 1) ? 10 : (mantissa == 2) ? 4 : 5;
+            return (drawP->RD_pixels >> 16) < RULER_MAX_STEP;
+        }
+        if (mantissa == 1) {
+            mantissa = 2;
+        } else if (mantissa == 2) {
+            mantissa = 5;
+        } else {
+            mantissa = 1;
+            if (drawP->RD_decimals && !(drawP->RD_decimals & CUF_FRACTION)) {
+                drawP->RD_decimals--;
+            } else {
+                power *= 10;
+            }
+        }
+    }
+    return FALSE;
+}
+
+/***********************************************************************
+ *              RulerDrawLine
+ ***********************************************************************
+ * SYNOPSIS:    Draw a tick from the drawing side of the ruler.
+ * PARAMETERS:  drawP
+ *              position - position along the ruler
+ *              length - pixels
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+RulerDrawLine(RulerDraw *drawP, sword position, sword length)
+{
+    if (drawP->RD_horizontal) {
+        GrDrawVLine(drawP->RD_gstateH, position, drawP->RD_size - length,
+                    drawP->RD_size);
+    } else {
+        GrDrawHLine(drawP->RD_gstateH, drawP->RD_size - length, position,
+                    drawP->RD_size);
+    }
+}
+
+/***********************************************************************
+ *              RulerDrawLabel
+ ***********************************************************************
+ * SYNOPSIS:    Write a number after its tick. In a vertical ruler the
+ *              characters are one below the other.
+ * PARAMETERS:  drawP
+ *              position - position of the tick
+ *              textP - number
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+RulerDrawLabel(RulerDraw *drawP, sword position, TCHAR *textP)
+{
+    if (drawP->RD_horizontal) {
+        GrDrawText(drawP->RD_gstateH, position + 2, 0, textP, 0);
+        return;
+    }
+    for (; *textP; textP++) {
+        GrDrawChar(drawP->RD_gstateH, 1, position, *textP);
+        position += RULER_POINTSIZE;
+    }
+}
+
+/***********************************************************************
+ *              RulerDrawTicks
+ ***********************************************************************
+ * SYNOPSIS:    Draw the ticks and labels of the visible part.
+ * PARAMETERS:  drawP - after RulerChooseStep
+ *              size - size of the visible part, it starts at position 0
+ *              separator - decimal separator
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+RulerDrawTicks(RulerDraw *drawP, sdword size, word separator)
+{
+    TCHAR text[CAD_NUMBER_LENGTH];
+    DWFixed paper;
+    DWFixed pixels;
+    sdword real;
+    sdword position;
+    sdword rest;
+    word i;
+
+    /* Real size at the start. The vertical ruler counts down, thus the same
+     * code works with the opposite sign. */
+    pixels.DWF_int = drawP->RD_base - drawP->RD_zero.DWF_int;
+    pixels.DWF_frac = 0;
+    GrSDivDWFbyWWF(&pixels, (WWFixed *) &drawP->RD_zoom, &paper);
+    real = CadUnitsToReal(&drawP->RD_units, &paper, drawP->RD_decimals);
+
+    /* One step back, because the label of the last tick can reach into the
+     * visible part, and one more because the division rounds to zero */
+    real = (real / drawP->RD_step - 2) * drawP->RD_step;
+
+    for (;; real += drawP->RD_step) {
+        RulerGetPixels(drawP, real, &pixels);
+        position = pixels.DWF_int + drawP->RD_zero.DWF_int - drawP->RD_base;
+        rest = (dword) pixels.DWF_frac + drawP->RD_zero.DWF_frac;
+        if (position > size) {
+            return;
+        }
+        if (position < -RULER_MAX_STEP) {
+            continue;
+        }
+        /* rest: 16.16 position of a tick, rounded when it is used */
+        rest += (position << 16) + 0x8000L;
+        RulerFormat(drawP, drawP->RD_horizontal ? real : -real, text,
+                    separator);
+        RulerDrawLine(drawP, (sword) (rest >> 16), drawP->RD_size);
+        RulerDrawLabel(drawP, (sword) (rest >> 16), text);
+        for (i = 1; i < drawP->RD_parts; i++) {
+            rest += drawP->RD_pixels / drawP->RD_parts;
+            RulerDrawLine(drawP, (sword) (rest >> 16),
+                          (i * 2 == drawP->RD_parts) ? RULER_MIDDLE_TICK :
+                          RULER_SHORT_TICK);
+        }
+    }
+}
+
+/***********************************************************************
+ *              MSG_VIS_DRAW for CadUnitsRulerClass
+ ***********************************************************************
+ * SYNOPSIS:    Draw the ruler. The superclass draws nothing for a custom
+ *              ruler, thus also draw the marks of guidelines and pointer.
+ * PARAMETERS:  drawFlags, gstate
+ * RETURN:      void
+ ***********************************************************************/
+@method CadUnitsRulerClass, MSG_VIS_DRAW
+{
+    LocalNumericFormat format;
+    RulerDraw draw;
+    RectDWord bounds;
+    DWFixed extent;
+    Message guidesMsg = MSG_VIS_RULER_DRAW_GUIDE_INDICATORS;
+    sdword end;
+    sdword mark = pself->VRI_mouseMark;
+
+    (void) drawFlags;
+
+    if (!GrGetMaskBoundsDWord(gstate, &bounds)) {
+        return;                         /* nothing to draw */
+    }
+    draw.RD_gstateH = gstate;
+    draw.RD_horizontal = (pself->VRI_rulerAttrs & VRA_HORIZONTAL) ? TRUE :
+                         FALSE;
+    draw.RD_size = pself->VRI_desiredSize;
+    draw.RD_units = pself->URI_units;
+    draw.RD_zoom = CadFixedToDWord(pself->VRI_scale);
+    CadUnitsZoom(draw.RD_horizontal ? &pself->URI_units.CU_origin.PDF_x :
+                 &pself->URI_units.CU_origin.PDF_y, draw.RD_zoom,
+                 &draw.RD_zero);
+    extent.DWF_int = pself->URI_extent;
+    extent.DWF_frac = 0;
+    draw.RD_base = draw.RD_horizontal ? bounds.RD_left : bounds.RD_top;
+    end = draw.RD_horizontal ? bounds.RD_right : bounds.RD_bottom;
+    LocalGetNumericFormat(&format);
+
+    GrSaveState(gstate);
+    GrSetLineWidth(gstate, 0);
+    GrSetLineColor(gstate, CF_INDEX, C_BLACK, 0, 0);
+    GrSetFont(gstate, FID_BERKELEY, MakeWWFixed(RULER_POINTSIZE));
+
+    /* The drawing calls have only 16 bits */
+    if (draw.RD_horizontal) {
+        GrApplyTranslationDWord(gstate, draw.RD_base, 0);
+        GrDrawHLine(gstate, 0, draw.RD_size, (sword) (end - draw.RD_base));
+    } else {
+        GrApplyTranslationDWord(gstate, 0, draw.RD_base);
+        GrDrawVLine(gstate, draw.RD_size, 0, (sword) (end - draw.RD_base));
+    }
+    if (RulerChooseStep(&draw, &extent, format.decimalSeparator)) {
+        RulerDrawTicks(&draw, end - draw.RD_base, format.decimalSeparator);
+    }
+    GrRestoreState(gstate);
+
+    /* This moves the origin of the gstate */
+    GrSaveState(gstate);
+    @call {CAD_RULER_GUIDES_PROTO} oself::guidesMsg(gstate);
+    GrRestoreState(gstate);
+
+    /* The library moves this mark with a second drawing in invert mode */
+    pself = ObjDerefVis(oself);
+    if (pself->VRI_rulerAttrs & VRA_SHOW_MOUSE) {
+        GrSaveState(gstate);
+        GrSetMixMode(gstate, MM_INVERT);
+        GrSetLineMaskSys(gstate, SDM_50);
+        GrSetLineWidth(gstate, 0);
+        if (draw.RD_horizontal) {
+            GrApplyTranslationDWord(gstate, mark, 0);
+            GrDrawVLine(gstate, 0, 0, draw.RD_size);
+        } else {
+            GrApplyTranslationDWord(gstate, 0, mark);
+            GrDrawHLine(gstate, 0, 0, draw.RD_size);
+        }
+        GrRestoreState(gstate);
+    }
+}
+
+/***********************************************************************
+ *              MSG_CAD_UNITS_RULER_UPDATE for CadUnitsRulerClass
+ ***********************************************************************/
+@method CadUnitsRulerClass, MSG_CAD_UNITS_RULER_UPDATE
+{
+    pself->URI_units = mapP->CMB_units;
+
+    /* The library uses VRI_origin for the guidelines and for the grid in X.
+     * A position in the Guidelines dialog counts to the right and downward,
+     * thus Y keeps the top of the page. The grid in Y uses the message
+     * below. */
+    if (pself->VRI_rulerAttrs & VRA_HORIZONTAL) {
+        pself->VRI_origin = mapP->CMB_units.CU_origin.PDF_x;
+        pself->URI_extent = mapP->CMB_page.PSR_width;
+    } else {
+        pself->URI_extent = mapP->CMB_page.PSR_height;
+    }
+    @call oself::MSG_VIS_INVALIDATE();
+}
+
+/***********************************************************************
+ *              MSG_VIS_RULER_GET_ORIGIN for CadUnitsRulerClass
+ ***********************************************************************
+ * SYNOPSIS:    The horizontal ruler makes the grid and asks the vertical ruler
+ *              where the grid starts. It starts at the zero point of the
+ *              drawing, thus grid and ruler match.
+ * PARAMETERS:  retval - buffer for the coordinate
+ * RETURN:      void
+ ***********************************************************************/
+@method CadUnitsRulerClass, MSG_VIS_RULER_GET_ORIGIN
+{
+    DWFixed *originP = (pself->VRI_rulerAttrs & VRA_HORIZONTAL) ?
+                       &pself->URI_units.CU_origin.PDF_x :
+                       &pself->URI_units.CU_origin.PDF_y;
+
+    retval->DWFR_int = originP->DWF_int;
+    retval->DWFR_frac = originP->DWF_frac;
+}

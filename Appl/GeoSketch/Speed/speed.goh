@@ -1,0 +1,67 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Speed/speed.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Speed test for step 1 of DESIGN.md section 0.6. It is a tool for the
+ *      development. Remove it before the first release.
+ *
+ ***********************************************************************/
+
+#ifndef _SPEED_GOH_
+#define _SPEED_GOH_
+
+/* One object of the test drawing, in points */
+typedef struct {
+    byte    SO_kind;                    /* SpeedKind */
+    sword   SO_x;
+    sword   SO_y;
+    sword   SO_width;                   /* with sign for a line */
+    sword   SO_height;
+} SpeedObject;
+
+typedef enum {
+    SS_IDLE,
+    SS_WAIT_DRAW,                       /* a step was sent to the view */
+    SS_WAIT_SYNC                        /* drawn, wait for the UI thread */
+} SpeedState;
+
+@class CadSpeedClass, MetaClass;
+
+    /* Make the test drawing in the active document and measure. The
+     * document must be empty. */
+    @message void MSG_CAD_SPEED_START();
+
+    /* The document has completed a redraw */
+    @message void MSG_CAD_SPEED_DRAWN();
+
+    /* All messages of the last step are done */
+    @message void MSG_CAD_SPEED_NEXT();
+
+    /* A step that changes nothing makes no redraw. Do not wait forever. */
+    @message void MSG_CAD_SPEED_WATCHDOG();
+
+    @instance SpeedState    CSI_state = SS_IDLE;
+    @instance optr          CSI_view;
+    @instance MemHandle     CSI_list = NullHandle;  /* SpeedObject array */
+    @instance word          CSI_count = 0;          /* objects now */
+    @instance word          CSI_round = 0;          /* size of the drawing */
+    @instance word          CSI_phase = 0;
+    @instance word          CSI_steps = 0;
+    @instance Boolean       CSI_warm = FALSE;
+    @instance word          CSI_userOptions = 0;    /* CAD_VO_... */
+    @instance dword         CSI_start = 0;          /* system timer ticks */
+    @instance dword         CSI_last = 0;
+    @instance TimerHandle   CSI_timer = NullHandle;
+    @instance word          CSI_timerID = 0;
+
+@endc
+
+/* Draw the test drawing without GrObj objects */
+extern void _pascal CadSpeedDrawList(GStateHandle gstateH);
+
+#endif

@@ -1,0 +1,66 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Snap/snapidx.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Index by area for the snap points of one drawing. The search looks
+ *      only at the points near the pointer and not at all objects.
+ *
+ *      The index is only in memory. CadIndexFree removes it after each change
+ *      of the objects, and the next search makes it again.
+ *
+ ***********************************************************************/
+
+#ifndef _SNAPIDX_GOH_
+#define _SNAPIDX_GOH_
+
+/* A search. The result is valid if CSR_found is TRUE. */
+typedef struct {
+    PointDWFixed    CSR_point;          /* position of the pointer */
+    WWFixedAsDWord  CSR_limit;          /* largest distance, then the best */
+    Boolean         CSR_found;
+    PointDWFixed    CSR_result;         /* nearest snap point */
+} CadSnapSearch;
+
+/* Keep a point if it is not farther away than the best one */
+extern Boolean _pascal CadSnapTestPoint(CadSnapSearch *searchP,
+                                        PointDWFixed *pointP);
+
+/* Start a new index for a body. Then add the points in the draw order. */
+extern void _pascal CadIndexStart(optr bodyO);
+extern void _pascal CadIndexAddPoint(PointDWFixed *pointP);
+
+/* TRUE if the index is for this body and no object has changed since */
+extern Boolean _pascal CadIndexIsValid(optr bodyO);
+
+/* Search in the valid index. Returns FALSE if the index is not complete,
+ * because memory or its size was not sufficient. Then look at all objects. */
+extern Boolean _pascal CadIndexSearch(CadSnapSearch *searchP);
+
+/* A line, circle or arc of an object, for intersection, perpendicular, tangent
+ * and nearest */
+typedef struct {
+    Rectangle       CSU_bounds;         /* points, first in the structure */
+    CadCurve        CSU_curve;
+} CadSnapCurve;
+
+extern void _pascal CadIndexAddCurve(CadCurve *curveP);
+
+/* Get the curves of the valid index that are near the pointer. Returns the
+ * number, maxCount or less. */
+extern word _pascal CadIndexGetCurves(CadSnapSearch *searchP,
+                                      CadCurve *curvesP, word maxCount);
+
+/* In Fast/fastManager.asm: get the position of the first curve with bounds
+ * that touch the rectangle, or count */
+extern word _pascal CadCurveScan(CadSnapCurve *curvesP, word count,
+                                 Rectangle *rectP);
+
+/* Remove the index. NullOptr: for any body */
+extern void _pascal CadIndexFree(optr bodyO);
+
+#endif

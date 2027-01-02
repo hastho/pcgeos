@@ -1,0 +1,462 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Units/cadunits.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Conversion between paper and real sizes.
+ *
+ *      A product of a coordinate and the scale needs more than 32 bits. The
+ *      math library has floating point, but that is slow without a
+ *      coprocessor. Here the number has 96 bits, and all factors are integers.
+ *      Thus the result is exact.
+ *
+ *      The code has no GEOS calls. Tests/units.sh runs it on the host.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+
+#define UNITS_WORDS             6       /* 96 bits */
+#define UNITS_LARGEST           0x7fffffffL
+
+/* One unit = UR_points * UR_factor / UR_divisor points */
+typedef struct {
+    word    UR_points;
+    word    UR_divisor;
+    word    UR_factor;
+} UnitRatio;
+
+static const UnitRatio _far unitRatios[CUT_COUNT] = {
+    { 360, 127, 1 },                    /* 25.4 mm = 72 points */
+    { 360, 127, 10 },
+    { 360, 127, 1000 },
+    { 72, 1, 1 },
+    { 72, 1, 12 },
+    { 72, 1, 1 },
+    { 72, 1, 1 }
+};
+static const word _far unitPowers[] = { 1, 10, 100, 1000, 10000 };
+
+/* Decimal places of the dialog for fractions: 1, 1/8, 1/16 and 1/64 */
+static const byte _far unitFractions[CAD_MAX_DECIMALS + 1] = { 0, 3, 4, 6 };
+
+/***********************************************************************
+ *              UnitsMultiply
+ ***********************************************************************
+ * SYNOPSIS:    Multiply the long number.
+ * PARAMETERS:  numberP - UNITS_WORDS words, the lowest first
+ *              factor - factor
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+UnitsMultiply(word *numberP, word factor)
+{
+    dword carry = 0;
+    word i;
+
+    for (i = 0; i < UNITS_WORDS; i++) {
+        carry += (dword) numberP[i] * factor;
+        numberP[i] = (word) carry;
+        carry >>= 16;
+    }
+}
+
+/***********************************************************************
+ *              UnitsDivide
+ ***********************************************************************
+ * SYNOPSIS:    Divide the long number and round down. More than one division
+ *              gives the same result as one division by the product.
+ * PARAMETERS:  numberP - UNITS_WORDS words, the lowest first
+ *              divisor - divisor, not 0
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+UnitsDivide(word *numberP, word divisor)
+{
+    dword rest = 0;
+    word i;
+
+    for (i = UNITS_WORDS; i-- > 0;) {
+        rest = (rest << 16) | numberP[i];
+        numberP[i] = (word) (rest / divisor);
+        rest %= divisor;
+    }
+}
+
+/***********************************************************************
+ *              UnitsLoad
+ ***********************************************************************
+ * SYNOPSIS:    Get the absolute value of a fixed point number.
+ * PARAMETERS:  valueP - value with sign
+ *              numberP - UNITS_WORDS words, the lowest first
+ * RETURN:      TRUE if the value was negative
+ ***********************************************************************/
+static Boolean _pascal
+UnitsLoad(DWFixed *valueP, word *numberP)
+{
+    dword whole = valueP->DWF_int;
+    word frac = valueP->DWF_frac;
+    Boolean negative = (valueP->DWF_int < 0);
+
+    if (negative) {
+        whole = ~whole;
+        frac = ~frac;
+        if (!++frac) {
+            whole++;
+        }
+    }
+    numberP[0] = frac;
+    numberP[1] = (word) whole;
+    numberP[2] = (word) (whole >> 16);
+    numberP[3] = numberP[4] = numberP[5] = 0;
+    return negative;
+}
+
+/***********************************************************************
+ *              UnitsStore
+ ***********************************************************************
+ * SYNOPSIS:    Make a fixed point number. The opposite of UnitsLoad.
+ * PARAMETERS:  numberP - absolute value, the lowest word is the fraction
+ *              negative - sign
+ *              valueP - buffer, +-UNITS_LARGEST if the number is too large
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+UnitsStore(word *numberP, Boolean negative, DWFixed *valueP)
+{
+    dword whole = ((dword) numberP[2] << 16) | numberP[1];
+    word frac = numberP[0];
+
+    if (numberP[3] || numberP[4] || numberP[5] || (numberP[2] & 0x8000)) {
+        whole = UNITS_LARGEST;
+        frac = 0;
+    }
+    if (negative) {
+        whole = ~whole;
+        frac = ~frac;
+        if (!++frac) {
+            whole++;
+        }
+    }
+    valueP->DWF_int = whole;
+    valueP->DWF_frac = frac;
+}
+
+/***********************************************************************
+ *              UnitsGetHalf
+ ***********************************************************************
+ * SYNOPSIS:    Round a doubled result: add 1 and divide by 2.
+ * PARAMETERS:  numberP - first word of the doubled integer
+ * RETURN:      result, UNITS_LARGEST if it is too large
+ ***********************************************************************/
+static dword _pascal
+UnitsGetHalf(word *numberP)
+{
+    dword low = ((dword) numberP[1] << 16) | numberP[0];
+
+    if (numberP[2] || low == 0xffffffffL) {
+        return UNITS_LARGEST;
+    }
+    return (low + 1) >> 1;
+}
+
+/***********************************************************************
+ *              CadUnitsGetFormat
+ ***********************************************************************/
+word _pascal
+CadUnitsGetFormat(CadUnits *unitsP)
+{
+    if (unitsP->CU_unit < CUT_INCH_FRACTION) {
+        return unitsP->CU_decimals;
+    }
+    return unitFractions[unitsP->CU_decimals] +
+           ((unitsP->CU_unit == CUT_FOOT_INCH) ? CUF_FOOT : CUF_INCH);
+}
+
+/***********************************************************************
+ *              UnitsGetDivisor
+ ***********************************************************************
+ * SYNOPSIS:    Get the divisor of a real size.
+ * PARAMETERS:  decimals - see cadunits.goh
+ * RETURN:      10^decimals, or 2^power for a fraction
+ ***********************************************************************/
+static word _pascal
+UnitsGetDivisor(word decimals)
+{
+    return (decimals & CUF_FRACTION) ? 1 << (decimals & CUF_POWER) :
+                                       unitPowers[decimals];
+}
+
+/***********************************************************************
+ *              CadUnitsToReal
+ ***********************************************************************
+ * SYNOPSIS:    Convert a size on paper to a real size.
+ * PARAMETERS:  unitsP - unit and scale
+ *              paperP - points, with sign
+ *              decimals - 0 to 4, or a fraction, see cadunits.goh
+ * RETURN:      real size * divisor, +-UNITS_LARGEST if too large
+ ***********************************************************************/
+sdword _pascal
+CadUnitsToReal(CadUnits *unitsP, DWFixed *paperP, word decimals)
+{
+    const UnitRatio *ratioP = &unitRatios[unitsP->CU_unit];
+    word number[UNITS_WORDS];
+    Boolean negative = UnitsLoad(paperP, number);
+    sdword result;
+
+    UnitsMultiply(number, ratioP->UR_divisor);
+    UnitsMultiply(number, unitsP->CU_real);
+    UnitsMultiply(number, UnitsGetDivisor(decimals));
+    UnitsMultiply(number, 2);
+    UnitsDivide(number, ratioP->UR_points);
+    UnitsDivide(number, ratioP->UR_factor);
+    UnitsDivide(number, unitsP->CU_paper);
+
+    /* Without the lowest word the number is an integer */
+    result = (number[4] || number[5]) ? UNITS_LARGEST :
+             (sdword) UnitsGetHalf(&number[1]);
+    return negative ? -result : result;
+}
+
+/***********************************************************************
+ *              CadUnitsToPaper
+ ***********************************************************************
+ * SYNOPSIS:    Convert a real size to a size on paper.
+ * PARAMETERS:  unitsP - unit and scale
+ *              real - real size * divisor, with sign
+ *              decimals - 0 to 4, or a fraction, see cadunits.goh
+ *              paperP - buffer for the points
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadUnitsToPaper(CadUnits *unitsP, sdword real, word decimals,
+                DWFixed *paperP)
+{
+    const UnitRatio *ratioP = &unitRatios[unitsP->CU_unit];
+    word number[UNITS_WORDS];
+    DWFixed value;
+    Boolean negative;
+    word i;
+
+    value.DWF_int = real;
+    value.DWF_frac = 0;
+    negative = UnitsLoad(&value, number);
+
+    UnitsMultiply(number, ratioP->UR_points);
+    UnitsMultiply(number, ratioP->UR_factor);
+    UnitsMultiply(number, unitsP->CU_paper);
+    UnitsMultiply(number, 2);
+    UnitsDivide(number, ratioP->UR_divisor);
+    UnitsDivide(number, unitsP->CU_real);
+    UnitsDivide(number, UnitsGetDivisor(decimals));
+
+    /* Round: add 1 and divide by 2 */
+    for (i = 0; i < UNITS_WORDS && !++number[i]; i++) {
+        ;
+    }
+    UnitsDivide(number, 2);
+
+    UnitsStore(number, negative, paperP);
+}
+
+/***********************************************************************
+ *              UnitsMultiplyLong
+ ***********************************************************************
+ * SYNOPSIS:    Multiply the long number by a fixed point factor.
+ * PARAMETERS:  numberP - UNITS_WORDS words, the lowest first. The result has
+ *                        the same number of fraction bits, rounded down.
+ *              factor - factor with 16 bits of fraction
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+UnitsMultiplyLong(word *numberP, dword factor)
+{
+    word low[UNITS_WORDS];
+    dword carry = 0;
+    word i;
+
+    memcpy(low, numberP, sizeof(low));
+    UnitsMultiply(low, (word) factor);
+    UnitsMultiply(numberP, (word) (factor >> 16));
+
+    /* The product with the low word has 16 more bits of fraction */
+    for (i = 0; i < UNITS_WORDS - 1; i++) {
+        carry += (dword) low[i + 1] + numberP[i];
+        numberP[i] = (word) carry;
+        carry >>= 16;
+    }
+}
+
+/***********************************************************************
+ *              CadUnitsZoom
+ ***********************************************************************
+ * SYNOPSIS:    Multiply a coordinate by the zoom factor of a view.
+ *              ATTENTION: do not use GrMulDWFixed of the kernel. Its C stub
+ *              passes pointers to the routine that needs the values.
+ * PARAMETERS:  valueP - coordinate with sign
+ *              zoom - factor, positive
+ *              resultP - buffer
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadUnitsZoom(DWFixed *valueP, WWFixedAsDWord zoom, DWFixed *resultP)
+{
+    word number[UNITS_WORDS];
+    Boolean negative = UnitsLoad(valueP, number);
+
+    UnitsMultiplyLong(number, zoom);
+    UnitsStore(number, negative, resultP);
+}
+
+/***********************************************************************
+ *              CadUnitsMultiply
+ ***********************************************************************
+ * SYNOPSIS:    Multiply a size by a fraction, for example by a sine.
+ * PARAMETERS:  valueP - size with sign
+ *              fraction - fraction of 2^32
+ *              resultP - buffer, can be the same as valueP
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadUnitsMultiply(DWFixed *valueP, dword fraction, DWFixed *resultP)
+{
+    word number[UNITS_WORDS];
+    Boolean negative = UnitsLoad(valueP, number);
+    dword carry = 0x8000;
+    word i;
+
+    /* Now the lowest word is below the fraction: round, then remove it */
+    UnitsMultiplyLong(number, fraction);
+    for (i = 0; i < UNITS_WORDS; i++) {
+        carry += number[i];
+        if (i) {
+            number[i - 1] = (word) carry;
+        }
+        carry >>= 16;
+    }
+    number[UNITS_WORDS - 1] = 0;
+    UnitsStore(number, negative, resultP);
+}
+
+/***********************************************************************
+ *              CadUnitsSubtract
+ ***********************************************************************
+ * SYNOPSIS:    Get a - b.
+ * PARAMETERS:  aP, bP - coordinates
+ *              resultP - buffer, not one of the coordinates
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadUnitsSubtract(DWFixed *aP, DWFixed *bP, DWFixed *resultP)
+{
+    resultP->DWF_int = aP->DWF_int - bP->DWF_int -
+                       ((aP->DWF_frac < bP->DWF_frac) ? 1 : 0);
+    resultP->DWF_frac = aP->DWF_frac - bP->DWF_frac;
+}
+
+/***********************************************************************
+ *              CadUnitsGetPosition
+ ***********************************************************************
+ * SYNOPSIS:    Get the real coordinates of a document position. In the
+ *              document Y goes down, for the user it goes up.
+ * PARAMETERS:  unitsP - unit, scale, origin and decimals
+ *              pointP - document position
+ *              xP, yP - buffers for the coordinates
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadUnitsGetPosition(CadUnits *unitsP, PointDWFixed *pointP, sdword *xP,
+                    sdword *yP)
+{
+    DWFixed distance;
+
+    CadUnitsSubtract(&pointP->PDF_x, &unitsP->CU_origin.PDF_x, &distance);
+    *xP = CadUnitsToReal(unitsP, &distance, CadUnitsGetFormat(unitsP));
+    CadUnitsSubtract(&unitsP->CU_origin.PDF_y, &pointP->PDF_y, &distance);
+    *yP = CadUnitsToReal(unitsP, &distance, CadUnitsGetFormat(unitsP));
+}
+
+/***********************************************************************
+ *              UnitsFormatFraction
+ ***********************************************************************
+ * SYNOPSIS:    Write a size in inches, for example 5'-3 1/2".
+ * PARAMETERS:  textP - buffer
+ *              size - size without sign
+ *              decimals - with CUF_INCH or CUF_FOOT
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+UnitsFormatFraction(TCHAR *textP, dword size, word decimals)
+{
+    word divisor = UnitsGetDivisor(decimals);
+    word rest = (word) size & (divisor - 1);
+    dword inches = size / divisor;
+
+    if ((decimals & CUF_FOOT) && inches >= 12) {
+        CadUnitsFormat(textP, inches / 12, 0, 0);
+        strcat(textP, "'-");
+        inches %= 12;
+        textP += strlen(textP);
+        CadUnitsFormat(textP, inches, 0, 0);
+    } else if (inches || !rest) {
+        CadUnitsFormat(textP, inches, 0, 0);
+    } else {
+        *textP = 0;                     /* only a fraction */
+    }
+    if (rest) {
+        while (!(rest & 1)) {
+            rest >>= 1;
+            divisor >>= 1;
+        }
+        if (*textP) {
+            strcat(textP, " ");
+        }
+        CadUnitsFormat(textP + strlen(textP), rest, 0, 0);
+        strcat(textP, "/");
+        CadUnitsFormat(textP + strlen(textP), divisor, 0, 0);
+    }
+    strcat(textP, "\"");
+}
+
+/***********************************************************************
+ *              CadUnitsFormat
+ ***********************************************************************
+ * SYNOPSIS:    Write a real size as text, for example "-12.50".
+ * PARAMETERS:  textP - buffer, CAD_NUMBER_LENGTH characters
+ *              real, decimals - size, see cadunits.goh
+ *              separator - decimal separator
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadUnitsFormat(TCHAR *textP, sdword real, word decimals, word separator)
+{
+    TCHAR digits[CAD_NUMBER_LENGTH];
+    dword rest = (real < 0) ? -real : real;
+    word count = 0;
+
+    if (real < 0) {
+        *textP++ = '-';
+    }
+    if (decimals & CUF_FRACTION) {
+        UnitsFormatFraction(textP, rest, decimals);
+        return;
+    }
+
+    /* The lowest digit first */
+    do {
+        if (decimals && count == decimals) {
+            digits[count++] = (TCHAR) separator;
+        }
+        digits[count++] = (TCHAR) ('0' + (word) (rest % 10));
+        rest /= 10;
+    } while (rest || (decimals && count < decimals + 2));
+
+    while (count) {
+        *textP++ = digits[--count];
+    }
+    *textP = 0;
+}

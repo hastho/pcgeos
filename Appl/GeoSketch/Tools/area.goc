@@ -1,0 +1,409 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Tools/area.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Make Area: the selected lines and arcs are the outline of a new object
+ *      that has a color or a pattern, but no line. It is a spline of the
+ *      library, thus Area Color and Pattern and other programs can change it.
+ *      An outline in another one is a hole.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/strings.goh"
+@include <Objects/splineC.goh>
+
+/* Limits of the blocks for the curves (64 KB) and of a spline (0xcdb) */
+#define AREA_MAX_CURVES         800
+#define AREA_MAX_POINTS         3290
+
+/* Ends with this distance are connected: 1/16 point */
+#define AREA_GAP                0x1000L
+
+typedef struct {
+    CadCurve        AC_curve;
+    PointDWFixed    AC_ends[2];
+} AreaCurve;
+
+/* State of the command */
+typedef struct {
+    optr            AO_curves;          /* chunk array of AreaCurve */
+    optr            AO_points;          /* chunk array of PointWWFixed */
+    Boolean         AO_hasArcs;         /* all parts are Bezier curves */
+    Boolean         AO_isFull;
+    PointDWFixed    AO_origin;
+    PointDWFixed    AO_last;            /* the last point */
+} AreaOutline;
+
+/***********************************************************************
+ *              AreaCreateArray
+ ***********************************************************************
+ * SYNOPSIS:    Make an empty chunk array in its own block.
+ * PARAMETERS:  size - of an element
+ * RETURN:      array, its block is not locked
+ ***********************************************************************/
+static optr _pascal
+AreaCreateArray(word size)
+{
+    MemHandle memH = MemAllocLMem(LMEM_TYPE_GENERAL, 0);
+    optr arrayO;
+
+    MemLock(memH);
+    arrayO = ConstructOptr(memH,
+                           OptrToChunk(ChunkArrayCreate(memH, size, 0, 0)));
+    MemUnlock(memH);
+    return arrayO;
+}
+
+/***********************************************************************
+ *              AreaCallback
+ ***********************************************************************
+ * SYNOPSIS:    Callback of CadObjProcessSelected: get the curves of an object.
+ * PARAMETERS:  see objgeom.goh, dataP - AreaOutline
+ * RETURN:      TRUE: stop, there are too many
+ ***********************************************************************/
+static Boolean _pascal
+AreaCallback(optr objO, CadObjGroup *groupP, void *dataP)
+{
+    AreaOutline *outlineP = dataP;
+    CadCurve curves[CAD_OBJECT_CURVES];
+    AreaCurve *elementP;
+    word count = CadObjGetCurves(objO, groupP, curves);
+    word i;
+
+    MemLock(OptrToHandle(outlineP->AO_curves));
+    if (ChunkArrayGetCount(outlineP->AO_curves) + count > AREA_MAX_CURVES) {
+        outlineP->AO_isFull = TRUE;
+        count = 0;
+    }
+    for (i = 0; i < count; i++) {
+        elementP = ChunkArrayAppend(outlineP->AO_curves, 0);
+        elementP->AC_curve = curves[i];
+        CadCurveGetPoint(&curves[i], 0, &elementP->AC_ends[0]);
+        CadCurveGetPoint(&curves[i], curves[i].CCV_length,
+                         &elementP->AC_ends[1]);
+        if (curves[i].CCV_isCircle) {
+            outlineP->AO_hasArcs = TRUE;
+        }
+    }
+    MemUnlock(OptrToHandle(outlineP->AO_curves));
+    return outlineP->AO_isFull;
+}
+
+/***********************************************************************
+ *              AreaAddPoint
+ ***********************************************************************
+ * SYNOPSIS:    Add a point to the spline.
+ * PARAMETERS:  outlineP - state
+ *              pointP - point
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+AreaAddPoint(AreaOutline *outlineP, PointDWFixed *pointP)
+{
+    PointWWFixed *elementP;
+    CadVector way;
+
+    CadGeomGetVector(&outlineP->AO_origin, pointP, &way);
+    MemLock(OptrToHandle(outlineP->AO_points));
+    if (ChunkArrayGetCount(outlineP->AO_points) >= AREA_MAX_POINTS) {
+        outlineP->AO_isFull = TRUE;
+    } else {
+        elementP = ChunkArrayAppend(outlineP->AO_points, 0);
+        CadFixedToDWord(elementP->PF_x) = way.CV_x;
+        CadFixedToDWord(elementP->PF_y) = way.CV_y;
+    }
+    MemUnlock(OptrToHandle(outlineP->AO_points));
+}
+
+/***********************************************************************
+ *              AreaAddLine
+ ***********************************************************************
+ * SYNOPSIS:    Add a line from the last point.
+ * PARAMETERS:  outlineP - state
+ *              endP - end of the line
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+AreaAddLine(AreaOutline *outlineP, PointDWFixed *endP)
+{
+    PointDWFixed control;
+    CadVector way;
+
+    if (outlineP->AO_hasArcs) {
+        /* As a Bezier curve: the control points are on the line */
+        CadGeomGetVector(&outlineP->AO_last, endP, &way);
+        way.CV_x /= 3;
+        way.CV_y /= 3;
+        CadGeomAddVector(&outlineP->AO_last, &way, &control);
+        AreaAddPoint(outlineP, &control);
+        CadGeomAddVector(&control, &way, &control);
+        AreaAddPoint(outlineP, &control);
+    }
+    AreaAddPoint(outlineP, endP);
+    outlineP->AO_last = *endP;
+}
+
+/***********************************************************************
+ *              AreaAddArc
+ ***********************************************************************
+ * SYNOPSIS:    Add an arc from the last point as Bezier curves of at most 90
+ *              degrees. The largest error is 1/3600 of the radius.
+ * PARAMETERS:  outlineP - state
+ *              arcP - arc
+ *              isBack - TRUE: from its end to its start
+ * RETURN:      void
+ * STRATEGY:    The control points are on the tangents, in the distance
+ *              4/3 * tan(part / 4) * radius.
+ ***********************************************************************/
+static void _pascal
+AreaAddArc(AreaOutline *outlineP, CadCurve *arcP, Boolean isBack)
+{
+    word parts = (word) ((arcP->CCV_length - 1) / (90 * CAD_DEGREE)) + 1;
+    sdword position;
+    sdword angle;
+    sdword distance;
+    PointDWFixed point;
+    PointDWFixed control;
+    CadVector unit;
+    CadVector tangent;
+    word i;
+    word end;
+
+    CadPointGetDirection(arcP->CCV_length / parts / 4, &unit);
+    distance = CadMulDiv(arcP->CCV_radius, -unit.CV_y, unit.CV_x);
+    distance = CadMulDiv(distance, 4, 3);
+    if (isBack) {
+        distance = -distance;
+    }
+    for (i = 0; i < parts; i++) {
+        for (end = 0; end < 2; end++) {
+            position = CadMulDiv(arcP->CCV_length,
+                                 isBack ? parts - i - end : i + end, parts);
+            CadCurveGetPoint(arcP, position, &point);
+            angle = arcP->CCV_start + position;
+            if (angle >= CAD_FULL_TURN) {
+                angle -= CAD_FULL_TURN;
+            }
+            CadPointGetDirection(angle, &unit);
+            tangent.CV_x = unit.CV_y;   /* counterclockwise */
+            tangent.CV_y = -unit.CV_x;
+            CadGeomGoAlong(&point, &tangent, end ? -distance : distance,
+                           &control);
+            AreaAddPoint(outlineP, &control);
+        }
+        AreaAddPoint(outlineP, &point);
+    }
+    outlineP->AO_last = point;
+}
+
+/***********************************************************************
+ *              AreaIsSame
+ ***********************************************************************
+ * SYNOPSIS:    Check if two ends are connected.
+ * PARAMETERS:  aP, bP - points
+ * RETURN:      TRUE if they are
+ ***********************************************************************/
+static Boolean _pascal
+AreaIsSame(PointDWFixed *aP, PointDWFixed *bP)
+{
+    CadVector way;
+
+    /* Most points are far away: do not calculate more for them */
+    if ((dword) (aP->PDF_x.DWF_int - bP->PDF_x.DWF_int + 1) > 2) {
+        return FALSE;
+    }
+    CadGeomGetVector(aP, bP, &way);
+    return CadAbs(way.CV_x) <= AREA_GAP && CadAbs(way.CV_y) <= AREA_GAP;
+}
+
+/***********************************************************************
+ *              AreaGetNext
+ ***********************************************************************
+ * SYNOPSIS:    Find a curve that starts or ends at the last point, and move it
+ *              to the place of the first free curve.
+ * PARAMETERS:  outlineP - state
+ *              first - index of the first free curve
+ *              any - TRUE: use the first free curve, a new outline starts
+ *              curveP - result
+ *              endP - result, 1: the end of the curve is at the last point
+ * RETURN:      FALSE: there is none
+ ***********************************************************************/
+static Boolean _pascal
+AreaGetNext(AreaOutline *outlineP, word first, Boolean any, AreaCurve *curveP,
+            word *endP)
+{
+    AreaCurve *firstP;
+    AreaCurve *elementP;
+    Boolean found = FALSE;
+    word count;
+    word size;
+
+    MemLock(OptrToHandle(outlineP->AO_curves));
+    count = ChunkArrayGetCount(outlineP->AO_curves) - first;
+    if (count) {
+        firstP = ChunkArrayElementToPtr(outlineP->AO_curves, first, &size);
+        for (elementP = firstP; count && !found; count--, elementP++) {
+            for (*endP = 0; *endP < 2 && !found; (*endP)++) {
+                found = any || AreaIsSame(&elementP->AC_ends[*endP],
+                                          &outlineP->AO_last);
+            }
+        }
+    }
+    if (found) {
+        elementP--;                     /* the loops went one step more */
+        (*endP)--;
+        *curveP = *elementP;
+        *elementP = *firstP;
+        *firstP = *curveP;
+    }
+    MemUnlock(OptrToHandle(outlineP->AO_curves));
+    return found;
+}
+
+/***********************************************************************
+ *              AreaTrace
+ ***********************************************************************
+ * SYNOPSIS:    Connect the curves to closed outlines and make the points of
+ *              the spline.
+ * PARAMETERS:  outlineP - state with the curves
+ * RETURN:      FALSE if an outline is not closed
+ * STRATEGY:    A spline has only one outline. Go to each other outline and
+ *              back on the same way. This has no area, and the library fills
+ *              with the odd-even rule, thus an inner outline is a hole.
+ ***********************************************************************/
+static Boolean _pascal
+AreaTrace(AreaOutline *outlineP)
+{
+    AreaCurve curve;
+    PointDWFixed start;
+    Boolean isNew;
+    word i = 0;
+    word end;
+
+    while (AreaGetNext(outlineP, i, TRUE, &curve, &end)) {
+        start = curve.AC_ends[0];
+        if (!i) {
+            outlineP->AO_origin = start;
+            outlineP->AO_last = start;
+            AreaAddPoint(outlineP, &start);
+        } else {
+            AreaAddLine(outlineP, &start);
+        }
+        isNew = TRUE;
+        while (isNew || !AreaIsSame(&outlineP->AO_last, &start)) {
+            if (!isNew && !AreaGetNext(outlineP, i, FALSE, &curve, &end)) {
+                return FALSE;
+            }
+            isNew = FALSE;
+            if (curve.AC_curve.CCV_isCircle) {
+                AreaAddArc(outlineP, &curve.AC_curve, end);
+            } else {
+                AreaAddLine(outlineP, &curve.AC_ends[1 - end]);
+            }
+            i++;
+        }
+        if (!AreaIsSame(&start, &outlineP->AO_origin)) {
+            AreaAddLine(outlineP, &outlineP->AO_origin);
+        }
+    }
+    return i > 0;
+}
+
+/***********************************************************************
+ *              AreaMakeObject
+ ***********************************************************************
+ * SYNOPSIS:    Make the object and put it behind all others.
+ * PARAMETERS:  outlineP - state with the points
+ * RETURN:      object
+ ***********************************************************************/
+static optr _pascal
+AreaMakeObject(AreaOutline *outlineP)
+{
+    GrObjInitializeData data;
+    SplineSetPointParams params;
+    GraphicPattern pattern;
+    CadLayerSheet sheet;
+    optr objO;
+    optr splineO;
+    word token;
+    word size;
+
+    data.GOID_position = outlineP->AO_origin;
+    CadFixedToDWord(data.GOID_width) = MakeWWFixed(1);
+    CadFixedToDWord(data.GOID_height) = MakeWWFixed(1);
+    objO = CadDrawStartObject((ClassStruct *) &SplineGuardianClass, &data,
+                              TRUE);
+
+    /* The spline calculates its size, and the guardian follows */
+    splineO = @call objO::MSG_GOVG_GET_VIS_WARD_OD();
+    MemLock(OptrToHandle(outlineP->AO_points));
+    params.SSPP_points = ChunkArrayElementToPtr(outlineP->AO_points, 0, &size);
+    params.SSPP_numPoints = ChunkArrayGetCount(outlineP->AO_points);
+    params.SSPP_flags = SSPT_WWFIXED;
+    if (outlineP->AO_hasArcs) {
+        params.SSPP_flags |= SSPF_HAS_CONTROLS;
+    }
+    @call splineO::MSG_SPLINE_SET_POINTS(params);
+    MemUnlock(OptrToHandle(outlineP->AO_points));
+    @call splineO::MSG_SPLINE_CLOSE_CURVE();
+
+    /* New shapes have no area at first. This one must have something. */
+    CadBodyGetSheet(global.body, &sheet);
+    token = @call objO::MSG_GO_GET_GROBJ_AREA_TOKEN();
+    if (!CadLayerHasArea(&sheet, token)) {
+        pattern.HP_type = PT_SYSTEM_HATCH;
+        pattern.HP_data = SH_45_DEGREE;
+        @call objO::MSG_GO_SET_AREA_PATTERN(pattern);
+        @call objO::MSG_GO_SET_AREA_MASK(SDM_100);
+    }
+    @call objO::MSG_GO_SET_LINE_MASK(SDM_0);
+
+    @call process::MSG_GEN_PROCESS_UNDO_ACCEPT_ACTIONS();
+    @call objO::MSG_GO_NOTIFY_GROBJ_VALID();
+    @call global.body::MSG_GB_ADD_GROBJ_THEN_DRAW(objO,
+        GOBAGOR_FIRST | GOBAGOF_DRAW_LIST_POSITION);
+    return objO;
+}
+
+/***********************************************************************
+ *              CadAreaMake
+ ***********************************************************************
+ * SYNOPSIS:    Make an area from the selected lines and arcs. It is selected
+ *              then, thus the user can give it another color or pattern.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadAreaMake(void)
+{
+    AreaOutline outline;
+    optr objO;
+
+    memset(&outline, 0, sizeof(outline));
+    outline.AO_curves = AreaCreateArray(sizeof(AreaCurve));
+    outline.AO_points = AreaCreateArray(sizeof(PointWWFixed));
+    CadObjProcessSelected(global.body, &outline, AreaCallback);
+    if (!outline.AO_isFull && !AreaTrace(&outline)) {
+        CadToolShowMessage(@AreaOpenError);
+    } else if (outline.AO_isFull) {
+        CadToolShowMessage(@AreaLargeError);
+    } else {
+        CadToolStartChange(CTC_MAKE_AREA);
+        objO = AreaMakeObject(&outline);
+        CadToolEndChange();
+        @call global.body::MSG_GB_ADD_GROBJ_TO_SELECTION_LIST(objO, HUM_NOW);
+
+        /* ATTENTION: a selected spline sends its own state for the Edit menu,
+         * and then Copy and Select All are off. Send the state of the body. */
+        @call global.body::MSG_GB_UPDATE_UI_CONTROLLERS(GOUINT_SELECT);
+    }
+    MemFree(OptrToHandle(outline.AO_curves));
+    MemFree(OptrToHandle(outline.AO_points));
+}

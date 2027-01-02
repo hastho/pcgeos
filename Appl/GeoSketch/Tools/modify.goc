@@ -1,0 +1,615 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Tools/modify.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Commands that change or copy the selected objects. The library does
+ *      the work, with MSG_GO_MOVE, MSG_GO_TRANSFORM and
+ *      MSG_GB_CLONE_SELECTED_GROBJS. Here is only the matrix.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/appui.goh"
+@include "UI/strings.goh"
+
+/* Distance to measure the direction of an axis */
+#define MODIFY_AXIS             MakeWWFixed(100)
+
+/***********************************************************************
+ *              CadModifyGetFrame
+ ***********************************************************************
+ * SYNOPSIS:    Get the bounds of the selected objects.
+ * PARAMETERS:  frameP - result
+ * RETURN:      FALSE if no object is selected
+ ***********************************************************************/
+Boolean _pascal
+CadModifyGetFrame(RectDWord *frameP)
+{
+    RectDWFixed bounds;
+
+    if (!global.body || !@call global.body::MSG_GB_GET_NUM_SELECTED_GROBJS()) {
+        return FALSE;
+    }
+    @call global.body::MSG_GB_GET_DWF_BOUNDS_OF_SELECTED_GROBJS(&bounds);
+    frameP->RD_left = bounds.RDWF_left.DWF_int;
+    frameP->RD_top = bounds.RDWF_top.DWF_int;
+    frameP->RD_right = bounds.RDWF_right.DWF_int;
+    frameP->RD_bottom = bounds.RDWF_bottom.DWF_int;
+    return TRUE;
+}
+
+/***********************************************************************
+ *              ModifySetMatrix
+ ***********************************************************************
+ * SYNOPSIS:    Make the matrix for a turn with a scale factor around a point.
+ *              A point is a row vector: (x, y, 1) * matrix.
+ * PARAMETERS:  centerP - this point does not move
+ *              x, y - direction of the turned X axis with the scale factor,
+ *                     WWFixed
+ *              mirror - TRUE: also mirror, at the X axis and before the turn
+ *              matrixP - result
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ModifySetMatrix(PointDWFixed *centerP, sdword x, sdword y, Boolean mirror,
+                TransMatrix *matrixP)
+{
+    PointDWFixed *shiftP = (PointDWFixed *) &matrixP->TM_e31;
+    PointDWFixed zero;
+    PointDWFixed center;
+    GStateHandle gstateH;
+
+    memset(matrixP, 0, sizeof(TransMatrix));
+    CadFixedToDWord(matrixP->TM_e11) = x;
+    CadFixedToDWord(matrixP->TM_e12) = y;
+    CadFixedToDWord(matrixP->TM_e21) = mirror ? y : -y;
+    CadFixedToDWord(matrixP->TM_e22) = mirror ? -x : x;
+
+    /* The center stays in its place: shift = center - center * matrix.
+     * Use -center to get a sum from CadUnitsSubtract. */
+    memset(&zero, 0, sizeof(zero));
+    CadUnitsSubtract(&zero.PDF_x, &centerP->PDF_x, &center.PDF_x);
+    CadUnitsSubtract(&zero.PDF_y, &centerP->PDF_y, &center.PDF_y);
+    zero = center;
+    gstateH = GrCreateState(NullHandle);
+    GrSetTransform(gstateH, matrixP);
+    GrTransformDWFixed(gstateH, &center);
+    GrDestroyState(gstateH);
+    CadUnitsSubtract(&center.PDF_x, &zero.PDF_x, &shiftP->PDF_x);
+    CadUnitsSubtract(&center.PDF_y, &zero.PDF_y, &shiftP->PDF_y);
+}
+
+/***********************************************************************
+ *              ModifySetMirror
+ ***********************************************************************
+ * SYNOPSIS:    Make the matrix for a mirror.
+ * PARAMETERS:  pointP - point of the mirror line
+ *              unitP - direction of the mirror line
+ *              matrixP - result
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ModifySetMirror(PointDWFixed *pointP, CadVector *unitP, TransMatrix *matrixP)
+{
+    /* Twice the angle of the line:
+     * cosine = 1 - 2 * y * y, sine = 2 * x * y */
+    ModifySetMatrix(pointP, MakeWWFixed(1) -
+        CadMulDiv(CadMulDiv(unitP->CV_y, unitP->CV_y, CAD_UNIT_ONE),
+                  MakeWWFixed(2), CAD_UNIT_ONE),
+        CadMulDiv(CadMulDiv(unitP->CV_x, unitP->CV_y, CAD_UNIT_ONE),
+                  MakeWWFixed(2), CAD_UNIT_ONE),
+        TRUE, matrixP);
+}
+
+/***********************************************************************
+ *              ModifySetShift
+ ***********************************************************************
+ * SYNOPSIS:    Make the matrix for a move.
+ * PARAMETERS:  wayP - way of the move
+ *              matrixP - result
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ModifySetShift(CadVector *wayP, TransMatrix *matrixP)
+{
+    PointDWFixed *shiftP = (PointDWFixed *) &matrixP->TM_e31;
+
+    memset(matrixP, 0, sizeof(TransMatrix));
+    CadFixedToDWord(matrixP->TM_e11) = MakeWWFixed(1);
+    CadFixedToDWord(matrixP->TM_e22) = MakeWWFixed(1);
+    CadGeomAddVector(shiftP, wayP, shiftP);
+}
+
+/***********************************************************************
+ *              ModifyGetMatrix
+ ***********************************************************************
+ * SYNOPSIS:    Get the matrix for the points of the command and the pointer.
+ * PARAMETERS:  dataP - state of the command, one point or more
+ *              matrixP - result
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ModifyGetMatrix(CadToolData *dataP, TransMatrix *matrixP)
+{
+    PointDWFixed *startP = &dataP->CTD_points[0];
+    CadVector way;
+    CadVector first;
+    CadVector unit;
+    sdword length;
+
+    CadGeomGetVector(startP, &dataP->CTD_end, &way);
+    switch (dataP->CTD_command) {
+        case CTC_ROTATE:
+        case CTC_MIRROR:
+            if (!CadGeomGetUnit(&way, &unit)) {
+                unit.CV_x = CAD_UNIT_ONE;
+            }
+            if (dataP->CTD_command == CTC_ROTATE) {
+                ModifySetMatrix(startP,
+                    CadMulDiv(unit.CV_x, MakeWWFixed(1), CAD_UNIT_ONE),
+                    CadMulDiv(unit.CV_y, MakeWWFixed(1), CAD_UNIT_ONE),
+                    FALSE, matrixP);
+            } else {
+                ModifySetMirror(startP, &unit, matrixP);
+            }
+            break;
+
+        case CTC_SCALE:
+            length = MakeWWFixed(1);
+            if (dataP->CTD_count > 1) {
+                CadGeomGetVector(startP, &dataP->CTD_points[1], &first);
+                length = CadMulDiv(CadGeomGetLength(&way), MakeWWFixed(1),
+                                   CadGeomGetLength(&first));
+            }
+            ModifySetMatrix(startP, length, 0, FALSE, matrixP);
+            break;
+
+        default:
+            ModifySetShift(&way, matrixP);
+    }
+}
+
+/***********************************************************************
+ *              ModifyIsPossible
+ ***********************************************************************
+ * SYNOPSIS:    Check if a part of the objects will be on the page. Objects
+ *              outside of it are not visible, and they are hard to find.
+ * PARAMETERS:  frameP - bounds of the objects
+ *              matrixP - matrix
+ * RETURN:      TRUE if it is possible
+ ***********************************************************************/
+static Boolean _pascal
+ModifyIsPossible(RectDWord *frameP, TransMatrix *matrixP)
+{
+    RectDWord page;
+    RectDWord bounds;
+    PointDWFixed corner;
+    GStateHandle gstateH;
+    sdword x;
+    sdword y;
+    word i;
+
+    gstateH = GrCreateState(NullHandle);
+    GrSetTransform(gstateH, matrixP);
+    for (i = 0; i < 4; i++) {
+        memset(&corner, 0, sizeof(corner));
+        corner.PDF_x.DWF_int = (i & 1) ? frameP->RD_right : frameP->RD_left;
+        corner.PDF_y.DWF_int = (i & 2) ? frameP->RD_bottom : frameP->RD_top;
+        GrTransformDWFixed(gstateH, &corner);
+        x = corner.PDF_x.DWF_int;
+        y = corner.PDF_y.DWF_int;
+        if (!i) {
+            bounds.RD_left = bounds.RD_right = x;
+            bounds.RD_top = bounds.RD_bottom = y;
+        }
+        bounds.RD_left = min(bounds.RD_left, x);
+        bounds.RD_right = max(bounds.RD_right, x);
+        bounds.RD_top = min(bounds.RD_top, y);
+        bounds.RD_bottom = max(bounds.RD_bottom, y);
+    }
+    GrDestroyState(gstateH);
+
+    @call global.body::MSG_GB_GET_BOUNDS(&page);
+    return bounds.RD_left < page.RD_right && bounds.RD_right >= page.RD_left &&
+           bounds.RD_top < page.RD_bottom && bounds.RD_bottom >= page.RD_top;
+}
+
+/***********************************************************************
+ *              CadModifyDrawFrame
+ ***********************************************************************
+ * SYNOPSIS:    Draw a frame where the objects will be. Drawing all objects for
+ *              each mouse event would be too slow on old hardware.
+ * PARAMETERS:  gstateH - gstate with the attributes of the rubber band
+ *              dataP - state of the command
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadModifyDrawFrame(GStateHandle gstateH, CadToolData *dataP)
+{
+    TransMatrix matrix;
+
+    ModifyGetMatrix(dataP, &matrix);
+    GrSaveState(gstateH);
+    GrApplyTransform(gstateH, &matrix);
+    GrObjDraw32BitRect(&dataP->CTD_frame, gstateH);
+    GrRestoreState(gstateH);
+}
+
+/***********************************************************************
+ *              ModifyApplyMatrix
+ ***********************************************************************
+ * SYNOPSIS:    Move or transform all selected objects.
+ * PARAMETERS:  matrixP - matrix
+ *              moveOnly - TRUE: use only the shift of the matrix
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ModifyApplyMatrix(TransMatrix *matrixP, Boolean moveOnly)
+{
+    EventHandle eventH;
+
+    if (moveOnly) {
+        eventH = @record GrObjClass::MSG_GO_MOVE(
+            (PointDWFixed *) &matrixP->TM_e31);
+    } else {
+        eventH = @record GrObjClass::MSG_GO_TRANSFORM(matrixP);
+    }
+    @call global.body::MSG_GB_SEND_CLASSED_EVENT_TO_SELECTED_GROBJS(eventH);
+}
+
+/***********************************************************************
+ *              ModifyGetAxis
+ ***********************************************************************
+ * SYNOPSIS:    Get the direction of an axis of an object.
+ * PARAMETERS:  objO - locked object
+ *              groupP - its group. NULL: the direction in the group
+ *              isY - TRUE for the Y axis
+ *              unitP - result
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ModifyGetAxis(optr objO, CadObjGroup *groupP, Boolean isY, CadVector *unitP)
+{
+    PointDWFixed center;
+    PointDWFixed point;
+    CadVector way;
+
+    CadObjGetPoint(objO, groupP, 0, 0, &center);
+    CadObjGetPoint(objO, groupP, isY ? 0 : MODIFY_AXIS, isY ? MODIFY_AXIS : 0,
+                   &point);
+    CadGeomGetVector(&center, &point, &way);
+    CadGeomGetUnit(&way, unitP);
+}
+
+/***********************************************************************
+ *              ModifyTurnText
+ ***********************************************************************
+ * SYNOPSIS:    Callback for CadObjProcessSelected after a mirror: make a text
+ *              readable again. Mirror it at its own center line.
+ * PARAMETERS:  see objgeom.goh
+ * RETURN:      FALSE to continue
+ ***********************************************************************/
+static Boolean _pascal
+ModifyTurnText(optr objO, CadObjGroup *groupP, void *dataP)
+{
+    PointDWFixed center;
+    TransMatrix matrix;
+    CadVector xAxis;
+    CadVector yAxis;
+    Boolean reverse;
+
+    (void) dataP;
+    if (!ObjIsObjectInClass(objO, (ClassStruct *) &TextGuardianClass)) {
+        return FALSE;
+    }
+    ModifyGetAxis(objO, groupP, FALSE, &xAxis);
+    ModifyGetAxis(objO, groupP, TRUE, &yAxis);
+    if (CadGeomGetCross(&xAxis, &yAxis) > 0) {
+        return FALSE;
+    }
+
+    /* Read from the left, or from the bottom, as in CadDrawText */
+    reverse = xAxis.CV_x < -CAD_UNIT_ONE / 1000 ||
+              (xAxis.CV_x < CAD_UNIT_ONE / 1000 && xAxis.CV_y > 0);
+
+    /* The message uses the coordinates of the group */
+    ModifyGetAxis(objO, NULL, reverse, &xAxis);
+    CadObjGetPoint(objO, NULL, 0, 0, &center);
+    ModifySetMirror(&center, &xAxis, &matrix);
+    @call objO::MSG_GO_TRANSFORM(&matrix);
+    return FALSE;
+}
+
+/***********************************************************************
+ *              CadModifyGetSelection
+ ***********************************************************************
+ * SYNOPSIS:    Get a copy of the selection list.
+ * PARAMETERS:  countP - result: number of objects
+ * RETURN:      block with the optrs, or NullHandle: no selection or no memory
+ ***********************************************************************/
+MemHandle _pascal
+CadModifyGetSelection(word *countP)
+{
+    GrObjBodyInstance *bodyP;
+    optr arrayO;
+    optr *objectsP;
+    MemHandle listH = NullHandle;
+    word size;
+    word i;
+
+    ObjLockObjBlock(OptrToHandle(global.body));
+    bodyP = ObjDerefVis(global.body);
+    arrayO = bodyP->GBI_selectionArray;
+    MemUnlock(OptrToHandle(global.body));
+
+    MemLock(OptrToHandle(arrayO));
+    *countP = ChunkArrayGetCount(arrayO);
+    if (*countP) {                      /* MemAlloc must not get 0 */
+        listH = MemAlloc(*countP * sizeof(optr), HF_SWAPABLE, HAF_LOCK);
+    }
+    if (listH) {
+        objectsP = MemDeref(listH);
+        for (i = 0; i < *countP; i++) {
+            objectsP[i] = *(optr *) ChunkArrayElementToPtr(arrayO, i, &size);
+        }
+        MemUnlock(listH);
+    }
+    MemUnlock(OptrToHandle(arrayO));
+    return listH;
+}
+
+/***********************************************************************
+ *              ModifySelect
+ ***********************************************************************
+ * SYNOPSIS:    Select the objects of a list and nothing else.
+ * PARAMETERS:  listH - from CadModifyGetSelection
+ *              count - number of objects
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ModifySelect(MemHandle listH, word count)
+{
+    optr bodyO = global.body;
+    optr *objectsP = MemLock(listH);
+    word i;
+
+    @call bodyO::MSG_GB_REMOVE_ALL_GROBJS_FROM_SELECTION_LIST();
+    for (i = 0; i < count; i++) {
+        @call bodyO::MSG_GB_ADD_GROBJ_TO_SELECTION_LIST(objectsP[i],
+                                                        HUM_MANUAL);
+    }
+    MemUnlock(listH);
+}
+
+/***********************************************************************
+ *              ModifyGetRingMatrix
+ ***********************************************************************
+ * SYNOPSIS:    Get the matrix of one copy of a ring array.
+ * PARAMETERS:  dataP - state of the command, the first point is the center
+ *              number - number of the copy, 0 is the original
+ *              count - number of objects with the original
+ *              turn - TRUE: the copies also turn
+ *              matrixP - result
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ModifyGetRingMatrix(CadToolData *dataP, word number, word count, Boolean turn,
+                    TransMatrix *matrixP)
+{
+    sdword angle = @call CadRingAngleValue::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    PointDWFixed middle;
+    PointDWFixed turned;
+    CadVector unit;
+    CadVector way;
+    GStateHandle gstateH;
+
+    /* A full ring has no copy at its end. Angles are in 1/10000 degree. */
+    angle = CadMulDiv(angle * 10000, number,
+                      (angle % 360) ? count - 1 : count);
+    CadPointGetDirection(angle, &unit);
+    ModifySetMatrix(&dataP->CTD_points[0],
+                    CadMulDiv(unit.CV_x, MakeWWFixed(1), CAD_UNIT_ONE),
+                    CadMulDiv(unit.CV_y, MakeWWFixed(1), CAD_UNIT_ONE),
+                    FALSE, matrixP);
+    if (!turn) {
+        /* Only the middle of all objects goes around the center */
+        memset(&middle, 0, sizeof(middle));
+        middle.PDF_x.DWF_int = (dataP->CTD_frame.RD_left +
+                                dataP->CTD_frame.RD_right) / 2;
+        middle.PDF_y.DWF_int = (dataP->CTD_frame.RD_top +
+                                dataP->CTD_frame.RD_bottom) / 2;
+        turned = middle;
+        gstateH = GrCreateState(NullHandle);
+        GrSetTransform(gstateH, matrixP);
+        GrTransformDWFixed(gstateH, &turned);
+        GrDestroyState(gstateH);
+        CadGeomGetVector(&middle, &turned, &way);
+        ModifySetShift(&way, matrixP);
+    }
+}
+
+/***********************************************************************
+ *              ModifyMakeArray
+ ***********************************************************************
+ * SYNOPSIS:    Make a box array or a ring array.
+ * PARAMETERS:  dataP - state of the command
+ * RETURN:      void
+ * STRATEGY:    Each copy is a clone of the originals. Clones of clones would
+ *              add the small errors of each step.
+ ***********************************************************************/
+static void _pascal
+ModifyMakeArray(CadToolData *dataP)
+{
+    Boolean ring = (dataP->CTD_command == CTC_RING_ARRAY);
+    Boolean turn;
+    TransMatrix matrix;
+    CadVector step;
+    CadVector way;
+    MemHandle listH;
+    word selected;
+    word columns;
+    word count;
+    word i;
+    word pass;
+
+    if (ring) {
+        count = @call CadRingCountValue::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+        turn = @call CadRingOptions::MSG_GEN_BOOLEAN_GROUP_IS_BOOLEAN_SELECTED(
+            CAD_RING_TURN);
+    } else {
+        columns = @call CadColumnsValue::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+        count = columns *
+                @call CadRowsValue::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+        CadGeomGetVector(&dataP->CTD_points[0], &dataP->CTD_points[1], &step);
+    }
+    listH = CadModifyGetSelection(&selected);
+    if (!listH) {
+        return;
+    }
+
+    /* The first pass only checks. Number 0 is the original. */
+    for (pass = 0; pass < 2; pass++) {
+        for (i = 1; i < count; i++) {
+            if (ring) {
+                ModifyGetRingMatrix(dataP, i, count, turn, &matrix);
+            } else {
+                way.CV_x = step.CV_x * (i % columns);
+                way.CV_y = step.CV_y * (i / columns);
+                ModifySetShift(&way, &matrix);
+            }
+            if (pass) {
+                ModifySelect(listH, selected);
+                @call global.body::MSG_GB_CLONE_SELECTED_GROBJS();
+                ModifyApplyMatrix(&matrix, !ring || !turn);
+            } else if (!ModifyIsPossible(&dataP->CTD_frame, &matrix)) {
+                MemFree(listH);
+                CadToolShowMessage(@MoveOutsideError);
+                return;
+            }
+        }
+        if (!pass) {
+            CadToolStartChange(dataP->CTD_command);
+        }
+    }
+    CadToolEndChange();
+    MemFree(listH);
+}
+
+/***********************************************************************
+ *              CadModifyComplete
+ ***********************************************************************
+ * SYNOPSIS:    All points are known. Change or copy the selected objects.
+ * PARAMETERS:  dataP - state of the command
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadModifyComplete(CadToolData *dataP)
+{
+    TransMatrix matrix;
+
+    /* The selection can be different now, for example after Delete */
+    if (!CadModifyGetFrame(&dataP->CTD_frame)) {
+        return;
+    }
+    if (dataP->CTD_command == CTC_BOX_ARRAY ||
+        dataP->CTD_command == CTC_RING_ARRAY) {
+        ModifyMakeArray(dataP);
+        return;
+    }
+
+    dataP->CTD_end = dataP->CTD_points[dataP->CTD_count - 1];
+    ModifyGetMatrix(dataP, &matrix);
+    if (!ModifyIsPossible(&dataP->CTD_frame, &matrix)) {
+        CadToolShowMessage(@MoveOutsideError);
+        return;
+    }
+
+    CadToolStartChange(dataP->CTD_command);
+
+    /* ATTENTION: do not use MSG_GB_CUSTOM_DUPLICATE_SELECTED_GROBJS, it has no
+     * undo. The clones are in the same place and are selected. */
+    if (dataP->CTD_command == CTC_COPY || dataP->CTD_command == CTC_MIRROR) {
+        @call global.body::MSG_GB_CLONE_SELECTED_GROBJS();
+    }
+    ModifyApplyMatrix(&matrix, dataP->CTD_command == CTC_MOVE ||
+                               dataP->CTD_command == CTC_COPY);
+    if (dataP->CTD_command == CTC_MIRROR) {
+        CadObjProcessSelected(global.body, NULL, ModifyTurnText);
+    }
+    CadToolEndChange();
+}
+
+/***********************************************************************
+ *              CadModifyPaste
+ ***********************************************************************
+ * SYNOPSIS:    Paste objects at a point. From the clipboard, the library pastes
+ *              at the last point of interest if it is visible, or else in the
+ *              middle of the window. Thus, set this point and then correct
+ *              the position. The new objects stay selected.
+ * PARAMETERS:  command - CTC_PASTE: center at the point
+ *                        CTC_PART: with the options of the dialog
+ *              pointP - point
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadModifyPaste(CadCommand command, PointDWFixed *pointP)
+{
+    ClipboardQueryArgs query;
+    GrObjBodyInstance *bodyP;
+    PointDWFixed place;
+    RectDWFixed frame;
+    TransMatrix matrix;
+    CadVector way;
+    sdword factor;
+
+    if (command == CTC_PART) {
+        if (!CadPartMakeItem()) {
+            return;
+        }
+        CadToolStartChange(command);
+        @call global.body::MSG_GB_QUICK_PASTE(pointP);
+        CadPartRemoveItem();
+    } else {
+        ClipboardQueryItem(TIF_NORMAL, &query);
+        ClipboardDoneWithItem(query.CQA_header);
+        if (!query.CQA_numFormats) {
+            CadToolShowMessage(@PasteEmptyError);
+            return;
+        }
+        CadToolStartChange(command);
+        ObjLockObjBlock(OptrToHandle(global.body));
+        bodyP = ObjDerefVis(global.body);
+        bodyP->GBI_interestingPoint = *pointP;
+        MemUnlock(OptrToHandle(global.body));
+        @call global.body::MSG_META_CLIPBOARD_PASTE();
+    }
+
+    if (@call global.body::MSG_GB_GET_NUM_SELECTED_GROBJS()) {
+        @call global.body::MSG_GB_GET_CENTER_OF_SELECTED_GROBJS(&place);
+        if (command == CTC_PART) {
+            factor = CadPartGetFactor();
+            if (factor != MakeWWFixed(1)) {
+                ModifySetMatrix(&place, factor, 0, FALSE, &matrix);
+                ModifyApplyMatrix(&matrix, FALSE);
+            }
+            if (CadObjGetSelectedBounds(global.body, &frame)) {
+                CadPartGetPoint(&frame, &place);
+            }
+        }
+        CadGeomGetVector(&place, pointP, &way);
+        if (way.CV_x || way.CV_y) {
+            matrix.TM_e31.DWF_int = way.CV_x >> 16;
+            matrix.TM_e31.DWF_frac = (word) way.CV_x;
+            matrix.TM_e32.DWF_int = way.CV_y >> 16;
+            matrix.TM_e32.DWF_frac = (word) way.CV_y;
+            ModifyApplyMatrix(&matrix, TRUE);
+        }
+    }
+    @call process::MSG_GEN_PROCESS_UNDO_END_CHAIN(TRUE);
+}

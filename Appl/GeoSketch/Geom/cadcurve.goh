@@ -1,0 +1,79 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Geom/cadcurve.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      A line or a part of a circle, for the commands that cut objects:
+ *      Trim, Extend, Break, Fillet, Chamfer and Offset. No GEOS calls, see
+ *      Tests/geom.sh.
+ *
+ *      A position is the way on the curve from its start: WWFixed points on a
+ *      line, and 1/10000 degree counterclockwise on a circle.
+ *
+ ***********************************************************************/
+
+#ifndef _CADCURVE_GOH_
+#define _CADCURVE_GOH_
+
+#define CAD_DEGREE              10000L
+#define CAD_FULL_TURN           3600000L    /* 360 degrees */
+
+typedef struct {
+    Boolean         CCV_isCircle;
+    PointDWFixed    CCV_point;          /* start of a line, or the center */
+    CadVector       CCV_unit;           /* line: direction */
+    sdword          CCV_radius;         /* circle: WWFixed */
+    sdword          CCV_start;          /* circle: angle of the start */
+    sdword          CCV_length;         /* position of the end */
+} CadCurve;
+
+extern void _pascal CadCurveSetLine(CadCurve *curveP, PointDWFixed *startP,
+                                    PointDWFixed *endP);
+extern void _pascal CadCurveSetCircle(CadCurve *curveP, PointDWFixed *centerP,
+                                      sdword radius, sdword start,
+                                      sdword length);
+
+/* Get the point of a position, and the position that is nearest to a point.
+ * Both do not stop at the ends. On a circle it is 0 to CAD_FULL_TURN - 1. */
+extern void _pascal CadCurveGetPoint(CadCurve *curveP, sdword position,
+                                     PointDWFixed *pointP);
+extern sdword _pascal CadCurveGetPosition(CadCurve *curveP,
+                                          PointDWFixed *pointP);
+
+/* The difference of two positions that are the same for the user */
+extern sdword _pascal CadCurveGetTolerance(CadCurve *curveP);
+
+/* TRUE if a position is between the ends */
+extern Boolean _pascal CadCurveIsOn(CadCurve *curveP, sdword position);
+
+/* Get the distance of a point from the curve with its ends */
+extern sdword _pascal CadCurveGetDistance(CadCurve *curveP,
+                                          PointDWFixed *pointP);
+
+/* Get the intersections of two curves without ends. Returns their number. */
+extern word _pascal CadCurveIntersect(CadCurve *aP, CadCurve *bP,
+                                      PointDWFixed *pointsP);
+
+/* Get the points where the lines from a point touch a circle. Returns their
+ * number: 0 if the point is inside. */
+extern word _pascal CadCurveGetTangents(CadCurve *circleP,
+                                        PointDWFixed *fromP,
+                                        PointDWFixed *pointsP);
+
+/* Get the part between two positions. They can be outside of the curve. */
+extern void _pascal CadCurveCut(CadCurve *curveP, sdword from, sdword to,
+                                CadCurve *resultP);
+
+/* Get a parallel curve. distance - WWFixed, more than 0 is the right side of
+ * a line and the outer side of a circle. FALSE: the circle is too small. */
+extern Boolean _pascal CadCurveMakeParallel(CadCurve *curveP, sdword distance,
+                                            CadCurve *resultP);
+
+/* Get the signed distance for CadCurveMakeParallel */
+extern sdword _pascal CadCurveGetSide(CadCurve *curveP, PointDWFixed *pointP);
+
+#endif

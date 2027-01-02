@@ -1,0 +1,76 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Geom/objgeom.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Read the geometry of the objects of the library. The handlers of the
+ *      library for this are not in the C interface.
+ *
+ ***********************************************************************/
+
+#ifndef _OBJGEOM_GOH_
+#define _OBJGEOM_GOH_
+
+typedef enum {
+    COK_OTHER, COK_LINE, COK_RECT, COK_ELLIPSE, COK_ARC, COK_GROUP
+} CadObjectKind;
+
+extern CadObjectKind _pascal CadObjGetKind(optr objO);
+
+/* Position of a group: center and matrix, WWFixed. The positions of its objects
+ * start at the center. For a group in a group it has the sum of both. */
+typedef struct {
+    PointDWFixed    COG_center;
+    sdword          COG_e11;
+    sdword          COG_e12;
+    sdword          COG_e21;
+    sdword          COG_e22;
+} CadObjGroup;
+
+/* Get the document position of a point of the object. groupP - group of the
+ * object, or NULL. x, y - WWFixed from the center, before the matrix.
+ * ATTENTION: objO must be locked. */
+extern void _pascal CadObjGetPoint(optr objO, CadObjGroup *groupP, sdword x,
+                                   sdword y, PointDWFixed *pointP);
+
+/* Get half of the size, before the matrix. objO must be locked. */
+extern void _pascal CadObjGetHalfSize(optr objO, CadVector *halfP);
+
+/* Get the center of the circle of an arc, from the center of the object and
+ * before the matrix. objO must be locked. */
+extern void _pascal CadObjGetArcCenter(optr objO, CadVector *centerP);
+
+/* Get the curves of an object: 1 for a line, a circle and an arc of a circle,
+ * 4 for a rectangle. 0: the object has other curves or is not visible. */
+#define CAD_OBJECT_CURVES       4
+extern word _pascal CadObjGetCurves(optr objO, CadObjGroup *groupP,
+                                    CadCurve *curvesP);
+
+/* Call a routine for all objects of the drawing, from back to front. It must
+ * return FALSE to continue.
+ *      inGroups - TRUE: also for the objects in groups, but not for the groups
+ *                 and not for the objects of hidden groups
+ *      groupP - group of the object, or NULL */
+typedef Boolean _pascal CadObjectCallback(optr objO, CadObjGroup *groupP,
+                                          void *dataP);
+extern void _pascal CadObjProcessAll(optr bodyO, Boolean inGroups, void *dataP,
+                                     CadObjectCallback *callback);
+
+/* The same for the selected objects, always with the objects in groups */
+extern void _pascal CadObjProcessSelected(optr bodyO, void *dataP,
+                                          CadObjectCallback *callback);
+
+/* Get the bounds of the selected objects without the width of their lines. The
+ * bounds of the library include it. FALSE: nothing is selected. */
+extern Boolean _pascal CadObjGetSelectedBounds(optr bodyO,
+                                               RectDWFixed *boundsP);
+
+/* Get both end points of a line that is not in a group */
+extern void _pascal CadObjGetLine(optr lineO, PointDWFixed *startP,
+                                  PointDWFixed *endP);
+
+#endif

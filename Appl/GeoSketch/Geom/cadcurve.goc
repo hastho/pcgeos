@@ -1,0 +1,341 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Geom/cadcurve.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Lines and parts of circles, see cadcurve.goh.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+
+/***********************************************************************
+ *              CadCurveSetLine, CadCurveSetCircle
+ ***********************************************************************
+ * SYNOPSIS:    Make a curve.
+ * PARAMETERS:  see cadcurve.goh
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadCurveSetLine(CadCurve *curveP, PointDWFixed *startP, PointDWFixed *endP)
+{
+    CadVector way;
+
+    CadGeomGetVector(startP, endP, &way);
+    curveP->CCV_isCircle = FALSE;
+    curveP->CCV_point = *startP;
+    curveP->CCV_radius = 0;
+    curveP->CCV_start = 0;
+    curveP->CCV_length = CadGeomGetUnit(&way, &curveP->CCV_unit);
+}
+
+void _pascal
+CadCurveSetCircle(CadCurve *curveP, PointDWFixed *centerP, sdword radius,
+                  sdword start, sdword length)
+{
+    curveP->CCV_isCircle = TRUE;
+    curveP->CCV_point = *centerP;
+    curveP->CCV_unit.CV_x = 0;
+    curveP->CCV_unit.CV_y = 0;
+    curveP->CCV_radius = radius;
+    curveP->CCV_start = start;
+    curveP->CCV_length = length;
+}
+
+/***********************************************************************
+ *              CurveTurn
+ ***********************************************************************
+ * SYNOPSIS:    Bring an angle to the range of one turn.
+ * PARAMETERS:  angle - -CAD_FULL_TURN to less than 2 * CAD_FULL_TURN
+ * RETURN:      angle, 0 to CAD_FULL_TURN - 1
+ ***********************************************************************/
+static sdword _pascal
+CurveTurn(sdword angle)
+{
+    if (angle < 0) {
+        angle += CAD_FULL_TURN;
+    }
+    return (angle >= CAD_FULL_TURN) ? angle - CAD_FULL_TURN : angle;
+}
+
+/***********************************************************************
+ *              CadCurveGetPoint
+ ***********************************************************************
+ * SYNOPSIS:    Get the point of a position.
+ * PARAMETERS:  curveP, position, pointP - result
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadCurveGetPoint(CadCurve *curveP, sdword position, PointDWFixed *pointP)
+{
+    CadVector unit;
+
+    if (curveP->CCV_isCircle) {
+        CadPointGetDirection(CurveTurn(curveP->CCV_start + position), &unit);
+        CadGeomGoAlong(&curveP->CCV_point, &unit, curveP->CCV_radius, pointP);
+    } else {
+        CadGeomGoAlong(&curveP->CCV_point, &curveP->CCV_unit, position,
+                       pointP);
+    }
+}
+
+/***********************************************************************
+ *              CadCurveGetPosition
+ ***********************************************************************
+ * SYNOPSIS:    Get the position that is nearest to a point.
+ * PARAMETERS:  curveP, pointP
+ * RETURN:      position
+ ***********************************************************************/
+sdword _pascal
+CadCurveGetPosition(CadCurve *curveP, PointDWFixed *pointP)
+{
+    CadVector way;
+
+    CadGeomGetVector(&curveP->CCV_point, pointP, &way);
+    if (curveP->CCV_isCircle) {
+        return CurveTurn(CadGeomGetAngle(&way) - curveP->CCV_start);
+    }
+    return CadGeomGetDot(&way, &curveP->CCV_unit);
+}
+
+/***********************************************************************
+ *              CadCurveGetTolerance
+ ***********************************************************************
+ * SYNOPSIS:    Get the difference of two equal positions.
+ * PARAMETERS:  curveP
+ * RETURN:      tolerance
+ ***********************************************************************/
+sdword _pascal
+CadCurveGetTolerance(CadCurve *curveP)
+{
+    if (curveP->CCV_isCircle && curveP->CCV_radius) {
+        return CadMulDiv(CAD_SAME_DISTANCE, CAD_RADIAN, curveP->CCV_radius) + 2;
+    }
+    return CAD_SAME_DISTANCE;
+}
+
+/***********************************************************************
+ *              CadCurveIsOn
+ ***********************************************************************
+ * SYNOPSIS:    Test if a position is between the ends.
+ * PARAMETERS:  curveP, position
+ * RETURN:      TRUE if yes
+ ***********************************************************************/
+Boolean _pascal
+CadCurveIsOn(CadCurve *curveP, sdword position)
+{
+    sdword tolerance = CadCurveGetTolerance(curveP);
+
+    return (position >= -tolerance &&
+            position <= curveP->CCV_length + tolerance) ||
+           (curveP->CCV_isCircle && position >= CAD_FULL_TURN - tolerance);
+}
+
+/***********************************************************************
+ *              CadCurveGetDistance
+ ***********************************************************************
+ * SYNOPSIS:    Get the distance of a point from the curve.
+ * PARAMETERS:  curveP, pointP
+ * RETURN:      distance, WWFixed
+ ***********************************************************************/
+sdword _pascal
+CadCurveGetDistance(CadCurve *curveP, PointDWFixed *pointP)
+{
+    sdword position = CadCurveGetPosition(curveP, pointP);
+    sdword end = curveP->CCV_length;
+    PointDWFixed nearest;
+    CadVector way;
+
+    if (position > end) {
+        /* Use the nearer end. On a circle the start comes again. */
+        position = (curveP->CCV_isCircle &&
+                    position - end > CAD_FULL_TURN - position) ? 0 : end;
+    } else if (position < 0) {
+        position = 0;
+    }
+    CadCurveGetPoint(curveP, position, &nearest);
+    CadGeomGetVector(pointP, &nearest, &way);
+    return CadGeomGetLength(&way);
+}
+
+/***********************************************************************
+ *              CurveCutCircle
+ ***********************************************************************
+ * SYNOPSIS:    Get the intersections of a line with a circle.
+ * PARAMETERS:  footP - point of the line that is nearest to the center
+ *              unitP - direction of the line
+ *              distance - of the line from the center
+ *              radius - of the circle
+ *              pointsP - result
+ * RETURN:      number of points
+ ***********************************************************************/
+static word _pascal
+CurveCutCircle(PointDWFixed *footP, CadVector *unitP, sdword distance,
+               sdword radius, PointDWFixed *pointsP)
+{
+    sdword half;
+
+    if (distance < 0) {
+        distance = -distance;
+    }
+    if (distance > radius + CAD_SAME_DISTANCE) {
+        return 0;
+    }
+    half = CadGeomGetMean(radius - distance, radius + distance);
+    CadGeomGoAlong(footP, unitP, half, &pointsP[0]);
+    CadGeomGoAlong(footP, unitP, -half, &pointsP[1]);
+    return half ? 2 : 1;
+}
+
+/***********************************************************************
+ *              CadCurveIntersect
+ ***********************************************************************
+ * SYNOPSIS:    Get the intersections of two curves without ends.
+ * PARAMETERS:  aP, bP - curves
+ *              pointsP - result, space for two points
+ * RETURN:      number of points
+ ***********************************************************************/
+word _pascal
+CadCurveIntersect(CadCurve *aP, CadCurve *bP, PointDWFixed *pointsP)
+{
+    PointDWFixed foot;
+    CadVector way;
+    CadVector unit;
+    sdword distance;
+    sdword difference;
+    CadCurve *swapP;
+
+    if (!aP->CCV_isCircle && !bP->CCV_isCircle) {
+        if (!CadGeomIntersect(&aP->CCV_point, &aP->CCV_unit, &bP->CCV_point,
+                              &bP->CCV_unit, &distance)) {
+            return 0;
+        }
+        CadGeomGoAlong(&aP->CCV_point, &aP->CCV_unit, distance, pointsP);
+        return 1;
+    }
+
+    if (aP->CCV_isCircle && bP->CCV_isCircle) {
+        /* Both points are on a line across the way between the centers */
+        CadGeomGetVector(&aP->CCV_point, &bP->CCV_point, &way);
+        distance = CadGeomGetUnit(&way, &unit);
+        difference = aP->CCV_radius - bP->CCV_radius;
+        if (distance < CAD_SAME_DISTANCE ||
+            distance < CadAbs(difference) - CAD_SAME_DISTANCE ||
+            distance - aP->CCV_radius > bP->CCV_radius + CAD_SAME_DISTANCE) {
+            return 0;
+        }
+        distance = distance / 2 +
+                   CadMulDiv(difference, aP->CCV_radius / 2 +
+                             bP->CCV_radius / 2, distance);
+        CadGeomGoAlong(&aP->CCV_point, &unit, distance, &foot);
+        way.CV_x = unit.CV_y;
+        way.CV_y = -unit.CV_x;
+        return CurveCutCircle(&foot, &way, distance, aP->CCV_radius, pointsP);
+    }
+
+    if (aP->CCV_isCircle) {
+        swapP = aP;
+        aP = bP;
+        bP = swapP;
+    }
+    CadGeomGetVector(&aP->CCV_point, &bP->CCV_point, &way);
+    CadGeomGoAlong(&aP->CCV_point, &aP->CCV_unit,
+                   CadGeomGetDot(&way, &aP->CCV_unit), &foot);
+    return CurveCutCircle(&foot, &aP->CCV_unit,
+                          CadGeomGetCross(&way, &aP->CCV_unit),
+                          bP->CCV_radius, pointsP);
+}
+
+/***********************************************************************
+ *              CadCurveGetTangents
+ ***********************************************************************
+ * SYNOPSIS:    Get the points where the lines from a point touch a circle.
+ *              Both points are on a line across the way to the center.
+ * PARAMETERS:  circleP
+ *              fromP - point
+ *              pointsP - result, space for two points
+ * RETURN:      number of points
+ ***********************************************************************/
+word _pascal
+CadCurveGetTangents(CadCurve *circleP, PointDWFixed *fromP,
+                    PointDWFixed *pointsP)
+{
+    PointDWFixed foot;
+    CadVector way;
+    CadVector unit;
+    sdword radius = circleP->CCV_radius;
+    sdword distance;
+
+    CadGeomGetVector(&circleP->CCV_point, fromP, &way);
+    distance = CadGeomGetUnit(&way, &unit);
+    if (distance <= radius) {
+        return 0;
+    }
+    distance = CadMulDiv(radius, radius, distance);
+    CadGeomGoAlong(&circleP->CCV_point, &unit, distance, &foot);
+    way.CV_x = unit.CV_y;
+    way.CV_y = -unit.CV_x;
+    return CurveCutCircle(&foot, &way, distance, radius, pointsP);
+}
+
+/***********************************************************************
+ *              CadCurveCut
+ ***********************************************************************
+ * SYNOPSIS:    Get the part between two positions.
+ * PARAMETERS:  curveP
+ *              from, to - positions, can be outside of the curve
+ *              resultP - result, can be curveP
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadCurveCut(CadCurve *curveP, sdword from, sdword to, CadCurve *resultP)
+{
+    PointDWFixed start;
+
+    CadCurveGetPoint(curveP, from, &start);
+    *resultP = *curveP;
+    resultP->CCV_length = to - from;
+    if (curveP->CCV_isCircle) {
+        resultP->CCV_start = CurveTurn(curveP->CCV_start + from);
+    } else {
+        resultP->CCV_point = start;
+    }
+}
+
+/***********************************************************************
+ *              CadCurveMakeParallel, CadCurveGetSide
+ ***********************************************************************
+ * SYNOPSIS:    Get a parallel curve, or the distance for it.
+ * PARAMETERS:  see cadcurve.goh
+ * RETURN:      see cadcurve.goh
+ ***********************************************************************/
+Boolean _pascal
+CadCurveMakeParallel(CadCurve *curveP, sdword distance, CadCurve *resultP)
+{
+    CadVector right;
+
+    *resultP = *curveP;
+    if (curveP->CCV_isCircle) {
+        resultP->CCV_radius += distance;
+        return resultP->CCV_radius > CAD_SAME_DISTANCE;
+    }
+    right.CV_x = -curveP->CCV_unit.CV_y;    /* Y goes down */
+    right.CV_y = curveP->CCV_unit.CV_x;
+    CadGeomGoAlong(&curveP->CCV_point, &right, distance, &resultP->CCV_point);
+    return TRUE;
+}
+
+sdword _pascal
+CadCurveGetSide(CadCurve *curveP, PointDWFixed *pointP)
+{
+    CadVector way;
+
+    CadGeomGetVector(&curveP->CCV_point, pointP, &way);
+    return curveP->CCV_isCircle ?
+           CadGeomGetLength(&way) - curveP->CCV_radius :
+           -CadGeomGetCross(&way, &curveP->CCV_unit);
+}

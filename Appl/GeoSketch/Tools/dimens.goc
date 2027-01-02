@@ -1,0 +1,510 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Tools/dimens.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Dimensions. A dimension is a group of lines and a text, all objects of
+ *      the library: GeoDraw can show it, and Ungroup makes it editable. The
+ *      number does not change with the objects that were measured.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/appui.goh"
+@include "UI/strings.goh"
+
+/* Layout on the paper, points */
+#define DIM_GAP                 3       /* object to extension line */
+#define DIM_OVERSHOOT           5       /* extension line after the arrow */
+
+/* Layout in arrow sizes */
+#define DIM_SMALL               4       /* below this the arrows are outside */
+#define DIM_OUTSIDE             2       /* length of an arrow outside */
+
+#define DIM_OBJECTS             6       /* largest number of objects */
+#define DIM_TEXT_LENGTH         (CAD_NUMBER_LENGTH + 20)
+
+/* One dimension: its objects and the values of the dialog */
+typedef struct {
+    optr    DIM_objects[DIM_OBJECTS];
+    word    DIM_count;
+    Boolean DIM_slash;                  /* slashes, not arrows */
+    sdword  DIM_size;                   /* of an arrow, WWFixed */
+    word    DIM_options;                /* CAD_DIM_... */
+} Dimension;
+
+/***********************************************************************
+ *              DimAdd
+ ***********************************************************************
+ * SYNOPSIS:    Remember an object for the group.
+ * PARAMETERS:  dimP - dimension
+ *              objO - object
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DimAdd(Dimension *dimP, optr objO)
+{
+    dimP->DIM_objects[dimP->DIM_count++] = objO;
+}
+
+/***********************************************************************
+ *              DimAddExtension
+ ***********************************************************************
+ * SYNOPSIS:    Draw an extension line, with a gap at the object and a part
+ *              after the dimension line. Nothing if it is too short.
+ * PARAMETERS:  dimP - dimension
+ *              fromP - point of the object
+ *              toP - end of the dimension line
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DimAddExtension(Dimension *dimP, PointDWFixed *fromP, PointDWFixed *toP)
+{
+    CadCurve line;
+
+    CadCurveSetLine(&line, fromP, toP);
+    if (line.CCV_length > MakeWWFixed(DIM_GAP)) {
+        CadCurveCut(&line, MakeWWFixed(DIM_GAP),
+                    line.CCV_length + MakeWWFixed(DIM_OVERSHOOT), &line);
+        DimAdd(dimP, CadDrawCurve(&line, NullOptr));
+    }
+}
+
+/***********************************************************************
+ *              DimAddSlash
+ ***********************************************************************
+ * SYNOPSIS:    Draw the slash at the end of a dimension line.
+ * PARAMETERS:  dimP - dimension
+ *              endP - end
+ *              unitP - direction of the dimension line
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DimAddSlash(Dimension *dimP, PointDWFixed *endP, CadVector *unitP)
+{
+    PointDWFixed start;
+    PointDWFixed end;
+    CadVector way;
+    CadVector unit;
+    CadCurve line;
+
+    /* 45 degrees to the line */
+    way.CV_x = (unitP->CV_x + unitP->CV_y) / 2;
+    way.CV_y = (unitP->CV_y - unitP->CV_x) / 2;
+    CadGeomGetUnit(&way, &unit);
+    CadGeomGoAlong(endP, &unit, -dimP->DIM_size / 2, &start);
+    CadGeomGoAlong(endP, &unit, dimP->DIM_size / 2, &end);
+    CadCurveSetLine(&line, &start, &end);
+    DimAdd(dimP, CadDrawCurve(&line, NullOptr));
+}
+
+/***********************************************************************
+ *              DimAddArrow
+ ***********************************************************************
+ * SYNOPSIS:    Draw a dimension line with an arrow or a slash.
+ * PARAMETERS:  dimP - dimension
+ *              fromP, toP - start and end
+ *              both - TRUE: also an arrow at the start
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DimAddArrow(Dimension *dimP, PointDWFixed *fromP, PointDWFixed *toP,
+            Boolean both)
+{
+    CadCurve line;
+
+    if (!dimP->DIM_slash) {
+        DimAdd(dimP, CadDrawArrow(fromP, toP, both));
+        return;
+    }
+    CadCurveSetLine(&line, fromP, toP);
+    DimAdd(dimP, CadDrawCurve(&line, NullOptr));
+    DimAddSlash(dimP, toP, &line.CCV_unit);
+    if (both) {
+        DimAddSlash(dimP, fromP, &line.CCV_unit);
+    }
+}
+
+/***********************************************************************
+ *              DimAddText
+ ***********************************************************************
+ * SYNOPSIS:    Draw the text above the dimension line.
+ * PARAMETERS:  dimP - dimension
+ *              textP - text
+ *              pointP - point of the line
+ *              unitP - direction of the line
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DimAddText(Dimension *dimP, TCHAR *textP, PointDWFixed *pointP,
+           CadVector *unitP)
+{
+    DimAdd(dimP, CadDrawText(textP, pointP, unitP,
+                             dimP->DIM_options & CAD_DIM_HORIZONTAL_TEXT));
+}
+
+/***********************************************************************
+ *              DimFormatLength
+ ***********************************************************************
+ * SYNOPSIS:    Write a length, with the unit if the user wants it.
+ * PARAMETERS:  dimP - dimension
+ *              textP - result
+ *              length - on the paper, WWFixed
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DimFormatLength(Dimension *dimP, TCHAR *textP, sdword length)
+{
+    CadUnits units;
+
+    CadMeasureFormatLength(textP, length);
+    if (dimP->DIM_options & CAD_DIM_SHOW_UNIT) {
+        CadMeasureGetUnits(&units);
+        CadMeasureAddUnit(textP, units.CU_unit, FALSE);
+    }
+}
+
+/***********************************************************************
+ *              DimAddLine
+ ***********************************************************************
+ * SYNOPSIS:    Draw the dimension line and the text above its middle.
+ * PARAMETERS:  dimP - dimension
+ *              lineP - line between the two measured points
+ *              textP - text
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DimAddLine(Dimension *dimP, CadCurve *lineP, TCHAR *textP)
+{
+    sdword length = lineP->CCV_length;
+    PointDWFixed start;
+    PointDWFixed end;
+    PointDWFixed outside;
+
+    CadCurveGetPoint(lineP, 0, &start);
+    CadCurveGetPoint(lineP, length, &end);
+    if (dimP->DIM_slash || length >= dimP->DIM_size * DIM_SMALL) {
+        DimAddArrow(dimP, &start, &end, TRUE);
+    } else {
+        CadCurveGetPoint(lineP, -dimP->DIM_size * DIM_OUTSIDE, &outside);
+        DimAddArrow(dimP, &outside, &start, FALSE);
+        CadCurveGetPoint(lineP, length + dimP->DIM_size * DIM_OUTSIDE,
+                         &outside);
+        DimAddArrow(dimP, &outside, &end, FALSE);
+    }
+    CadCurveGetPoint(lineP, length / 2, &outside);
+    DimAddText(dimP, textP, &outside, &lineP->CCV_unit);
+}
+
+/***********************************************************************
+ *              DimLinear
+ ***********************************************************************
+ * SYNOPSIS:    Draw a dimension of the distance between two points.
+ * PARAMETERS:  dataP - state of the command
+ *              dimP - dimension
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DimLinear(CadToolData *dataP, Dimension *dimP)
+{
+    PointDWFixed *pointsP = dataP->CTD_points;
+    TCHAR text[DIM_TEXT_LENGTH];
+    PointDWFixed ends[2];
+    CadCurve line;
+    CadVector unit;
+    CadVector normal;
+    CadVector way;
+    word i;
+
+    unit.CV_x = 0;
+    unit.CV_y = 0;
+    switch (dataP->CTD_command) {
+        case CTC_DIM_HORIZONTAL:
+            unit.CV_x = CAD_UNIT_ONE;
+            break;
+        case CTC_DIM_VERTICAL:
+            unit.CV_y = -CAD_UNIT_ONE;
+            break;
+        default:
+            CadGeomGetVector(&pointsP[0], &pointsP[1], &way);
+            CadGeomGetUnit(&way, &unit);
+    }
+    normal.CV_x = -unit.CV_y;
+    normal.CV_y = unit.CV_x;
+    for (i = 0; i < 2; i++) {
+        CadGeomGetVector(&pointsP[i], &pointsP[2], &way);
+        CadGeomGoAlong(&pointsP[i], &normal, CadGeomGetDot(&way, &normal),
+                       &ends[i]);
+        DimAddExtension(dimP, &pointsP[i], &ends[i]);
+    }
+    CadCurveSetLine(&line, &ends[0], &ends[1]);
+    DimFormatLength(dimP, text, line.CCV_length);
+    DimAddLine(dimP, &line, text);
+}
+
+/***********************************************************************
+ *              DimCircle
+ ***********************************************************************
+ * SYNOPSIS:    Draw a dimension of a radius or a diameter.
+ * PARAMETERS:  dataP - state of the command
+ *              curveP - circle or arc
+ *              dimP - dimension
+ * RETURN:      void
+ * STRATEGY:    Text outside of the circle: a line goes to the second point.
+ *              Inside: the arrows go from the center or the other side.
+ ***********************************************************************/
+static void _pascal
+DimCircle(CadToolData *dataP, CadCurve *curveP, Dimension *dimP)
+{
+    Boolean isRadius = (dataP->CTD_command == CTC_DIM_RADIUS);
+    sdword radius = curveP->CCV_radius;
+    TCHAR text[DIM_TEXT_LENGTH];
+    PointDWFixed from;
+    PointDWFixed to;
+    PointDWFixed middle;
+    CadVector way;
+    CadVector unit;
+    sdword distance;
+
+    CadGeomGetVector(&curveP->CCV_point, &dataP->CTD_points[1], &way);
+    distance = CadGeomGetUnit(&way, &unit);
+    if (!distance) {
+        unit.CV_x = CAD_UNIT_ONE;
+    }
+    CadGeomGoAlong(&curveP->CCV_point, &unit, radius, &to);
+    text[0] = isRadius ? 'R' : C_UO_SLASH;
+    text[1] = ' ';
+    DimFormatLength(dimP, text + 2, isRadius ? radius : 2 * radius);
+
+    if (distance > radius) {
+        from = dataP->CTD_points[1];
+        DimAddArrow(dimP, &from, &to, FALSE);
+    } else {
+        from = curveP->CCV_point;
+        if (!isRadius) {
+            CadGeomGoAlong(&from, &unit, -radius, &from);
+        }
+        DimAddArrow(dimP, &from, &to, !isRadius);
+    }
+    CadGeomGetVector(&from, &to, &way);
+    distance = CadGeomGetUnit(&way, &unit);
+    CadGeomGoAlong(&from, &unit, distance / 2, &middle);
+    DimAddText(dimP, text, &middle, &unit);
+}
+
+/***********************************************************************
+ *              DimCenterMark
+ ***********************************************************************
+ * SYNOPSIS:    Draw a cross at the center of a circle. Each half of its lines
+ *              has the size of a line end.
+ * PARAMETERS:  centerP - center
+ *              dimP - dimension
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DimCenterMark(PointDWFixed *centerP, Dimension *dimP)
+{
+    PointDWFixed from;
+    PointDWFixed to;
+    CadCurve line;
+    CadVector unit;
+    word i;
+
+    for (i = 0; i < 2; i++) {
+        unit.CV_x = i ? 0 : CAD_UNIT_ONE;
+        unit.CV_y = i ? CAD_UNIT_ONE : 0;
+        CadGeomGoAlong(centerP, &unit, -dimP->DIM_size, &from);
+        CadGeomGoAlong(centerP, &unit, dimP->DIM_size, &to);
+        CadCurveSetLine(&line, &from, &to);
+        DimAdd(dimP, CadDrawCurve(&line, NullOptr));
+    }
+}
+
+/***********************************************************************
+ *              DimGetSide
+ ***********************************************************************
+ * SYNOPSIS:    Get the direction from the corner on one line, so that the
+ *              third point is between both directions.
+ * PARAMETERS:  wayP - corner to third point
+ *              unitP - direction of this line
+ *              otherP - direction of the other line
+ *              resultP - result
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DimGetSide(CadVector *wayP, CadVector *unitP, CadVector *otherP,
+           CadVector *resultP)
+{
+    Boolean turn = (CadGeomGetCross(wayP, otherP) < 0) !=
+                   (CadGeomGetCross(unitP, otherP) < 0);
+
+    *resultP = *unitP;
+    if (turn) {
+        resultP->CV_x = -resultP->CV_x;
+        resultP->CV_y = -resultP->CV_y;
+    }
+}
+
+/***********************************************************************
+ *              DimAngle
+ ***********************************************************************
+ * SYNOPSIS:    Draw a dimension of the angle between two lines.
+ * PARAMETERS:  dataP - state of the command
+ *              linesP - two lines
+ *              cornerP - intersection of the lines
+ *              dimP - dimension
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DimAngle(CadToolData *dataP, CadCurve *linesP, PointDWFixed *cornerP,
+         Dimension *dimP)
+{
+    TCHAR text[DIM_TEXT_LENGTH];
+    CadVector way;
+    CadVector units[2];
+    PointDWFixed ends[2];
+    PointDWFixed from;
+    CadCurve arc;
+    sdword angles[2];
+    sdword radius;
+    sdword position;
+    sdword arrow;
+    sdword turn;
+    word first;
+    word i;
+
+    CadGeomGetVector(cornerP, &dataP->CTD_points[2], &way);
+    radius = CadGeomGetLength(&way);
+    DimGetSide(&way, &linesP[0].CCV_unit, &linesP[1].CCV_unit, &units[0]);
+    DimGetSide(&way, &linesP[1].CCV_unit, &linesP[0].CCV_unit, &units[1]);
+    for (i = 0; i < 2; i++) {
+        angles[i] = CadGeomGetAngle(&units[i]);
+        CadGeomGoAlong(cornerP, &units[i], radius, &ends[i]);
+
+        /* The line can end before the arc */
+        position = CadCurveGetPosition(&linesP[i], &ends[i]);
+        if (position < 0 || position > linesP[i].CCV_length) {
+            CadCurveGetPoint(&linesP[i],
+                             (position < 0) ? 0 : linesP[i].CCV_length, &from);
+            DimAddExtension(dimP, &from, &ends[i]);
+        }
+    }
+
+    turn = angles[1] - angles[0];
+    if (turn < 0) {
+        turn += CAD_FULL_TURN;
+    }
+    first = 0;
+    if (turn > CAD_FULL_TURN / 2) {
+        turn = CAD_FULL_TURN - turn;
+        first = 1;
+    }
+    CadCurveSetCircle(&arc, cornerP, radius, angles[first], turn);
+    DimAdd(dimP, CadDrawCurve(&arc, NullOptr));
+
+    /* The library has no arrowheads for arcs. Use short lines. */
+    arrow = CadMulDiv(dimP->DIM_size, CAD_RADIAN, radius);
+    if (turn < 3 * arrow) {
+        arrow = -arrow;                 /* small angle: from outside */
+    }
+    for (i = 0; i < 2; i++) {
+        if (dimP->DIM_slash) {
+            CadGeomGetVector(cornerP, &ends[i], &way);
+            CadGeomGetUnit(&way, &units[0]);
+            way.CV_x = -units[0].CV_y;
+            way.CV_y = units[0].CV_x;
+            DimAddSlash(dimP, &ends[i], &way);
+        } else {
+            CadCurveGetPoint(&arc, (i == first) ? arrow : turn - arrow, &from);
+            DimAdd(dimP, CadDrawArrow(&from, &ends[i], FALSE));
+        }
+    }
+
+    CadMeasureFormatAngle(text, turn);
+    CadCurveGetPoint(&arc, turn / 2, &from);
+    CadGeomGetVector(cornerP, &from, &way);
+    CadGeomGetUnit(&way, &units[0]);
+    way.CV_x = -units[0].CV_y;
+    way.CV_y = units[0].CV_x;
+    DimAddText(dimP, text, &from, &way);
+}
+
+/***********************************************************************
+ *              CadDimensionComplete
+ ***********************************************************************
+ * SYNOPSIS:    All points are known. Draw the dimension.
+ * PARAMETERS:  dataP - state of the command
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadDimensionComplete(CadToolData *dataP)
+{
+    CadCommand command = dataP->CTD_command;
+    Dimension dim;
+    CadPick picks[2];
+    CadCurve lines[2];
+    PointDWFixed corner[2];
+
+    /* First check everything that can be wrong */
+    if (command == CTC_DIM_RADIUS || command == CTC_DIM_DIAMETER ||
+        command == CTC_CENTER_MARK) {
+        if (!CadEditPickObject(&dataP->CTD_points[0], &picks[0], TRUE)) {
+            return;
+        }
+        if (!picks[0].CP_curve.CCV_isCircle) {
+            CadToolShowMessage(@NoCircleError);
+            return;
+        }
+    } else if (command == CTC_DIM_ANGLE) {
+        if (!CadEditPickObject(&dataP->CTD_points[0], &picks[0], TRUE) ||
+            !CadEditPickObject(&dataP->CTD_points[1], &picks[1], TRUE)) {
+            return;
+        }
+        lines[0] = picks[0].CP_curve;
+        lines[1] = picks[1].CP_curve;
+        if (lines[0].CCV_isCircle || lines[1].CCV_isCircle ||
+            !CadCurveIntersect(&lines[0], &lines[1], corner)) {
+            CadToolShowMessage(@NoAngleError);
+            return;
+        }
+    }
+
+    dim.DIM_count = 0;
+    dim.DIM_slash = @call CadDimArrowList::MSG_GEN_ITEM_GROUP_GET_SELECTION()
+                    == CAD_ARROW_SLASH;
+    dim.DIM_size = MakeWWFixed(
+        @call CadDimArrowSizeValue::MSG_GEN_VALUE_GET_INTEGER_VALUE());
+    dim.DIM_options =
+        @call CadDimOptions::MSG_GEN_BOOLEAN_GROUP_GET_SELECTED_BOOLEANS();
+    CadToolStartChange(command);
+    switch (command) {
+        case CTC_DIM_RADIUS:
+        case CTC_DIM_DIAMETER:
+            DimCircle(dataP, &picks[0].CP_curve, &dim);
+            break;
+
+        case CTC_CENTER_MARK:
+            DimCenterMark(&picks[0].CP_curve.CCV_point, &dim);
+            break;
+
+        case CTC_DIM_ANGLE:
+            DimAngle(dataP, lines, corner, &dim);
+            break;
+
+        case CTC_LEADER:
+            CadDrawArrow(&dataP->CTD_points[1], &dataP->CTD_points[0], FALSE);
+            break;
+
+        default:
+            DimLinear(dataP, &dim);
+    }
+    if (dim.DIM_count) {
+        CadDrawGroup(dim.DIM_objects, dim.DIM_count);
+    }
+    CadToolEndChange();
+}

@@ -1,0 +1,42 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Input/pointui.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Field "Point" in the status line. The user types a point there instead
+ *      of a click. It is enabled while a CAD tool is active.
+ *
+ ***********************************************************************/
+
+#ifndef _POINTUI_GOH_
+#define _POINTUI_GOH_
+
+/*
+ * The field. UI thread. Enter sends the text to the active document with
+ * MSG_CAD_DOCUMENT_ENTER_POINT and clears the field at once. Thus no character
+ * is lost if the user types faster than the tool works. Esc stops the tool.
+ */
+@class CadPointFieldClass, GenTextClass;
+
+    /* The document cannot use the text. Show it again, so that the user can
+     * correct it. textH - block with the text, the handler frees it */
+    @message void MSG_CAD_POINT_FIELD_RETRY(MemHandle textH = cx);
+
+@endc
+
+/* Use a key of the drawing: the first character of a point gives the focus to
+ * the field, Esc stops the tool. FALSE: the key is not for the field. UI
+ * thread. This must not be in the document: GrObj uses 0, - and = as
+ * shortcuts, and after the change to the application thread the order of the
+ * characters would not be certain. */
+extern Boolean _pascal CadPointUseKey(word character, word flags, word state);
+
+/* Enable or disable the field. Call this after a change of global.body or
+ * global.toolOn. */
+extern void _pascal CadPointUpdateField(void);
+
+#endif

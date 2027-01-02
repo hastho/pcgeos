@@ -1,0 +1,78 @@
+# GeoSketch - Known issues
+
+GeoSketch:
+
+- dgroup without stack has 1008 of 1024 bytes. Each message handler needs 6 bytes. New commands must use CadToolClass or MSG_CAD_PROCESS_START_COMMAND, not a new class or message.
+- Number of source files: glue writes 5 bytes for each .goc file over the header of the geode (16 bytes without -os in local.mk). With too many files this overwrites dgroup. Run Tests/dgroup.sh after a file is added.
+- Dimensions do not follow the objects. After a change of an object, delete the dimension and make a new one.
+- Trim, Extend, Break, Fillet, Chamfer, Offset and Explode cannot change an object in a group, thus also not a dimension or a polygon. Use Ungroup first. Snap, measure, dimensions and the edges for Trim and Extend work with groups.
+- Import DXF cannot be undone, and it deletes the list of undo actions. Save the drawing first.
+- Import DXF does not read hatches, splines, 3D objects and objects in paper space, and shows a message. Ellipses become lines. Line widths and fonts are not used. A text has the font of the Text menu.
+- Import DXF: a drawing has at most 30000 objects, 500 layers and 2000 blocks. Coordinates have 9 digits. For maps with coordinates of some million meters this is 0.1 m.
+- Delete cannot be undone for very many objects. The system keeps 300 undo actions, and deletes a list that is longer. This is the same in GeoDraw.
+- Export DXF: ellipses become polylines with 72 sides. Curves of the library tools, pictures, line widths, area patterns, fonts and text styles are not in the file. Groups become single objects. Hidden layers are not written.
+- Export DXF: a text has one height, the height of its first character. Long lines of a text that wrap are one line in the file.
+- Export DXF: the name has at most 8 characters. Layer names are cut after 31 characters, and special characters become underscores. This is a rule of DXF R12.
+- The text of a dimension has the font and size of the Text menu. If the scale changes, existing dimensions keep their old value.
+- Area: only the first and the last edge are shown while the user clicks the corners. The corners must not cross.
+- Make Area: the ends must connect with a gap of 1/16 point or less, and at a branch the result can be wrong. At most 800 lines and arcs. The area does not follow if the lines change later. A DXF file does not get areas.
+- Paste at Point uses the center of the objects. Insert Part also has the corners and sides.
+- Insert Part: a scrapbook has no scale, thus the user must enter the scale of the part. The list shows at most 1000 parts, and 31 characters of a name.
+- Seen once: the EC version stopped with KR-06 while the program started. 19 more starts in two series had no error, 8 of them with mouse clicks during the start. The cause is not known.
+- Zoom Box and Set Origin stay active after use. Select another tool to continue.
+- Zoom Last goes back one step. The second call returns to the area before.
+- CAD Line keeps its last line selected. Commands that need a selection then use this line. Press Esc to select other objects.
+- The cross-hair shows the snap point only for the CAD tools. Without the cross-hair, only the coordinates show it.
+- Object snap uses at most 8 curves near the pointer for an intersection.
+- Trim, Extend, Break, Fillet, Chamfer and Offset work with lines, circles and arcs of circles. They do not work with ellipses, splines, polylines and objects in groups. A rectangle needs Explode first.
+- Trim removes nothing if no object crosses between the ends. Delete the object instead.
+- Trim, Extend, Break, Fillet and Chamfer make new objects, which are in front of all others.
+- Arcs from these commands have no area. An area pattern has no effect on them.
+- Stretch moves only ends of lines. Other objects move only if they are fully in the window.
+- Page Setup: the largest page is 45 inches on each side. This is a limit of the system controller. Objects outside of a smaller new page stay there without a message.
+- The dialog Guidelines shows sizes on paper, not real sizes. A horizontal guideline counts from the top of the page.
+- A change of units, scale and origin cannot be undone. Existing objects keep their size on paper, thus their real size changes.
+- The ruler divides the units Inches and Feet into decimal parts. The units with fractions have 1/8 and 1/12.
+- A space between two numbers is a part of a fraction, as in 3 1/2. Thus 1 000 is not a number.
+- Numeric input: at most 4 decimal places (more are rounded), only for the CAD tools.
+- Numeric input: the last point is the last point of a CAD tool. Library tools do not set it, and Undo does not set it back.
+- A point can only be on the page.
+- Move, Copy, Rotate and Mirror: the frame shows only the bounds of the objects, not the objects.
+- Move, Copy, Rotate and Mirror: if Undo is used after the base point, the old frame stays until the next point or Esc.
+- The Flip menu of the library also mirrors text. Use Mirror to keep it readable.
+- Mirror turns a text in its own frame. A text at the left side of a wide frame is then at the other side of the drawing, but still at the left side of its frame.
+- A grid needs a distance of 1/4 point or more on the paper. After a change of the scale, the grid keeps its distance on the paper.
+- An arc or a circle through three points has a radius of at most 16000 points (5.6 m) on the paper.
+- Rotate and Mirror: the second point must also be on the page. Near the edge of the page type a short distance, for example @0.1<180.
+- Rotate: many rotations of the same object add small errors, up to 2 / 100000 of the size for each rotation. Turns of 90 degrees are exact.
+- A group is not hidden with its layer. Hide the layer first, then group, or ungroup.
+- Undo of Delete, and Paste, can show an object on a hidden layer. Hide the layer again.
+- The commands of the Layers dialog cannot be undone. Delete Layer and Use Current Line also delete the list of undo actions. This is the same for styles in GeoDraw.
+- The current layer cannot be locked or hidden. Make Current and Move Selection Here unlock and show a layer.
+- An object in a group on a locked layer is not locked. Lock the layer of the group.
+- The first layer cannot be deleted. The library protects it.
+- The Layers dialog shows at most 100 layers.
+- CAD Line shows the arrow pointer, not the cross-hair of the library tools. A C method cannot return the pointer image.
+- The right button does not stop CAD Line: the body uses it to move the selection. Press Esc, click the start point again, or select another tool.
+- "Show/Hide Tools in Group" cannot switch CAD Line alone. This is the same for the Edit Text tool of GeoWrite.
+- Insert Text: the end of a text at the right is exact to approximately 1 point, because the font has space at the sides of the characters.
+- The first snap after each change of the drawing makes the snap index again: 0.1 s with 500 objects on a 386DX-25 (emulated).
+- Thin Lines on Screen: a click still selects a line in its real width.
+- The cross-hair is hard to see when it is exactly on a grid line.
+- The cross-hair is not shown while a text or another object is edited.
+- If the drawing is closed during the speed test, SPEED.TXT ends without a message.
+
+SDK errors that GeoSketch avoids (not corrected there):
+
+- Library/Ruler/uiGridSpacingControl.asm: RulerGridControl always sends the distance to its field. With RGCF_GRID_SPACING switched off, the field does not exist and the EC version stops with KR-06.
+- Library/Kernel/LMem/lmemC.asm, ELEMENTARRAYUSEDINDEXTOTOKEN: a null callback crashes. The code tests cx, which is never zero, and not the callback. ELEMENTARRAYGETUSEDCOUNT was corrected in 1995, this one was not. The branch fix/kernel-element-array-callbacks has the correction.
+- Library/GrObj/Guardian/splineGuardian.asm, SplineGuardianSendUINotification: a selected spline also sends its state for the Edit menu (SGNF_EDIT), although the comment says the opposite. After MSG_GB_ADD_GROBJ_TO_SELECTION_LIST, Cut, Copy and Select All are off. CadAreaMake sends MSG_GB_UPDATE_UI_CONTROLLERS after it.
+- Tools/glue: the segment _BOGUS_PROTOMINORRELOCS, which goc adds to each file, has to be removed, but glue writes it to the output file from the offset 0. With many source files it overwrites the start of dgroup. Result here: EC stop with FSIR_MAY_NOT_BE_LOCKED when a document opened.
+- CInclude/grobj.goh: GrObjBaseLineAttrElement does not match Include/grobj.def. GOBLAE_drawMode does not exist in the library, and GOBLAE_laeType is a byte, not an enum. All fields from GOBLAE_drawMode are at the wrong place. CadLayerGetLine corrects the fields of the arrow.
+- CInclude/grobj.goh: GROBJ_VM_ELEMENT_ARRAY_CHUNK uses LMemblockHeader, the correct name is LMemBlockHeader.
+- CInclude/grobj.goh: wrong return register of MSG_GOAM_GET_STYLE_ARRAY, MSG_GOAM_GET_AREA_ATTR_ARRAY and MSG_GOAM_GET_LINE_ATTR_ARRAY.
+- Library/Kernel/Graphics/graphicsC.asm, GRMULDWFIXED: the C function GrMulDWFixed gives wrong results. It loads pointers and then calls GrMulDWFixed, which needs the values. The correct call is GrMulDWFixedPtr. CadUnitsZoom replaces it.
+- Library/Ruler/rulerC.asm, RULERSCALEDOCTOWINCOORDS and RULERSCALEWINTODOCCOORDS: found by reading, not tested. They pass a pointer to the instance data, but the routines need an object.
+- CInclude/ruler.goh: MSG_VIS_RULER_DRAW_GUIDE_INDICATORS has no gstate parameter. Units/unitrulr.goh has a prototype.
+- mkext writes "@extern chunkArray", which GOC does not accept. In UI/doctempl.goh it was changed to "@extern chunk".
+- A selection of many objects is slow on a 386: approximately 75 ms for each object. Please use Options, Handles, Invisible Handles for this (19 ms).

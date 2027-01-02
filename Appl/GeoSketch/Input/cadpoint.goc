@@ -1,0 +1,601 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Input/cadpoint.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Read the text of a point. See cadpoint.goh for the syntax.
+ *
+ *      The sine has 32 bits of fraction. GrQuickSine has only 16: for a line
+ *      across an A4 page at 1:100 the error would be visible in millimeters.
+ *      The math library is exact, but it is one more library to load.
+ *
+ *      The code has no GEOS calls. Tests/units.sh runs it on the host.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+
+/* Larger offsets are outside of each page, and the sum could overflow */
+#define POINT_LIMIT             0x3fffffffL
+
+/* No more digits than a sdword can have */
+#define POINT_MAX_VALUE         214748363L
+
+#define POINT_MAX_DIVISOR       1000    /* of a fraction */
+#define POINT_DECIMALS          4       /* limit of CadUnitsToPaper */
+
+/* Angles are in 1/10000 degree */
+#define POINT_FULL_TURN         3600000L
+#define POINT_RIGHT_ANGLE       900000L
+#define POINT_HALF_RIGHT        450000L
+
+/* pi / 1800000 * 2^51. See PointGetSine */
+#define POINT_RADIANS           3930132084UL
+#define POINT_ONE               0xffffffffUL
+
+/* Divisors of the series: sine 2*3, 4*5, ... and cosine 1*2, 3*4, ... */
+#define POINT_TERMS             6
+static const word _far sineTerms[POINT_TERMS] = { 6, 20, 42, 72, 110, 156 };
+static const word _far cosineTerms[POINT_TERMS] = { 2, 12, 30, 56, 90, 132 };
+
+/***********************************************************************
+ *              PointCopyText
+ ***********************************************************************
+ * SYNOPSIS:    Copy the text without spaces and in lower case. 3 1/2 becomes
+ *              3-1/2. The text library can change quotes to typographic quotes,
+ *              change them back.
+ * PARAMETERS:  textP - text
+ *              copyP - buffer, CAD_POINT_LENGTH characters
+ * RETURN:      FALSE if the text is too long
+ ***********************************************************************/
+static Boolean _pascal
+PointCopyText(const TCHAR *textP, TCHAR *copyP)
+{
+    word count = 0;
+    TCHAR c;
+
+    while ((c = *textP++) != 0) {
+        if (c == ' ') {
+            if (!count || copyP[count - 1] < '0' || copyP[count - 1] > '9' ||
+                *textP < '0' || *textP > '9') {
+                continue;
+            }
+            c = '-';
+        }
+        if (count == CAD_POINT_LENGTH - 1) {
+            return FALSE;
+        }
+        if (c >= 'A' && c <= 'Z') {
+            c += 'a' - 'A';
+        } else if (c == (TCHAR) C_QUOTEDBLLEFT ||
+                   c == (TCHAR) C_QUOTEDBLRIGHT) {
+            c = '"';
+        } else if (c == (TCHAR) C_QUOTESNGLEFT ||
+                   c == (TCHAR) C_QUOTESNGRIGHT) {
+            c = '\'';
+        }
+        copyP[count++] = c;
+    }
+    copyP[count] = 0;
+    return TRUE;
+}
+
+/***********************************************************************
+ *              PointReadNumber
+ ***********************************************************************
+ * SYNOPSIS:    Read a number without a sign.
+ * PARAMETERS:  textPP - position in the text, goes behind the number
+ *              separator - decimal separator
+ *              valueP, decimalsP - buffers, 12.5 is 125 with 1 decimal
+ * RETURN:      FALSE if there is no number or if it is too large
+ ***********************************************************************/
+static Boolean _pascal
+PointReadNumber(const TCHAR **textPP, word separator, sdword *valueP,
+                word *decimalsP)
+{
+    const TCHAR *textP = *textPP;
+    sdword value = 0;
+    word decimals = 0;
+    Boolean fraction = FALSE;
+    Boolean found = FALSE;
+    Boolean full = FALSE;
+
+    /* A wrong setting can give the separator 0, thus test the end first */
+    for (; *textP; textP++) {
+        if (*textP >= '0' && *textP <= '9') {
+            found = TRUE;
+            if (full) {
+                continue;
+            }
+            if (decimals == POINT_DECIMALS || value > POINT_MAX_VALUE) {
+                /* No space for this digit. In the fraction it only rounds. */
+                if (!fraction) {
+                    return FALSE;
+                }
+                value += (*textP >= '5');
+                full = TRUE;
+                continue;
+            }
+            value = value * 10 + (*textP - '0');
+            if (fraction) {
+                decimals++;
+            }
+        } else if (!fraction && *textP == (TCHAR) separator) {
+            fraction = TRUE;
+        } else {
+            break;
+        }
+    }
+    *textPP = textP;
+    *valueP = value;
+    *decimalsP = decimals;
+    return found;
+}
+
+/***********************************************************************
+ *              PointReadUnit
+ ***********************************************************************
+ * SYNOPSIS:    Read a unit.
+ * PARAMETERS:  textPP - position in the text, goes behind the unit
+ *              unit - result if there is no unit
+ * RETURN:      CadUnitType
+ ***********************************************************************/
+static word _pascal
+PointReadUnit(const TCHAR **textPP, word unit)
+{
+    const TCHAR *textP = *textPP;
+    word length = 2;
+
+    if (textP[0] == 'm' && textP[1] == 'm') {
+        unit = CUT_MILLIMETER;
+    } else if (textP[0] == 'c' && textP[1] == 'm') {
+        unit = CUT_CENTIMETER;
+    } else if (textP[0] == 'i' && textP[1] == 'n') {
+        unit = CUT_INCH;
+    } else if (textP[0] == 'f' && textP[1] == 't') {
+        unit = CUT_FOOT;
+    } else {
+        length = 1;
+        if (textP[0] == 'm') {
+            unit = CUT_METER;
+        } else if (textP[0] == '"') {
+            unit = CUT_INCH;
+        } else if (textP[0] == '\'') {
+            unit = CUT_FOOT;
+        } else {
+            length = 0;
+        }
+    }
+    *textPP = textP + length;
+    return unit;
+}
+
+/***********************************************************************
+ *              PointMove
+ ***********************************************************************
+ * SYNOPSIS:    Add an offset to a coordinate, or subtract it.
+ * PARAMETERS:  valueP - coordinate to change
+ *              offsetP - offset with sign
+ *              back - TRUE to subtract
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+PointMove(DWFixed *valueP, DWFixed *offsetP, Boolean back)
+{
+    DWFixed offset = *offsetP;
+    word frac;
+
+    if (offset.DWF_int > POINT_LIMIT) {
+        offset.DWF_int = POINT_LIMIT;
+    } else if (offset.DWF_int < -POINT_LIMIT) {
+        offset.DWF_int = -POINT_LIMIT;
+    }
+    if (back) {
+        valueP->DWF_int -= offset.DWF_int +
+                           ((valueP->DWF_frac < offset.DWF_frac) ? 1 : 0);
+        valueP->DWF_frac -= offset.DWF_frac;
+    } else {
+        frac = valueP->DWF_frac + offset.DWF_frac;
+        valueP->DWF_int += offset.DWF_int + ((frac < offset.DWF_frac) ? 1 : 0);
+        valueP->DWF_frac = frac;
+    }
+}
+
+/***********************************************************************
+ *              PointReadFraction
+ ***********************************************************************
+ * SYNOPSIS:    Read the rest of 3-1/2 or 1/2 behind the first number.
+ * PARAMETERS:  textPP - position in the text, goes behind the fraction
+ *              valueP - first number. Returns the size * divisor.
+ * RETURN:      divisor, 1 if there is no fraction, 0 if it is not correct
+ ***********************************************************************/
+static word _pascal
+PointReadFraction(const TCHAR **textPP, sdword *valueP)
+{
+    const TCHAR *textP = *textPP;
+    sdword whole = 0;
+    sdword part = *valueP;
+    sdword divisor;
+    word decimals;
+
+    if (*textP == '-') {
+        textP++;
+        whole = part;
+        if (!PointReadNumber(&textP, 0, &part, &decimals)) {
+            return 1;
+        }
+    }
+    if (*textP != '/') {
+        return 1;                       /* the minus is not for us */
+    }
+    textP++;
+    if (!PointReadNumber(&textP, 0, &divisor, &decimals) || !divisor ||
+        divisor > POINT_MAX_DIVISOR ||
+        whole > (POINT_MAX_VALUE - part) / divisor) {
+        return 0;
+    }
+    *valueP = whole * divisor + part;
+    *textPP = textP;
+    return (word) divisor;
+}
+
+/***********************************************************************
+ *              PointReadPart
+ ***********************************************************************
+ * SYNOPSIS:    Read one number with its unit and add it to a size.
+ * PARAMETERS:  unitsP - unit and scale of the drawing
+ *              textPP - position in the text, goes behind the unit
+ *              separator - decimal separator
+ *              negative - sign of the number
+ *              unitP - unit if the text has none. Returns the real unit.
+ *              sizeP - size on paper to change
+ * RETURN:      FALSE if there is no number
+ ***********************************************************************/
+static Boolean _pascal
+PointReadPart(CadUnits *unitsP, const TCHAR **textPP, word separator,
+              Boolean negative, word *unitP, DWFixed *sizeP)
+{
+    CadUnits units = *unitsP;
+    DWFixed part;
+    sdword value;
+    word decimals;
+    word divisor = 1;
+
+    if (!PointReadNumber(textPP, separator, &value, &decimals)) {
+        return FALSE;
+    }
+    if (!decimals) {
+        divisor = PointReadFraction(textPP, &value);
+        if (!divisor) {
+            return FALSE;
+        }
+    }
+    *unitP = PointReadUnit(textPP, *unitP);
+    units.CU_unit = *unitP;
+    CadUnitsToPaper(&units, negative ? -value : value, decimals, &part);
+    if (divisor > 1) {
+        CadUnitsMultiply(&part, 0xffffffffUL / divisor + 1, &part);
+    }
+    PointMove(sizeP, &part, FALSE);
+    return TRUE;
+}
+
+/***********************************************************************
+ *              PointReadSign
+ ***********************************************************************
+ * SYNOPSIS:    Read a sign, if there is one.
+ * PARAMETERS:  textPP - position in the text, goes behind the sign
+ * RETURN:      TRUE for a minus
+ ***********************************************************************/
+static Boolean _pascal
+PointReadSign(const TCHAR **textPP)
+{
+    TCHAR c = **textPP;
+
+    if (c == '-' || c == '+') {
+        (*textPP)++;
+    }
+    return (c == '-');
+}
+
+/***********************************************************************
+ *              PointReadSize
+ ***********************************************************************
+ * SYNOPSIS:    Read a real size and convert it to paper. Inches can follow
+ *              feet, the sign is for both.
+ * PARAMETERS:  unitsP - unit and scale of the drawing
+ *              textPP - position in the text, goes behind the size
+ *              separator - decimal separator
+ *              sizeP - buffer
+ * RETURN:      FALSE if there is no size
+ ***********************************************************************/
+static Boolean _pascal
+PointReadSize(CadUnits *unitsP, const TCHAR **textPP, word separator,
+              DWFixed *sizeP)
+{
+    Boolean negative = PointReadSign(textPP);
+    word unit = unitsP->CU_unit;
+    const TCHAR *unitP;
+
+    sizeP->DWF_int = 0;
+    sizeP->DWF_frac = 0;
+    if (!PointReadPart(unitsP, textPP, separator, negative, &unit, sizeP)) {
+        return FALSE;
+    }
+
+    /* Only feet with a written unit can have inches */
+    unitP = *textPP - 1;
+    if (unit != CUT_FOOT || (*unitP != '\'' && *unitP != 't')) {
+        return TRUE;
+    }
+    if (**textPP == '-') {
+        (*textPP)++;
+    } else if (**textPP < '0' || **textPP > '9') {
+        return TRUE;
+    }
+    unit = CUT_INCH;
+    return PointReadPart(unitsP, textPP, separator, negative, &unit, sizeP) &&
+           unit == CUT_INCH;
+}
+
+/***********************************************************************
+ *              PointMultiply
+ ***********************************************************************
+ * SYNOPSIS:    Multiply two fractions of 2^32.
+ * PARAMETERS:  a, b - fractions
+ * RETURN:      product, rounded down
+ ***********************************************************************/
+static dword _pascal
+PointMultiply(dword a, dword b)
+{
+    word aHigh = (word) (a >> 16);
+    word bHigh = (word) (b >> 16);
+    dword first = (dword) aHigh * (word) b;
+    dword second = (dword) (word) a * bHigh;
+    dword carry = (((dword) (word) a * (word) b) >> 16) +
+                  (word) first + (word) second;
+
+    return (dword) aHigh * bHigh + (first >> 16) + (second >> 16) +
+           (carry >> 16);
+}
+
+/***********************************************************************
+ *              PointGetSeries
+ ***********************************************************************
+ * SYNOPSIS:    Get 1 - s/d1 * (1 - s/d2 * (1 - ...)).
+ * PARAMETERS:  square - s
+ *              termsP - divisors
+ * RETURN:      result, fraction of 2^32
+ ***********************************************************************/
+static dword _pascal
+PointGetSeries(dword square, const word *termsP)
+{
+    dword result = POINT_ONE;
+    word i;
+
+    for (i = POINT_TERMS; i-- > 0;) {
+        result = POINT_ONE - PointMultiply(square, result) / termsP[i];
+    }
+    return result;
+}
+
+/***********************************************************************
+ *              PointGetSine
+ ***********************************************************************
+ * SYNOPSIS:    Get the sine of an angle up to 90 degrees.
+ * PARAMETERS:  angle - 0 to POINT_RIGHT_ANGLE
+ * RETURN:      sine, fraction of 2^32
+ ***********************************************************************/
+static dword _pascal
+PointGetSine(dword angle)
+{
+    Boolean cosine = (angle > POINT_HALF_RIGHT);
+    dword radians;
+    dword square;
+
+    if (cosine) {
+        angle = POINT_RIGHT_ANGLE - angle;
+    }
+    /* The angle has 19 bits. Use all 32 bits for the product. */
+    radians = PointMultiply(angle << 13, POINT_RADIANS);
+    square = PointMultiply(radians, radians);
+    if (cosine) {
+        return PointGetSeries(square, cosineTerms);
+    }
+    return PointMultiply(radians, PointGetSeries(square, sineTerms));
+}
+
+/***********************************************************************
+ *              PointReadAngle
+ ***********************************************************************
+ * SYNOPSIS:    Read an angle in degrees.
+ * PARAMETERS:  textPP - position in the text, goes behind the angle
+ *              separator - decimal separator
+ *              angleP - buffer, 0 to POINT_FULL_TURN - 1
+ * RETURN:      FALSE if there is no angle
+ ***********************************************************************/
+static Boolean _pascal
+PointReadAngle(const TCHAR **textPP, word separator, sdword *angleP)
+{
+    Boolean negative = PointReadSign(textPP);
+    sdword turn = POINT_FULL_TURN;
+    sdword value;
+    word decimals;
+    word i;
+
+    if (!PointReadNumber(textPP, separator, &value, &decimals)) {
+        return FALSE;
+    }
+    /* Remove full turns first, then the product cannot overflow */
+    for (i = decimals; i < POINT_DECIMALS; i++) {
+        turn /= 10;
+    }
+    value %= turn;
+    for (i = decimals; i < POINT_DECIMALS; i++) {
+        value *= 10;
+    }
+    *angleP = (negative && value) ? POINT_FULL_TURN - value : value;
+    return TRUE;
+}
+
+/***********************************************************************
+ *              PointGetVector
+ ***********************************************************************
+ * SYNOPSIS:    Convert distance and angle to X and Y. Y goes up.
+ * PARAMETERS:  distanceP - distance on paper
+ *              angle - 0 to POINT_FULL_TURN - 1
+ *              xP, yP - buffers. xP can be the same as distanceP.
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+PointGetVector(DWFixed *distanceP, sdword angle, DWFixed *xP, DWFixed *yP)
+{
+    DWFixed forward = *distanceP;
+    DWFixed back = { 0, 0 };
+    word quarter = (word) (angle / POINT_RIGHT_ANGLE);
+    dword rest = angle % POINT_RIGHT_ANGLE;
+    dword sine = PointGetSine(rest);
+    dword cosine = PointGetSine(POINT_RIGHT_ANGLE - rest);
+
+    PointMove(&back, distanceP, TRUE);
+    CadUnitsMultiply((quarter == 1 || quarter == 2) ? &back : &forward,
+                     (quarter & 1) ? sine : cosine, xP);
+    CadUnitsMultiply((quarter >= 2) ? &back : &forward,
+                     (quarter & 1) ? cosine : sine, yP);
+}
+
+/***********************************************************************
+ *              CadPointGetDirection
+ ***********************************************************************
+ * SYNOPSIS:    Get the unit vector of an angle.
+ * PARAMETERS:  angle - 0 to less than 360 degrees, in 1/10000 degree,
+ *                      counterclockwise from the X axis
+ *              unitP - result, see cadgeom.goh
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadPointGetDirection(sdword angle, CadVector *unitP)
+{
+    word quarter = (word) (angle / POINT_RIGHT_ANGLE);
+    dword rest = angle % POINT_RIGHT_ANGLE;
+    dword sine = PointGetSine(rest);
+    dword cosine = PointGetSine(POINT_RIGHT_ANGLE - rest);
+
+    /* Round to 30 bits. ATTENTION: sine + 2 can be more than 32 bits. */
+    sine = (sine >> 2) + ((sine >> 1) & 1);
+    cosine = (cosine >> 2) + ((cosine >> 1) & 1);
+    unitP->CV_x = (quarter & 1) ? sine : cosine;
+    unitP->CV_y = (quarter & 1) ? cosine : sine;
+    if (quarter == 1 || quarter == 2) {
+        unitP->CV_x = -unitP->CV_x;
+    }
+    if (quarter < 2) {                  /* in the document Y goes down */
+        unitP->CV_y = -unitP->CV_y;
+    }
+}
+
+/***********************************************************************
+ *              CadPointReadNumber
+ ***********************************************************************
+ * SYNOPSIS:    Read a text that is only a number.
+ * PARAMETERS:  unitsP - units of the drawing
+ *              textP - text
+ *              separator - decimal separator
+ *              type - CADF_LENGTH, CADF_SIZE, CADF_ANGLE or CADF_FACTOR
+ *              valueP - result: WWFixed in points, 1/10000 degree, or WWFixed
+ * RETURN:      FALSE if the text is not correct
+ ***********************************************************************/
+Boolean _pascal
+CadPointReadNumber(CadUnits *unitsP, const TCHAR *textP, word separator,
+                   word type, sdword *valueP)
+{
+    TCHAR copy[CAD_POINT_LENGTH];
+    const TCHAR *nextP = copy;
+    DWFixed size;
+    sdword divisor = 1;
+    word decimals;
+
+    if (!PointCopyText(textP, copy)) {
+        return FALSE;
+    }
+    if (type == CADF_ANGLE) {
+        return PointReadAngle(&nextP, separator, valueP) && !*nextP;
+    }
+    if (type == CADF_LENGTH || type == CADF_SIZE) {
+        if (!PointReadSize(unitsP, &nextP, separator, &size) ||
+            size.DWF_int > 32000 || size.DWF_int < -32000) {
+            return FALSE;
+        }
+        *valueP = (size.DWF_int << 16) + size.DWF_frac;
+    } else {
+        if (!PointReadNumber(&nextP, separator, valueP, &decimals)) {
+            return FALSE;
+        }
+        while (decimals--) {
+            divisor *= 10;
+        }
+        *valueP = CadMulDiv(*valueP, MakeWWFixed(1), divisor);
+
+        /* A scale of 0 would destroy the objects */
+        if (*valueP < CAD_MIN_FACTOR || *valueP > CAD_MAX_FACTOR) {
+            return FALSE;
+        }
+    }
+    return !*nextP && (*valueP || type == CADF_SIZE);
+}
+
+/***********************************************************************
+ *              CadPointRead
+ ***********************************************************************/
+Boolean _pascal
+CadPointRead(CadUnits *unitsP, const TCHAR *textP, word separator,
+             PointDWFixed *lastP, PointDWFixed *pointP)
+{
+    TCHAR copy[CAD_POINT_LENGTH];
+    const TCHAR *nextP = copy;
+    DWFixed xOffset;
+    DWFixed yOffset;
+    sdword angle;
+
+    if (!PointCopyText(textP, copy)) {
+        return FALSE;
+    }
+
+    *pointP = unitsP->CU_origin;
+    if (*nextP == '@') {
+        *pointP = *lastP;
+        if (!*++nextP) {
+            return TRUE;
+        }
+    }
+    if (!PointReadSize(unitsP, &nextP, separator, &xOffset)) {
+        return FALSE;
+    }
+    if (*nextP == '<') {
+        nextP++;
+        if (!PointReadAngle(&nextP, separator, &angle)) {
+            return FALSE;
+        }
+        PointGetVector(&xOffset, angle, &xOffset, &yOffset);
+    } else if (*nextP == ';' || *nextP == ',') {
+        /* A decimal comma here is a second one, as in 1,2,3: not clear */
+        if (*nextP == (TCHAR) separator) {
+            return FALSE;
+        }
+        nextP++;
+        if (!PointReadSize(unitsP, &nextP, separator, &yOffset)) {
+            return FALSE;
+        }
+    } else {
+        return FALSE;
+    }
+
+    /* In the document Y goes down */
+    PointMove(&pointP->PDF_x, &xOffset, FALSE);
+    PointMove(&pointP->PDF_y, &yOffset, TRUE);
+    return (*nextP == 0);
+}

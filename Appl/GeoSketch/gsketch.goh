@@ -1,0 +1,60 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        gsketch.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Main header. Start to read here. It includes all headers of the
+ *      program in reading order.
+ *
+ ***********************************************************************/
+
+#ifndef _GSKETCH_GOH_
+#define _GSKETCH_GOH_
+
+@include <stdapp.goh>
+@include <Objects/gCtrlC.goh>
+@include <Objects/gViewCC.goh>
+@include <Objects/gDCtrlC.goh>
+@include <Objects/gToolCC.goh>
+@include <Objects/gToolGC.goh>
+@include <Objects/gDListC.goh>
+@include <ruler.goh>
+@include <grobj.goh>
+@include <spool.goh>
+@include <Objects/Text/tCtrlC.goh>
+#include <Ansi/string.h>
+
+/* geos.h does not have these macros */
+#define CadFixedToDWord(f)  (*(WWFixedAsDWord *) &(f))
+#define min(a, b)   ((a) < (b) ? (a) : (b))
+#define max(a, b)   ((a) > (b) ? (a) : (b))
+
+@include "Main/process.goh"         /* process class */
+@include "View/crosshr.goh"         /* cross-hair, no document knowledge */
+@include "Geom/cadgeom.goh"         /* vectors, 64-bit products */
+@include "Geom/cadcurve.goh"        /* lines and parts of circles */
+@include "Geom/objgeom.goh"         /* geometry of library objects */
+@include "Units/cadunits.goh"        /* unit, scale and origin */
+@include "Main/document.goh"        /* document class and file format */
+@include "Layer/cadlayer.goh"       /* layer = GrObj style, layer table */
+@include "View/thinline.goh"        /* lines of 1 pixel on the screen */
+@include "Main/body.goh"            /* drawing area, layer commands */
+@include "Layer/layerctl.goh"       /* layer controller */
+@include "Units/unitrulr.goh"        /* ruler with real sizes */
+@include "Units/unitsui.goh"         /* status line, dialog */
+@include "Snap/snapidx.goh"         /* index by area for snap points */
+@include "Snap/cadruler.goh"        /* object snap */
+@include "Tools/cadtool.goh"        /* drawing tools */
+@include "Part/part.goh"            /* parts from scrapbook files */
+@include "Input/cadpoint.goh"        /* text of a point, no GEOS calls */
+@include "Input/pointui.goh"         /* field for the numeric input */
+@include "Dxf/dxfread.goh"          /* numbers and text of a DXF file */
+@include "Dxf/dxf.goh"              /* exchange with other CAD programs */
+@include "View/cadview.goh"         /* zoom commands */
+@include "Speed/speed.goh"          /* speed test, not for a release */
+
+#endif

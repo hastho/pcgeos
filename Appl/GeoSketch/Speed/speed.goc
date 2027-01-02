@@ -1,0 +1,765 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Speed/speed.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Speed test for step 1 of DESIGN.md section 0.6. It draws the same
+ *      picture with GrObj objects and from a plain list. The difference is
+ *      the cost of GrObj. The results go to SPEED.TXT in DOCUMENT.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/strings.goh"
+#include <Ansi/stdio.h>
+#include <file.h>
+#include <initfile.h>
+#include <timer.h>
+
+@classdecl CadSpeedClass;
+
+@start SpeedResource;
+@object CadSpeedClass CadSpeed = {
+}
+@end SpeedResource;
+
+#define SPEED_TICKS         60          /* ticks in one second */
+#define SPEED_MIN_TICKS     (2 * SPEED_TICKS)
+#define SPEED_TIMEOUT       (10 * SPEED_TICKS)
+#define SPEED_SNAP_POINTS   10
+#define SPEED_CROSS_MOVES   50
+#define SPEED_LINE_LENGTH   120
+#define SPEED_MAX_OBJECTS   2000
+#define SPEED_MAX_SIZE      80          /* of an object, in points */
+#define SPEED_SCALE         0x20000L    /* 200 % */
+
+typedef enum { SK_LINE, SK_RECT, SK_ELLIPSE } SpeedKind;
+/* SP_STILL: nothing moves, for the snap search and the cross-hair. The zoom
+ * can leave a redraw that waits, and drawing would be clipped. */
+typedef enum { SP_LINE, SP_PAGE, SP_REDRAW, SP_ZOOM, SP_STILL } SpeedPhase;
+
+/* How a round draws: the GrObj objects, the list with the same line width of
+ * 1 point, the list with lines of 1 pixel at each zoom factor, or the GrObj
+ * objects with the option "Thin Lines on Screen" */
+typedef enum {
+    SM_GROBJ, SM_LIST, SM_THIN, SM_GROBJ_THIN, SM_COUNT
+} SpeedMode;
+
+/* One round of the test. Only the GrObj rounds add objects. */
+typedef struct {
+    word        SR_count;
+    byte        SR_mode;                /* SpeedMode */
+} SpeedRound;
+
+#define SPEED_ROUNDS        13
+static const SpeedRound _far speedRounds[SPEED_ROUNDS] = {
+    { 0, SM_GROBJ },
+    { 100, SM_GROBJ }, { 100, SM_LIST }, { 100, SM_THIN },
+    { 100, SM_GROBJ_THIN },
+    { 500, SM_GROBJ }, { 500, SM_LIST }, { 500, SM_THIN },
+    { 500, SM_GROBJ_THIN },
+    { SPEED_MAX_OBJECTS, SM_GROBJ }, { SPEED_MAX_OBJECTS, SM_LIST },
+    { SPEED_MAX_OBJECTS, SM_THIN }, { SPEED_MAX_OBJECTS, SM_GROBJ_THIN }
+};
+
+#define SPEED_NAME_LENGTH   16
+static const char _far speedModes[SM_COUNT][SPEED_NAME_LENGTH] = {
+    "GrObj", "list", "thin", "GrThin"
+};
+static const char _far speedNames[SP_STILL][SPEED_NAME_LENGTH] = {
+    "scroll line", "scroll page", "redraw 200%", "zoom 100/200%"
+};
+
+/***********************************************************************
+ *              SpeedWriteLine
+ ***********************************************************************
+ * SYNOPSIS:    Add a line to SPEED.TXT. The file is closed after each line,
+ *              thus the results are safe if the PC stops.
+ * PARAMETERS:  textP - text without line end
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SpeedWriteLine(const char *textP)
+{
+    FileHandle fileH;
+
+    FilePushDir();
+    FileSetStandardPath(SP_DOCUMENT);
+    fileH = FileCreate("SPEED.TXT", FCF_NATIVE | FILE_CREATE_NO_TRUNCATE |
+                       FILE_ACCESS_RW | FILE_DENY_RW, FILE_ATTR_NORMAL);
+    if (fileH) {
+        FilePos(fileH, 0, FILE_POS_END);
+        FileWrite(fileH, textP, strlen(textP), TRUE);
+        FileWrite(fileH, "\r\n", 2, TRUE);
+        FileClose(fileH, FILE_NO_ERRORS);
+    }
+    FilePopDir();
+}
+
+/***********************************************************************
+ *              SpeedWriteKey
+ ***********************************************************************
+ * SYNOPSIS:    Write a setting of the screen driver.
+ * PARAMETERS:  keyP - key in the category "screen0"
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SpeedWriteKey(const char *keyP)
+{
+    char value[SPEED_LINE_LENGTH / 2];
+    char line[SPEED_LINE_LENGTH];
+    word size;
+
+    value[0] = 0;
+    if (InitFileReadStringBuffer("screen0", keyP, value,
+                                 sizeof(value) - 1, &size)) {
+        strcpy(value, "-");
+    }
+    sprintf(line, "%s: %s", keyP, value);
+    SpeedWriteLine(line);
+}
+
+/***********************************************************************
+ *              SpeedWriteResult
+ ***********************************************************************
+ * SYNOPSIS:    Write the time of one step.
+ * PARAMETERS:  nameP - name of the test
+ *              count - number of objects
+ *              mode - how the round draws
+ *              ticks - measured time
+ *              steps - number of steps in this time
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SpeedWriteResult(const char *nameP, word count, SpeedMode mode, dword ticks,
+                 word steps)
+{
+    char line[SPEED_LINE_LENGTH];
+    dword time;
+
+    /* 1/10 ms. A result below 1 tick is not exact, thus many steps. */
+    time = ticks * (10000 / SPEED_TICKS) / steps;
+    sprintf(line, "%-5u %-6s %-14s %6ld.%ld ms (%u steps)", count,
+            speedModes[mode], nameP, time / 10, time % 10, steps);
+    SpeedWriteLine(line);
+}
+
+/***********************************************************************
+ *              SpeedRandom
+ ***********************************************************************
+ * SYNOPSIS:    Get a pseudo random number. The drawing is the same in each run.
+ * PARAMETERS:  seedP - state
+ *              limit - result is below this number
+ * RETURN:      number
+ ***********************************************************************/
+static word _pascal
+SpeedRandom(dword *seedP, word limit)
+{
+    *seedP = *seedP * 1103515245 + 12345;
+    return (word) (*seedP >> 16) % limit;
+}
+
+/***********************************************************************
+ *              SpeedCreateList
+ ***********************************************************************
+ * SYNOPSIS:    Make the list of the test objects: half lines, a quarter
+ *              rectangles, a quarter ellipses.
+ * PARAMETERS:  void
+ * RETURN:      block with SPEED_MAX_OBJECTS SpeedObject structures
+ ***********************************************************************/
+static MemHandle _pascal
+SpeedCreateList(void)
+{
+    MemHandle listH;
+    SpeedObject *objectP;
+    dword seed = 7;
+    word i;
+    word kind;
+
+    listH = MemAlloc(SPEED_MAX_OBJECTS * sizeof(SpeedObject), HF_SWAPABLE,
+                     0);
+    objectP = MemLock(listH);
+    for (i = 0; i < SPEED_MAX_OBJECTS; i++, objectP++) {
+        kind = SpeedRandom(&seed, 4);
+        objectP->SO_kind = (kind == 2) ? SK_RECT :
+                           (kind == 3) ? SK_ELLIPSE : SK_LINE;
+        objectP->SO_x = SpeedRandom(&seed, CAD_DEFAULT_WIDTH -
+                                    2 * SPEED_MAX_SIZE) + SPEED_MAX_SIZE;
+        objectP->SO_y = SpeedRandom(&seed, CAD_DEFAULT_HEIGHT -
+                                    2 * SPEED_MAX_SIZE) + SPEED_MAX_SIZE;
+        objectP->SO_width = SpeedRandom(&seed, SPEED_MAX_SIZE) + 4;
+        objectP->SO_height = SpeedRandom(&seed, SPEED_MAX_SIZE) + 4;
+        if (objectP->SO_kind == SK_LINE && (i & 1)) {
+            objectP->SO_width = -objectP->SO_width;
+        }
+    }
+    MemUnlock(listH);
+    return listH;
+}
+
+/***********************************************************************
+ *              SpeedAddObjects
+ ***********************************************************************
+ * SYNOPSIS:    Make GrObj objects from a part of the list.
+ * PARAMETERS:  listH - list
+ *              from, to - first object, and the object after the last
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SpeedAddObjects(MemHandle listH, word from, word to)
+{
+    GrObjInitializeData data;
+    SpeedObject object;
+    ClassStruct *classP;
+    optr bodyO = global.body;
+    optr objO;
+
+    memset(&data, 0, sizeof(data));
+    for (; from < to; from++) {
+        object = ((SpeedObject *) MemLock(listH))[from];
+        MemUnlock(listH);
+
+        classP = (object.SO_kind == SK_LINE) ? (ClassStruct *) &LineClass :
+                 (object.SO_kind == SK_RECT) ? (ClassStruct *) &RectClass :
+                 (ClassStruct *) &EllipseClass;
+        data.GOID_position.PDF_x.DWF_int = object.SO_x;
+        data.GOID_position.PDF_y.DWF_int = object.SO_y;
+        data.GOID_width.WWF_int = object.SO_width;
+        data.GOID_height.WWF_int = object.SO_height;
+
+        objO = @call bodyO::MSG_GB_INSTANTIATE_GROBJ(classP);
+        @call objO::MSG_GO_INITIALIZE(&data);
+        @call objO::MSG_GO_NOTIFY_GROBJ_VALID();
+
+        /* The default is a solid area, but the list draws only outlines */
+        @call objO::MSG_GO_SET_AREA_MASK(SDM_0);
+        @call bodyO::MSG_GB_ADD_GROBJ(objO,
+            GOBAGOR_LAST | GOBAGOF_DRAW_LIST_POSITION);
+    }
+}
+
+/***********************************************************************
+ *              CadSpeedDrawList
+ ***********************************************************************
+ * SYNOPSIS:    Draw the test drawing without GrObj. Only objects in the update
+ *              region are drawn, the same as GrObj does.
+ * PARAMETERS:  gstateH - gstate of the update
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadSpeedDrawList(GStateHandle gstateH)
+{
+    CadSpeedInstance *speedP;
+    SpeedObject *objectP;
+    Rectangle mask;
+    MemHandle listH;
+    SpeedMode mode;
+    word count;
+    sword left;
+    sword right;
+    sword bottom;
+
+    /* The document calls this, the block of our object is not locked */
+    ObjLockObjBlock(OptrToHandle(@CadSpeed));
+    speedP = ObjDeref(@CadSpeed, 0);
+    listH = speedP->CSI_list;
+    count = speedP->CSI_count;
+    mode = speedRounds[speedP->CSI_round].SR_mode;
+    MemUnlock(OptrToHandle(@CadSpeed));
+
+    GrGetMaskBounds(gstateH, &mask);
+    GrSetLineWidth(gstateH, (mode == SM_THIN) ? 0 : MakeWWFixed(1));
+    objectP = MemLock(listH);
+    for (; count; count--, objectP++) {
+        left = objectP->SO_x;
+        right = left + objectP->SO_width;
+        bottom = objectP->SO_y + objectP->SO_height;
+        if (max(left, right) < mask.R_left || min(left, right) > mask.R_right
+            || bottom < mask.R_top || objectP->SO_y > mask.R_bottom) {
+            continue;
+        }
+        switch (objectP->SO_kind) {
+        case SK_LINE:
+            GrDrawLine(gstateH, left, objectP->SO_y, right, bottom);
+            break;
+        case SK_RECT:
+            GrDrawRect(gstateH, left, objectP->SO_y, right, bottom);
+            break;
+        default:
+            GrDrawEllipse(gstateH, left, objectP->SO_y, right, bottom);
+            break;
+        }
+    }
+    MemUnlock(listH);
+}
+
+/***********************************************************************
+ *              SpeedDoStep
+ ***********************************************************************
+ * SYNOPSIS:    Send one step to the view. Odd steps go back, thus the drawing
+ *              is at the same position after two steps.
+ * PARAMETERS:  viewO - view
+ *              phase - what to do
+ *              back - TRUE for the way back
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SpeedDoStep(optr viewO, word phase, Boolean back)
+{
+    WWFixedAsDWord scale = SPEED_SCALE;
+
+    switch (phase) {
+    case SP_LINE:
+        if (back) {
+            @send viewO::MSG_GEN_VIEW_SCROLL_UP();
+        } else {
+            @send viewO::MSG_GEN_VIEW_SCROLL_DOWN();
+        }
+        break;
+    case SP_PAGE:
+        if (back) {
+            @send viewO::MSG_GEN_VIEW_SCROLL_PAGE_UP();
+        } else {
+            @send viewO::MSG_GEN_VIEW_SCROLL_PAGE_DOWN();
+        }
+        break;
+    case SP_REDRAW:
+        @send viewO::MSG_GEN_VIEW_REDRAW_CONTENT();
+        break;
+    case SP_ZOOM:
+        if (!back) {
+            scale = MakeWWFixed(1);
+        }
+        @send viewO::MSG_GEN_VIEW_SET_SCALE_FACTOR(0, 0,
+            SVT_AROUND_UPPER_LEFT, scale, scale);
+        break;
+    }
+}
+
+/***********************************************************************
+ *              SpeedMeasureSnap
+ ***********************************************************************
+ * SYNOPSIS:    Measure the search for an end point, as for each mouse event.
+ * PARAMETERS:  count - number of objects
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SpeedMeasureSnap(word count)
+{
+    GrObjBodyInstance *bodyP;
+    PointDWFixed point;
+    optr rulerO;
+    dword start;
+    dword ticks;
+    word steps = 0;
+    word i;
+
+    ObjLockObjBlock(OptrToHandle(global.body));
+    bodyP = ObjDerefVis(global.body);
+    rulerO = bodyP->GBI_ruler;
+    MemUnlock(OptrToHandle(global.body));
+
+    start = TimerGetCount();
+    do {
+        for (i = 0; i < SPEED_SNAP_POINTS; i++) {
+            /* Nothing is near the corner of the page */
+            memset(&point, 0, sizeof(point));
+            @call rulerO::MSG_VIS_RULER_SNAP_TO_GRID_X(&point);
+        }
+        steps += SPEED_SNAP_POINTS;
+        ticks = TimerGetCount() - start;
+    } while (ticks < SPEED_TICKS);
+    SpeedWriteResult("snap search", count, SM_GROBJ, ticks, steps);
+
+    /* The first search after a change makes the index */
+    steps = 0;
+    start = TimerGetCount();
+    do {
+        CadIndexFree(NullOptr);
+        memset(&point, 0, sizeof(point));
+        @call rulerO::MSG_VIS_RULER_SNAP_TO_GRID_X(&point);
+        steps++;
+        ticks = TimerGetCount() - start;
+    } while (ticks < SPEED_TICKS);
+    SpeedWriteResult("snap index", count, SM_GROBJ, ticks, steps);
+}
+
+/***********************************************************************
+ *              SpeedMeasureWalk
+ ***********************************************************************
+ * SYNOPSIS:    Measure what the library needs to look at all objects when
+ *              nothing is to draw. An index could save this in each redraw,
+ *              for example when the view scrolls by one line.
+ * PARAMETERS:  nameP - name of the test
+ *              count - number of objects
+ *              flags - GrObjDrawFlags
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SpeedMeasureWalk(const char *nameP, word count, GrObjDrawFlags flags)
+{
+    GStateHandle gstateH;
+    dword start;
+    dword ticks;
+    word steps = 0;
+
+    /* There is no object in this corner of the page */
+    gstateH = @call global.body::MSG_GB_CREATE_GSTATE();
+    GrSetClipRect(gstateH, PCT_REPLACE, 2, 2, 4, 4);
+    start = TimerGetCount();
+    do {
+        @call global.body::MSG_GB_DRAW(gstateH, DF_EXPOSED, flags);
+        steps++;
+        ticks = TimerGetCount() - start;
+    } while (ticks < SPEED_TICKS);
+    GrDestroyState(gstateH);
+    SpeedWriteResult(nameP, count, SM_GROBJ, ticks, steps);
+}
+
+/***********************************************************************
+ *              SpeedMeasureCross
+ ***********************************************************************
+ * SYNOPSIS:    Measure one move of the cross-hair: remove it and draw it again.
+ *              Creating the gstate is included, as for each mouse event.
+ * PARAMETERS:  nameP - name of the test
+ *              parts - lines to draw
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SpeedMeasureCross(const char *nameP, CadCrossParts parts)
+{
+    GStateHandle gstateH;
+    PointDWFixed point;
+    dword start;
+    dword ticks;
+    word steps = 0;
+    word i;
+
+    memset(&point, 0, sizeof(point));
+    start = TimerGetCount();
+    do {
+        for (i = 0; i < SPEED_CROSS_MOVES; i++) {
+            point.PDF_x.DWF_int = 50 + i;
+            point.PDF_y.DWF_int = 50 + i;
+            gstateH = @call global.body::MSG_GB_CREATE_GSTATE();
+            CadCrossDraw(gstateH, &point, parts);
+            CadCrossDraw(gstateH, &point, parts);
+            GrDestroyState(gstateH);
+        }
+        steps += SPEED_CROSS_MOVES;
+        ticks = TimerGetCount() - start;
+    } while (ticks < SPEED_MIN_TICKS);
+    SpeedWriteResult(nameP, 0, SM_GROBJ, ticks, steps);
+}
+
+/***********************************************************************
+ *              SpeedMeasureStatus
+ ***********************************************************************
+ * SYNOPSIS:    Measure the coordinates in the status line, one change of both
+ *              values for each mouse event. "units only" is the conversion
+ *              without the display.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SpeedMeasureStatus(void)
+{
+    CadUnits units;
+    PointDWFixed point;
+    dword start;
+    dword ticks;
+    sdword xValue;
+    sdword yValue;
+    word steps;
+    Boolean show = TRUE;
+
+    memset(&units, 0, sizeof(units));
+    units.CU_unit = CUT_METER;
+    units.CU_paper = 1;
+    units.CU_real = 50;
+    units.CU_decimals = 3;
+    memset(&point, 0, sizeof(point));
+    do {
+        steps = 0;
+        start = TimerGetCount();
+        do {
+            point.PDF_x.DWF_int = 50 + steps % SPEED_CROSS_MOVES;
+            point.PDF_y.DWF_int = 50 + steps % SPEED_CROSS_MOVES;
+            if (show) {
+                CadStatusShowPosition(&units, &point);
+            } else {
+                CadUnitsGetPosition(&units, &point, &xValue, &yValue);
+            }
+            steps++;
+            ticks = TimerGetCount() - start;
+        } while (ticks < SPEED_MIN_TICKS);
+        SpeedWriteResult(show ? "coordinates" : "  units only", 0, SM_GROBJ,
+                         ticks, steps);
+        show = !show;
+    } while (!show);
+}
+
+/***********************************************************************
+ *              SpeedStartPhase
+ ***********************************************************************
+ * SYNOPSIS:    Go to the start position and draw once. The steps follow.
+ * PARAMETERS:  speedO - this object
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SpeedStartPhase(optr speedO)
+{
+    CadSpeedInstance *speedP = ObjDeref(speedO, 0);
+    optr viewO = speedP->CSI_view;
+
+    speedP->CSI_warm = TRUE;
+    speedP->CSI_state = SS_WAIT_DRAW;
+    speedP->CSI_last = TimerGetCount();
+    @send viewO::MSG_GEN_VIEW_SET_SCALE_FACTOR(0, 0, SVT_AROUND_UPPER_LEFT,
+                                               SPEED_SCALE, SPEED_SCALE);
+    @send viewO::MSG_GEN_VIEW_SET_ORIGIN(0, 0);
+    @send viewO::MSG_GEN_VIEW_REDRAW_CONTENT();
+}
+
+/***********************************************************************
+ *              SpeedStartRound
+ ***********************************************************************
+ * SYNOPSIS:    Add the objects of this round and start its first phase.
+ * PARAMETERS:  speedO - this object
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SpeedStartRound(optr speedO)
+{
+    CadSpeedInstance *speedP = ObjDeref(speedO, 0);
+    word old = speedP->CSI_count;
+    word count = speedRounds[speedP->CSI_round].SR_count;
+    SpeedMode mode = speedRounds[speedP->CSI_round].SR_mode;
+    dword start;
+
+    global.speedList = (mode == SM_LIST || mode == SM_THIN);
+    global.viewOptions = (speedP->CSI_userOptions & ~CAD_VO_THIN_LINES) |
+                         ((mode == SM_GROBJ_THIN) ? CAD_VO_THIN_LINES : 0);
+    if (count != old) {
+        start = TimerGetCount();
+        SpeedAddObjects(speedP->CSI_list, old, count);
+        speedP = ObjDeref(speedO, 0);
+        speedP->CSI_count = count;
+        SpeedWriteResult("create", count, SM_GROBJ,
+                         TimerGetCount() - start, count - old);
+    }
+    speedP->CSI_phase = 0;
+    SpeedStartPhase(speedO);
+}
+
+/***********************************************************************
+ *              SpeedEnd
+ ***********************************************************************
+ * SYNOPSIS:    The test is complete or the document closed.
+ * PARAMETERS:  speedO - this object
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SpeedEnd(optr speedO)
+{
+    CadSpeedInstance *speedP = ObjDeref(speedO, 0);
+    optr viewO = speedP->CSI_view;
+
+    speedP->CSI_state = SS_IDLE;
+    TimerStop(speedP->CSI_timer, speedP->CSI_timerID);
+    MemFree(speedP->CSI_list);
+    speedP->CSI_list = NullHandle;
+    global.speedRuns = FALSE;
+    global.speedList = FALSE;
+    global.viewOptions = speedP->CSI_userOptions;
+    if (global.body) {
+        /* Show the objects, with the line width that the user wants */
+        @send viewO::MSG_GEN_VIEW_REDRAW_CONTENT();
+    }
+    @call process::MSG_GEN_PROCESS_UNDO_ACCEPT_ACTIONS();
+}
+
+/***********************************************************************
+ *              MSG_CAD_SPEED_START for CadSpeedClass
+ ***********************************************************************
+ * SYNOPSIS:    Start the test in the active document.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadSpeedClass, MSG_CAD_SPEED_START
+{
+    GrObjBodyInstance *bodyP;
+    word children = 1;
+    optr documentO;
+
+    if (pself->CSI_state != SS_IDLE) {
+        return;
+    }
+    if (global.body) {
+        ObjLockObjBlock(OptrToHandle(global.body));
+        bodyP = ObjDerefVis(global.body);
+        children = bodyP->GBI_childCount;
+        MemUnlock(OptrToHandle(global.body));
+    }
+    if (children) {
+        UserStandardDialogOptr((void*)0, (void*)0, NullOptr, NullOptr,
+            @SpeedEmptyError,
+            (CDT_NOTIFICATION << CDBF_DIALOG_TYPE_OFFSET) |
+            (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
+        return;
+    }
+
+    documentO = @call global.body::MSG_VIS_FIND_PARENT();
+    pself = ObjDeref(oself, 0);
+    pself->CSI_view = @call documentO::MSG_CAD_DOCUMENT_GET_VIEW();
+    pself = ObjDeref(oself, 0);
+    pself->CSI_list = SpeedCreateList();
+    pself->CSI_count = 0;
+    pself->CSI_round = 0;
+    pself->CSI_last = TimerGetCount();
+    pself->CSI_timer = TimerStart(TIMER_EVENT_CONTINUAL, oself,
+                                  SPEED_TICKS, MSG_CAD_SPEED_WATCHDOG,
+                                  SPEED_TICKS, &pself->CSI_timerID);
+    pself->CSI_userOptions = global.viewOptions;
+    global.speedRuns = TRUE;
+    @call process::MSG_GEN_PROCESS_UNDO_IGNORE_ACTIONS(TRUE);
+
+#if ERROR_CHECK
+    SpeedWriteLine("--- GeoSketch speed test (EC version: too slow) ---");
+#else
+    SpeedWriteLine("--- GeoSketch speed test ---");
+#endif
+    SpeedWriteKey("driver");
+    SpeedWriteKey("device");
+    SpeedWriteKey("acceleration");
+    SpeedStartRound(oself);
+}
+
+/***********************************************************************
+ *              MSG_CAD_SPEED_DRAWN for CadSpeedClass
+ ***********************************************************************
+ * SYNOPSIS:    The document was drawn. One step can make more than one redraw,
+ *              thus send a message through the UI thread and back. It comes
+ *              after all redraws of this step.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadSpeedClass, MSG_CAD_SPEED_DRAWN
+{
+    EventHandle eventH;
+    optr viewO = pself->CSI_view;
+
+    pself->CSI_last = TimerGetCount();
+    if (pself->CSI_state == SS_WAIT_DRAW) {
+        pself->CSI_state = SS_WAIT_SYNC;
+        eventH = @record oself::MSG_CAD_SPEED_NEXT();
+        @send viewO::MSG_META_DISPATCH_EVENT(eventH, 0);
+    }
+}
+
+/***********************************************************************
+ *              SpeedEndRound
+ ***********************************************************************
+ * SYNOPSIS:    The steps of a round are complete. Measure what does not need
+ *              the view, then start the next round.
+ * PARAMETERS:  speedO - this object
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+SpeedEndRound(optr speedO)
+{
+    CadSpeedInstance *speedP = ObjDeref(speedO, 0);
+    word count = speedP->CSI_count;
+
+    if (speedRounds[speedP->CSI_round].SR_mode == SM_GROBJ) {
+        SpeedMeasureSnap(count);
+        SpeedMeasureWalk("walk objects", count, GODF_DRAW_OBJECTS_ONLY);
+        SpeedMeasureWalk("walk handles", count, 0);
+    }
+    if (!count) {
+        SpeedMeasureCross("cross-hair", CCP_BOTH);
+        SpeedMeasureCross("  horizontal", CCP_HORIZONTAL);
+        SpeedMeasureCross("  vertical", CCP_VERTICAL);
+        SpeedMeasureStatus();
+    }
+    speedP = ObjDeref(speedO, 0);
+    speedP->CSI_round++;
+    if (speedP->CSI_round < SPEED_ROUNDS) {
+        SpeedStartRound(speedO);
+        return;
+    }
+    SpeedEnd(speedO);
+    SpeedWriteLine("complete");
+    UserStandardDialogOptr((void*)0, (void*)0, NullOptr, NullOptr,
+        @SpeedDoneText,
+        (CDT_NOTIFICATION << CDBF_DIALOG_TYPE_OFFSET) |
+        (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
+}
+
+/***********************************************************************
+ *              MSG_CAD_SPEED_NEXT for CadSpeedClass
+ ***********************************************************************
+ * SYNOPSIS:    A step is complete. Do the next step, phase or round.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadSpeedClass, MSG_CAD_SPEED_NEXT
+{
+    word phase = pself->CSI_phase;
+    word count = pself->CSI_count;
+    dword ticks;
+
+    if (pself->CSI_state != SS_WAIT_SYNC) {
+        return;
+    }
+    if (!global.body) {
+        SpeedEnd(oself);
+        return;
+    }
+
+    if (phase == SP_STILL) {
+        SpeedEndRound(oself);
+        return;
+    }
+    if (pself->CSI_warm) {
+        pself->CSI_warm = FALSE;
+        pself->CSI_steps = 0;
+        pself->CSI_start = TimerGetCount();
+    } else {
+        pself->CSI_steps++;
+        ticks = TimerGetCount() - pself->CSI_start;
+        if (ticks >= SPEED_MIN_TICKS && !(pself->CSI_steps & 1)) {
+            SpeedWriteResult(speedNames[phase], count,
+                             speedRounds[pself->CSI_round].SR_mode, ticks,
+                             pself->CSI_steps);
+            pself->CSI_phase++;
+            SpeedStartPhase(oself);
+            return;
+        }
+    }
+    pself->CSI_state = SS_WAIT_DRAW;
+    SpeedDoStep(pself->CSI_view, phase, pself->CSI_steps & 1);
+}
+
+/***********************************************************************
+ *              MSG_CAD_SPEED_WATCHDOG for CadSpeedClass
+ ***********************************************************************
+ * SYNOPSIS:    Stop the test if a step makes no redraw, for example because the
+ *              window shows the full page and cannot scroll.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadSpeedClass, MSG_CAD_SPEED_WATCHDOG
+{
+    if (pself->CSI_state == SS_IDLE ||
+        TimerGetCount() - pself->CSI_last < SPEED_TIMEOUT) {
+        return;
+    }
+    SpeedWriteLine("stopped: no redraw");
+    SpeedEnd(oself);
+}

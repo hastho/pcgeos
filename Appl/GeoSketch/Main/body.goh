@@ -1,0 +1,86 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Main/body.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Drawing area of a document. It executes the layer commands.
+ *
+ ***********************************************************************/
+
+#ifndef _BODY_GOH_
+#define _BODY_GOH_
+
+/* Stack parameters of MSG_META_STYLED_OBJECT_APPLY_STYLE. Same layout as
+ * SSCApplyDeleteStyleParams in Include/Objects/styles.def. */
+typedef struct {
+    ClassStruct     *CASP_class;
+    WordFlags       CASP_flags;
+    word            CASP_style;
+} CadApplyStyleParams;
+
+/* Stack parameters of MSG_META_STYLED_OBJECT_REDEFINE_STYLE. Same layout as
+ * SSCDefineStyleParams in Include/Objects/styles.def. The structure in
+ * styles.goh has no class. */
+typedef struct {
+    ClassStruct     *CRSP_class;
+    word            CRSP_areaToken;
+    word            CRSP_lineToken;
+    word            CRSP_unused[MAX_STYLE_SHEET_ATTRS - 2];
+    word            CRSP_style;
+    optr            CRSP_attrList;      /* not used by this message */
+    optr            CRSP_textObject;    /* not used */
+    optr            CRSP_extraUI;       /* not used */
+    byte            CRSP_reserved[6];
+} CadRedefineStyleParams;
+
+@class CadBodyClass, GrObjBodyClass;
+
+/* Change a layer. Shows a message if this is not possible.
+ *      command - CadLayerCommand
+ *      style - layer, not used for CLC_NEW
+ *      nameH - for CLC_NEW and CLC_RENAME: block with the name. The handler
+ *              frees it. */
+@message void MSG_CAD_BODY_LAYER_COMMAND(word command = cx, word style = dx,
+                                         MemHandle nameH = bp);
+
+/* Send the layers of this document to the layer controller */
+@message void MSG_CAD_BODY_NOTIFY_LAYERS();
+
+@endc
+
+/*
+ * Prototypes for messages that styles.goh and grobj.goh declare without the
+ * parameters or with a wrong return register. Use them as
+ * "@call {prototype} object::msg()", where msg is a variable. Registers: see
+ * the handlers in Library/GrObj/Attr/attrMgr.asm and attrStyle.asm.
+ */
+/* MSG_META_STYLED_OBJECT_APPLY_STYLE */
+@prototype void CAD_APPLY_STYLE_PROTO(CadApplyStyleParams *params = ss:bp);
+/* MSG_META_STYLED_OBJECT_REDEFINE_STYLE */
+@prototype void CAD_REDEFINE_STYLE_PROTO(
+    CadRedefineStyleParams *params = ss:bp);
+/* MSG_GOAM_GET_STYLE_ARRAY, _GET_LINE_ATTR_ARRAY, _GET_AREA_ATTR_ARRAY */
+@prototype VMBlockHandle CAD_GET_ARRAY_PROTO() = cx;
+
+/* Send a CadLayerNotify block to the layer controller. NullHandle disables the
+ * controller. */
+extern void _pascal CadBodySendNotify(MemHandle dataH);
+
+/* Put a new object behind the last one. Fast, for many objects. Without undo and
+ * drawing. Call CadIndexFree after the last object. */
+extern void _pascal CadBodyAddLast(optr bodyO, optr objO);
+
+/* Collect what the layer routines need */
+extern void _pascal CadBodyGetSheet(optr bodyO, CadLayerSheet *sheetP);
+
+/* Get the ruler with the grid and the snap */
+extern optr _pascal CadBodyGetRuler(optr bodyO);
+
+/* TRUE if the user edits an object of the body, for example a text */
+extern Boolean _pascal CadBodyIsEditing(optr bodyO);
+
+#endif

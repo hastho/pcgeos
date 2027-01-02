@@ -1,0 +1,112 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Dxf/dxfcolor.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Color numbers of DXF. No GEOS calls, see Tests/dxf.sh.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+
+/***********************************************************************
+ *              DxfGetColor
+ ***********************************************************************
+ * SYNOPSIS:    Get a color of the AutoCAD palette.
+ * PARAMETERS:  index - 1 to 255
+ *              rgbP - result, 3 bytes
+ * RETURN:      void
+ * STRATEGY:    1 to 6 are the pure colors, 10 to 249 are a color wheel: each
+ *              ten numbers are 15 degrees. Of these, two numbers each have the
+ *              same brightness, and the odd number has half of the saturation.
+ ***********************************************************************/
+void _pascal
+DxfGetColor(word index, byte *rgbP)
+{
+    word value;
+    word step;
+    word part;
+    word i;
+
+    if (index < 10) {
+        /* Bits of 1 to 7: red, yellow, green, cyan, blue, magenta, black */
+        part = (0x05462310L >> (index * 4)) & 7;
+        if (index == 1) {
+            part = 1;
+        }
+        for (i = 0; i < 3; i++) {
+            rgbP[i] = (part & (1 << i)) ? 255 : 0;
+        }
+        if (index > 7) {
+            rgbP[0] = rgbP[1] = rgbP[2] = (index == 8) ? 128 : 192;
+        }
+        return;
+    }
+    if (index >= 250) {
+        rgbP[0] = rgbP[1] = rgbP[2] = 51 + (index - 250) * 41 -
+                                      (index == 255);
+        return;
+    }
+
+    value = index % 10;
+    step = index / 10 - 1;
+    switch (value / 2) {
+        case 0:  part = 255; break;
+        case 1:  part = 165; break;
+        case 2:  part = 127; break;
+        case 3:  part = 76; break;
+        default: part = 38;
+    }
+    for (i = 0; i < 3; i++) {
+        /* Distance to the pure red, green or blue, in steps of 15 degrees */
+        word distance = (step + 24 - i * 8) % 24;
+        word color;
+
+        if (distance > 12) {
+            distance = 24 - distance;
+        }
+        color = (distance <= 4) ? part :
+                (distance >= 8) ? 0 : part * (8 - distance) / 4;
+        if (value & 1) {
+            color = (color + part) / 2;
+        }
+        rgbP[i] = (byte) color;
+    }
+}
+
+/***********************************************************************
+ *              DxfFindColor
+ ***********************************************************************
+ * SYNOPSIS:    Find the most similar color of the palette.
+ * PARAMETERS:  red, green, blue - color
+ * RETURN:      number, the lowest one of equal colors
+ ***********************************************************************/
+word _pascal
+DxfFindColor(byte red, byte green, byte blue)
+{
+    byte rgb[3];
+    dword best = 0xffffffffL;
+    dword difference;
+    word result = DXF_COLOR_BLACK;
+    word i;
+    sword way;
+
+    for (i = 1; i < 256; i++) {
+        DxfGetColor(i, rgb);
+        way = (sword) red - rgb[0];
+        difference = (sdword) way * way;
+        way = (sword) green - rgb[1];
+        difference += (sdword) way * way;
+        way = (sword) blue - rgb[2];
+        difference += (sdword) way * way;
+        if (difference < best) {
+            best = difference;
+            result = i;
+        }
+    }
+    return result;
+}

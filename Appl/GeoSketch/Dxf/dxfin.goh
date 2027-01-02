@@ -1,0 +1,153 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Dxf/dxfin.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Import of a DXF file. Dxf/dxfin.goc reads the file, and Dxf/dxfmake.goc
+ *      makes the objects.
+ *
+ *      The file is read three times: for the layers, the blocks and the largest
+ *      number, then for the bounds, and then for the objects. Thus no part of
+ *      it must be in memory. Nothing in the file is trusted.
+ *
+ ***********************************************************************/
+
+#ifndef _DXFIN_GOH_
+#define _DXFIN_GOH_
+
+#define DXF_MAX_LAYERS          500
+#define DXF_MAX_BLOCKS          2000
+#define DXF_MAX_DEPTH           6       /* block in a block */
+#define DXF_MAX_WORK            30000   /* entities, also those in blocks */
+#define DXF_MAX_PARTS           1000    /* objects in one group */
+
+/* The order is the same as in dxfTypeNames */
+typedef enum {
+    DET_LINE, DET_CIRCLE, DET_ARC, DET_ELLIPSE, DET_LWPOLYLINE, DET_LEADER,
+    DET_POLYLINE, DET_VERTEX, DET_SEQEND, DET_TEXT, DET_MTEXT, DET_ATTRIB,
+    DET_SOLID, DET_TRACE, DET_3DFACE, DET_INSERT, DET_DIMENSION, DET_BLOCK,
+    DET_LAYER, DET_ATTDEF, DET_VIEWPORT, DET_ENDBLK, DET_ENDSEC, DET_EOF,
+    DET_UNKNOWN
+} DxfEntityType;
+
+typedef struct {
+    dword           DL_hash;            /* name */
+    word            DL_style;           /* or CA_NULL_ELEMENT: not used yet */
+    word            DL_lineToken;       /* of the style, see DL_isReady */
+    word            DL_areaToken;
+    byte            DL_color;
+    byte            DL_lineStyle;
+    Boolean         DL_isReady;         /* DL_lineToken has DL_color and
+                                         * DL_lineStyle */
+    CadLayerFlags   DL_state;
+    char            DL_name[DXF_NAME_LENGTH];
+} DxfLayer;
+
+typedef struct {
+    dword           DB_hash;            /* name */
+    dword           DB_position;        /* in the file */
+} DxfBlock;
+
+/* Attributes of an object */
+typedef struct {
+    word            DA_layer;           /* index */
+    word            DA_color;
+    word            DA_lineStyle;
+} DxfAttributes;
+
+/* All groups of an entity that we use. See the DXF reference for the codes. */
+typedef struct {
+    dword           DE_name;            /* 2 */
+    CadVector       DE_points[4];       /* 10 to 13, 20 to 23 */
+    sdword          DE_size;            /* 40 */
+    sdword          DE_ratio;           /* 40, DXF_DECIMALS */
+    CadVector       DE_factor;          /* 41, 42, DXF_DECIMALS */
+    sdword          DE_bulge;           /* 42, without it 0 */
+    CadVector       DE_space;           /* 44, 45 */
+    sdword          DE_angle;           /* 50 */
+    sdword          DE_endAngle;        /* 51 */
+    sword           DE_color;           /* 62 */
+    word            DE_layer;           /* 8, index */
+    word            DE_lineStyle;       /* 6, or one of the two below */
+    Boolean         DE_onPaper;         /* 67: not in the model */
+    word            DE_flags;           /* 70 */
+    word            DE_flags71;
+    word            DE_flags72;
+    word            DE_flags73;
+    Boolean         DE_hasDirection;    /* there is a group 11 */
+    Boolean         DE_mirrored;        /* 230 */
+    char            DE_text[DXF_TEXT_LENGTH];   /* 1, 3 */
+} DxfEntity;
+
+#define DXF_STYLE_BY_LAYER      0x100
+#define DXF_STYLE_BY_BLOCK      0x101
+
+typedef struct {
+    /* File */
+    FileHandle      DI_fileH;
+    dword           DI_start;           /* position of the buffer */
+    word            DI_used;
+    word            DI_next;            /* in the buffer */
+    Boolean         DI_atEnd;
+    word            DI_code;            /* current group */
+    dword           DI_pairStart;       /* its position in the file */
+    char            DI_value[DXF_TEXT_LENGTH];
+    char            DI_buffer[DXF_BUFFER_SIZE];
+
+    /* Result of the first pass */
+    Boolean         DI_utf8;
+    word            DI_fileUnits;       /* $INSUNITS */
+    word            DI_decimals;        /* of all sizes */
+    dword           DI_entities;        /* position, or 0 */
+    MemHandle       DI_tablesH;
+    ChunkHandle     DI_layers;          /* DxfLayer */
+    ChunkHandle     DI_blocks;          /* DxfBlock */
+
+    DxfEntity       DI_entity;
+    DxfAttributes   DI_attributes;
+    word            DI_work;
+    Boolean         DI_stopped;         /* DXF_MAX_WORK */
+    word            DI_skipped;         /* entities we do not know */
+
+    /* Second pass: get the bounds and do not make objects */
+    Boolean         DI_measure;
+    Boolean         DI_hasBounds;
+    CadVector       DI_least;
+    CadVector       DI_most;
+
+    /* Third pass */
+    CadUnits        DI_units;
+    CadLayerSheet   DI_sheet;
+    DxfAttributes   DI_lastAttributes;  /* of DI_lastLine */
+    word            DI_lastLine;        /* token, or CA_NULL_ELEMENT */
+    word            DI_count;           /* parts of the current object */
+    optr            DI_parts[DXF_MAX_PARTS];
+} DxfImport;
+
+/* Get a layer of the table. Unlock DI_tablesH afterwards. */
+extern DxfLayer * _pascal DxfLockLayer(DxfImport *importP, word index);
+
+/* Dxf/dxfmake.goc: make objects, or only add them to the bounds. The
+ * coordinates are of the file, before the matrix. */
+extern void _pascal DxfMakeLine(DxfImport *importP, DxfMatrix *matrixP,
+                                CadVector *startP, CadVector *endP,
+                                sdword bulge);
+extern void _pascal DxfMakeArc(DxfImport *importP, DxfMatrix *matrixP,
+                               CadVector *centerP, sdword radius,
+                               sdword start, sdword length);
+extern void _pascal DxfMakeEllipse(DxfImport *importP, DxfMatrix *matrixP,
+                                   DxfEntity *entityP);
+extern Boolean _pascal DxfMakeRectangle(DxfImport *importP,
+                                        DxfMatrix *matrixP,
+                                        CadVector *pointsP);
+extern void _pascal DxfMakeText(DxfImport *importP, DxfMatrix *matrixP,
+                                DxfEntity *entityP, Boolean multi);
+
+/* All parts of one entity are made. More than one part becomes a group. */
+extern void _pascal DxfEndObject(DxfImport *importP);
+
+#endif

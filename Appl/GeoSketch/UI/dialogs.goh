@@ -1,0 +1,14 @@
+@extern object CadUnitsDialog;
+@extern object CadUnitList;
+@extern object CadMillimeterItem;
+@extern object CadCentimeterItem;
+@extern object CadMeterItem;
+@extern object CadInchItem;
+@extern object CadFootItem;
+@extern object CadScaleGroup;
+@extern object CadPaperValue;
+@extern object CadRealValue;
+@extern object CadDecimalsValue;
+@extern object CadScaleNote;
+@extern object CadUnitsOKTrigger;
+@extern object CadUnitsCancelTrigger;

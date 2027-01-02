@@ -1,0 +1,104 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        View/thinline.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Draw all GrObj lines with a width of 1 pixel.
+ *
+ *      GrObj has no switch for this. Its quick view also draws thin lines,
+ *      but all in black and without fill and text. All objects of a document
+ *      read their line width from one element array, thus we set the widths
+ *      to 0 in this array while the body draws. The block is not marked
+ *      dirty, and it stays locked until the real widths are back. Thus the
+ *      document file never gets the changed widths.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+
+/***********************************************************************
+ *              ThinGetWidth
+ ***********************************************************************
+ * SYNOPSIS:    Get the address of the line width of an element.
+ * PARAMETERS:  arrayO - array of line attributes, locked
+ *              token - element. A free element is also possible: nobody
+ *                      uses its data.
+ * RETURN:      pointer
+ ***********************************************************************/
+static WWFixed * _pascal
+ThinGetWidth(optr arrayO, word token)
+{
+    GrObjBaseLineAttrElement *elementP;
+    word size;
+
+    elementP = ChunkArrayElementToPtr(arrayO, token, &size);
+    return &elementP->GOBLAE_width;
+}
+
+/***********************************************************************
+ *              CadThinBegin
+ ***********************************************************************
+ * SYNOPSIS:    Set all line widths to 0, which means 1 pixel.
+ * PARAMETERS:  sheetP - attributes of the document
+ *              thinP - gets the data for CadThinEnd
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadThinBegin(CadLayerSheet *sheetP, CadThinLines *thinP)
+{
+    WWFixed *savedP;
+    WWFixed *widthP;
+    optr arrayO;
+    word count;
+    word i;
+
+    arrayO = CadLayerLockLines(sheetP, &thinP->CTL_arrayH);
+    count = ChunkArrayGetCount(arrayO);
+    thinP->CTL_widthsH = NullHandle;
+    if (count) {
+        thinP->CTL_widthsH = MemAlloc(count * sizeof(WWFixed), HF_SWAPABLE,
+                                      0);
+    }
+    if (!thinP->CTL_widthsH) {
+        return;                         /* draw with the real widths */
+    }
+
+    savedP = MemLock(thinP->CTL_widthsH);
+    for (i = 0; i < count; i++) {
+        widthP = ThinGetWidth(arrayO, i);
+        savedP[i] = *widthP;
+        widthP->WWF_int = 0;
+        widthP->WWF_frac = 0;
+    }
+    MemUnlock(thinP->CTL_widthsH);
+}
+
+/***********************************************************************
+ *              CadThinEnd
+ ***********************************************************************
+ * SYNOPSIS:    Set the real line widths again.
+ * PARAMETERS:  thinP - data from CadThinBegin
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadThinEnd(CadThinLines *thinP)
+{
+    WWFixed *savedP;
+    optr arrayO = ConstructOptr(thinP->CTL_arrayH, CAD_ATTR_ARRAY_CHUNK);
+    word count;
+    word i;
+
+    if (thinP->CTL_widthsH) {
+        count = ChunkArrayGetCount(arrayO);
+        savedP = MemLock(thinP->CTL_widthsH);
+        for (i = 0; i < count; i++) {
+            *ThinGetWidth(arrayO, i) = savedP[i];
+        }
+        MemFree(thinP->CTL_widthsH);
+    }
+    VMUnlock(thinP->CTL_arrayH);
+}

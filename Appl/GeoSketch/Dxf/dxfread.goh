@@ -1,0 +1,78 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Dxf/dxfread.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Numbers, text and coordinates of a DXF file. No GEOS calls, see
+ *      Tests/dxf.sh.
+ *
+ *      A size is an integer and a number of decimals, as in Units/cadunits.
+ *      Y goes up, and angles are counterclockwise in 1/10000 degree.
+ *
+ ***********************************************************************/
+
+#ifndef _DXFREAD_GOH_
+#define _DXFREAD_GOH_
+
+#define DXF_DECIMALS            6           /* of factors and bulges */
+#define DXF_FACTOR_ONE          1000000L
+#define DXF_MATRIX_ONE          0x00100000L /* 20 bits for the fraction */
+
+/* Larger sizes are not used, thus the sum of three cannot overflow */
+#define DXF_LARGEST             0x1fffffffL
+
+/* Position and direction of a block in the drawing */
+typedef struct {
+    sdword          DM_e11;         /* x' = e11 * x + e12 * y + DM_x */
+    sdword          DM_e12;
+    sdword          DM_e21;         /* y' = e21 * x + e22 * y + DM_y */
+    sdword          DM_e22;
+    sdword          DM_x;
+    sdword          DM_y;
+} DxfMatrix;
+
+/* Read a number. The result is rounded. +-0x7fffffff if it is too large. */
+extern sdword _pascal DxfReadNumber(const char *textP, word decimals);
+
+/* Get a number for a name. Upper and lower case are the same. */
+extern dword _pascal DxfGetHash(const char *nameP);
+
+/* Get the line style for the name of a line type */
+extern word _pascal DxfFindLineStyle(const char *nameP);
+
+/* Put all angles between 0 and 3599999 */
+extern sdword _pascal DxfFixAngle(sdword angle);
+
+extern void _pascal DxfSetMatrix(DxfMatrix *matrixP);
+
+/* Put a block into a matrix: first -base, then the factors (DXF_DECIMALS),
+ * the angle and the position. matrixP is the input and the result. FALSE if
+ * it is too large. */
+extern Boolean _pascal DxfAddMatrix(DxfMatrix *matrixP, CadVector *baseP,
+                                    CadVector *factorP, sdword angle,
+                                    CadVector *positionP);
+
+/* Move a point with a matrix. FALSE if it is too large. */
+extern Boolean _pascal DxfMovePoint(DxfMatrix *matrixP, CadVector *pointP,
+                                    CadVector *resultP);
+
+/* Get the scale factor (DXF_MATRIX_ONE) if circles stay circles, or 0.
+ * *angleP - turn of the X axis, *mirroredP - TRUE if it is a mirror */
+extern sdword _pascal DxfGetScale(DxfMatrix *matrixP, sdword *angleP,
+                                  Boolean *mirroredP);
+
+/* Get the point of an arc between two points that is in the middle.
+ * bulge - tangent of 1/4 of the angle, DXF_DECIMALS */
+extern void _pascal DxfGetBulge(CadVector *startP, CadVector *endP,
+                                sdword bulge, CadVector *middleP);
+
+/* Replace the codes in a text. Afterwards it has the character set Latin 1,
+ * and C_CR for a new line. utf8 - character set of the file, multi - TRUE for
+ * the codes of MTEXT */
+extern void _pascal DxfFixText(char *textP, Boolean utf8, Boolean multi);
+
+#endif

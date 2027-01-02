@@ -1,0 +1,674 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Layer/cadlayer.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Layer table and GrObj styles. See cadlayer.goh.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+
+/* SEF_PROTECTED in Include/stylesh.def, stylesh.h does not have it */
+#define LAYER_SEF_PROTECTED     0x4000
+/* Data of a style after the NameArrayElement. Same layout as the end of
+ * GrObjStyleElement in grobj.goh. */
+typedef struct {
+    word                    LSD_baseStyle;
+    StyleElementFlags       LSD_flags;
+    byte                    LSD_reserved[6];
+    GrObjStylePrivateData   LSD_privateData;
+    word                    LSD_areaToken;
+    word                    LSD_lineToken;
+} LayerStyleData;
+
+/* Largest area or line attribute element: GrObjFullLineAttrElement */
+#define LAYER_ELEMENT_SIZE      128
+
+/***********************************************************************
+ *              LayerGetArrayBlock
+ ***********************************************************************
+ * SYNOPSIS:    Get the VM block of an array of the attribute manager.
+ * PARAMETERS:  goamO - attribute manager
+ *              msg - MSG_GOAM_GET_STYLE_ARRAY,
+ *                    MSG_GOAM_GET_LINE_ATTR_ARRAY or
+ *                    MSG_GOAM_GET_AREA_ATTR_ARRAY
+ * RETURN:      VM block handle
+ ***********************************************************************/
+static VMBlockHandle _pascal
+LayerGetArrayBlock(optr goamO, Message msg)
+{
+    /* GOC uses the prototype only if the message is a variable */
+    return @call {CAD_GET_ARRAY_PROTO} goamO::msg();
+}
+
+/***********************************************************************
+ *              LayerLockArray
+ ***********************************************************************
+ * SYNOPSIS:    Lock one of the element arrays of the attribute manager.
+ * PARAMETERS:  fileH, blockH - block of the array
+ *              memHP - returns the handle for VMUnlock
+ * RETURN:      optr of the array
+ ***********************************************************************/
+static optr _pascal
+LayerLockArray(VMFileHandle fileH, VMBlockHandle blockH, MemHandle *memHP)
+{
+    VMLock(fileH, blockH, memHP);
+    return ConstructOptr(*memHP, CAD_ATTR_ARRAY_CHUNK);
+}
+
+/***********************************************************************
+ *              CadLayerLockLines
+ ***********************************************************************
+ * SYNOPSIS:    Lock the line attributes of all objects of the document.
+ * PARAMETERS:  sheetP
+ *              memHP - returns the handle for VMUnlock
+ * RETURN:      optr of the element array
+ ***********************************************************************/
+optr _pascal
+CadLayerLockLines(CadLayerSheet *sheetP, MemHandle *memHP)
+{
+    return LayerLockArray(sheetP->CLS_fileH,
+                          LayerGetArrayBlock(sheetP->CLS_goam,
+                                             MSG_GOAM_GET_LINE_ATTR_ARRAY),
+                          memHP);
+}
+
+/***********************************************************************
+ *              CadLayerCreateTable
+ ***********************************************************************
+ * SYNOPSIS:    Make the empty layer table of a new document.
+ * PARAMETERS:  fileH - document file
+ *              mapP - gets the handles of the table
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadLayerCreateTable(VMFileHandle fileH, CadMapBlock *mapP)
+{
+    MemHandle memH;
+
+    mapP->CMB_layerBlock = VMAllocLMem(fileH, LMEM_TYPE_GENERAL, 0);
+    VMLock(fileH, mapP->CMB_layerBlock, &memH);
+    mapP->CMB_layerArray = ChunkArrayCreate(memH, sizeof(CadLayerRecord),
+                                            0, 0);
+    VMDirty(memH);
+    VMUnlock(memH);
+}
+
+/***********************************************************************
+ *              LayerFindRecord
+ ***********************************************************************
+ * SYNOPSIS:    Find the record of a layer in the locked layer table.
+ * PARAMETERS:  arrayO - layer table
+ *              style - style token
+ * RETURN:      pointer to the record, or a null pointer
+ ***********************************************************************/
+static CadLayerRecord * _pascal
+LayerFindRecord(optr arrayO, word style)
+{
+    CadLayerRecord *recordP;
+    word count = ChunkArrayGetCount(arrayO);
+    word i;
+    word size;
+
+    for (i = 0; i < count; i++) {
+        recordP = ChunkArrayElementToPtr(arrayO, i, &size);
+        if (recordP->CLR_style == style) {
+            return recordP;
+        }
+    }
+    return (void*)0;
+}
+
+/***********************************************************************
+ *              CadLayerGetFlags
+ ***********************************************************************
+ * SYNOPSIS:    Get the flags of a layer.
+ * PARAMETERS:  sheetP, style - layer
+ * RETURN:      CadLayerFlags
+ ***********************************************************************/
+CadLayerFlags _pascal
+CadLayerGetFlags(CadLayerSheet *sheetP, word style)
+{
+    MemHandle memH;
+    CadLayerRecord *recordP;
+    CadLayerFlags flags = 0;
+
+    VMLock(sheetP->CLS_fileH, sheetP->CLS_layerBlock, &memH);
+    recordP = LayerFindRecord(ConstructOptr(memH, sheetP->CLS_layerArray),
+                              style);
+    if (recordP) {
+        flags = recordP->CLR_flags;
+    }
+    VMUnlock(memH);
+
+    return flags;
+}
+
+/***********************************************************************
+ *              CadLayerSetFlags
+ ***********************************************************************
+ * SYNOPSIS:    Set the flags of a layer.
+ * PARAMETERS:  sheetP, style - layer
+ *              flags - new flags
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadLayerSetFlags(CadLayerSheet *sheetP, word style, CadLayerFlags flags)
+{
+    MemHandle memH;
+    CadLayerRecord *recordP;
+    optr arrayO;
+
+    VMLock(sheetP->CLS_fileH, sheetP->CLS_layerBlock, &memH);
+    arrayO = ConstructOptr(memH, sheetP->CLS_layerArray);
+    recordP = LayerFindRecord(arrayO, style);
+    if (!recordP) {
+        recordP = ChunkArrayAppend(arrayO, 0);
+        recordP->CLR_style = style;
+        recordP->CLR_reserved = 0;
+    }
+    recordP->CLR_flags = flags;
+    VMDirty(memH);
+    VMUnlock(memH);
+}
+
+/***********************************************************************
+ *              CadLayerForget
+ ***********************************************************************
+ * SYNOPSIS:    Remove the flags of a layer. A new layer can get the same
+ *              token later.
+ * PARAMETERS:  sheetP, style - layer
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadLayerForget(CadLayerSheet *sheetP, word style)
+{
+    MemHandle memH;
+    CadLayerRecord *recordP;
+    optr arrayO;
+
+    VMLock(sheetP->CLS_fileH, sheetP->CLS_layerBlock, &memH);
+    arrayO = ConstructOptr(memH, sheetP->CLS_layerArray);
+    recordP = LayerFindRecord(arrayO, style);
+    if (recordP) {
+        ChunkArrayDelete(arrayO, recordP);
+        VMDirty(memH);
+    }
+    VMUnlock(memH);
+}
+
+/***********************************************************************
+ *              CadLayerGetLine
+ ***********************************************************************
+ * SYNOPSIS:    Copy the line attributes of an object. The draw mode, the miter
+ *              limit and the type are not valid.
+ * PARAMETERS:  sheetP - style sheet
+ *              lineToken - line attributes of the object
+ *              lineP - result
+ * RETURN:      FALSE if the object has no line attributes
+ ***********************************************************************/
+Boolean _pascal
+CadLayerGetLine(CadLayerSheet *sheetP, word lineToken,
+                GrObjBaseLineAttrElement *lineP)
+{
+    void *elementP;
+    byte *arrowP;
+    byte info;
+    byte angle;
+    MemHandle memH;
+    optr arrayO;
+    word size;
+
+    if (lineToken == CA_NULL_ELEMENT) {
+        return FALSE;
+    }
+    arrayO = CadLayerLockLines(sheetP, &memH);
+    elementP = ChunkArrayElementToPtr(arrayO, lineToken, &size);
+    memcpy(lineP, elementP, min(size, sizeof(*lineP)));
+    VMUnlock(memH);
+
+    /* ATTENTION: grobj.goh does not match the library. In the library there is
+     * no GOBLAE_drawMode, and the type is a byte. Thus the fields of the arrow
+     * are 2 bytes earlier: after the style, the miter limit and the type. */
+    arrowP = (byte *) &lineP->GOBLAE_style + 1 + sizeof(WWFixed) + 1;
+    info = arrowP[0];
+    angle = arrowP[1];
+    lineP->GOBLAE_arrowheadLength = arrowP[2];
+    lineP->GOBLAE_arrowheadAngle = angle;
+    lineP->GOBLAE_lineInfo = info;
+    return TRUE;
+}
+
+/***********************************************************************
+ *              CadLayerHasArea
+ ***********************************************************************
+ * SYNOPSIS:    Check if an object has a visible area.
+ * PARAMETERS:  sheetP - style sheet
+ *              areaToken - area attributes of the object
+ * RETURN:      FALSE if it is only an outline
+ ***********************************************************************/
+Boolean _pascal
+CadLayerHasArea(CadLayerSheet *sheetP, word areaToken)
+{
+    GrObjBaseAreaAttrElement *elementP;
+    MemHandle memH;
+    Boolean hasArea;
+    word size;
+
+    elementP = ChunkArrayElementToPtr(
+        LayerLockArray(sheetP->CLS_fileH,
+                       LayerGetArrayBlock(sheetP->CLS_goam,
+                                          MSG_GOAM_GET_AREA_ATTR_ARRAY),
+                       &memH), areaToken, &size);
+    hasArea = (elementP->GOBAAE_mask != SDM_0);
+    VMUnlock(memH);
+    return hasArea;
+}
+
+/***********************************************************************
+ *              CadLayerGetFromLine
+ ***********************************************************************
+ * SYNOPSIS:    Get the layer that a line attribute element belongs to.
+ * PARAMETERS:  sheetP - style sheet
+ *              lineToken - line attributes of an object
+ * RETURN:      style token, CA_NULL_ELEMENT if none
+ ***********************************************************************/
+word _pascal
+CadLayerGetFromLine(CadLayerSheet *sheetP, word lineToken)
+{
+    GrObjBaseLineAttrElement line;
+
+    if (!CadLayerGetLine(sheetP, lineToken, &line)) {
+        return CA_NULL_ELEMENT;
+    }
+    return line.GOBGOBLAE_styleElement.SSEH_style;
+}
+
+/***********************************************************************
+ *              CadLayerGetCurrent
+ ***********************************************************************
+ * SYNOPSIS:    Get the layer for new objects: the style of the default
+ *              attributes.
+ * PARAMETERS:  sheetP
+ * RETURN:      style token
+ ***********************************************************************/
+word _pascal
+CadLayerGetCurrent(CadLayerSheet *sheetP)
+{
+    word lineToken;
+
+    lineToken = @call sheetP->CLS_goam::MSG_GO_GET_GROBJ_LINE_TOKEN();
+    return CadLayerGetFromLine(sheetP, lineToken);
+}
+
+/***********************************************************************
+ *              CadLayerGetCount
+ ***********************************************************************
+ * SYNOPSIS:    Get the number of layers.
+ * PARAMETERS:  sheetP
+ * RETURN:      number
+ ***********************************************************************/
+word _pascal
+CadLayerGetCount(CadLayerSheet *sheetP)
+{
+    VMBlockHandle blockH;
+    MemHandle memH;
+    optr arrayO;
+    word count;
+
+    blockH = LayerGetArrayBlock(sheetP->CLS_goam,
+                                MSG_GOAM_GET_STYLE_ARRAY);
+    arrayO = LayerLockArray(sheetP->CLS_fileH, blockH, &memH);
+    count = ElementArrayGetUsedCount(arrayO, 0, (void*)0);
+    VMUnlock(memH);
+
+    return count;
+}
+
+/***********************************************************************
+ *              LayerCopyElement
+ ***********************************************************************
+ * SYNOPSIS:    Copy an attribute element to a buffer and give it another style.
+ *              The size comes from the array, because an area element with a
+ *              gradient is longer than the base structure.
+ * PARAMETERS:  sheetP
+ *              blockH - attribute array
+ *              token - element to copy
+ *              style - new style token
+ *              bufferP - LAYER_ELEMENT_SIZE bytes
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+LayerCopyElement(CadLayerSheet *sheetP, VMBlockHandle blockH, word token,
+                 word style, byte *bufferP)
+{
+    MemHandle memH;
+    optr arrayO;
+    void *elementP;
+    word size;
+
+    arrayO = LayerLockArray(sheetP->CLS_fileH, blockH, &memH);
+    elementP = ChunkArrayElementToPtr(arrayO, token, &size);
+    memset(bufferP, 0, LAYER_ELEMENT_SIZE);
+    memcpy(bufferP, elementP, min(size, LAYER_ELEMENT_SIZE));
+    VMUnlock(memH);
+
+    ((StyleSheetElementHeader *) bufferP)->SSEH_style = style;
+}
+
+/***********************************************************************
+ *              CadLayerCreate
+ ***********************************************************************
+ * SYNOPSIS:    Make a layer with the current attributes. The same steps as
+ *              StyleSheetDefineStyle in Library/Styles, which we cannot use
+ *              because it reads the name from a text object and needs the style
+ *              dialog.
+ * PARAMETERS:  sheetP
+ *              nameP - name of the layer
+ * RETURN:      style token, or CA_NULL_ELEMENT if the name exists
+ ***********************************************************************/
+word _pascal
+CadLayerCreate(CadLayerSheet *sheetP, TCHAR *nameP)
+{
+    byte element[LAYER_ELEMENT_SIZE];
+    LayerStyleData data;
+    GrObjStyleElement *styleP;
+    VMBlockHandle styleBlockH;
+    VMBlockHandle blockH;
+    MemHandle memH;
+    optr arrayO;
+    optr goamO = sheetP->CLS_goam;
+    word areaToken;
+    word lineToken;
+    word style;
+    word size;
+
+    memset(&data, 0, sizeof(data));
+    data.LSD_baseStyle = CA_NULL_ELEMENT;
+    areaToken = @call goamO::MSG_GO_GET_GROBJ_AREA_TOKEN();
+    lineToken = @call goamO::MSG_GO_GET_GROBJ_LINE_TOKEN();
+    data.LSD_areaToken = areaToken;
+    data.LSD_lineToken = lineToken;
+
+    styleBlockH = LayerGetArrayBlock(goamO,
+                                MSG_GOAM_GET_STYLE_ARRAY);
+    arrayO = LayerLockArray(sheetP->CLS_fileH, styleBlockH, &memH);
+    if (NameArrayFind(arrayO, nameP, 0, (void*)0) != CA_NULL_ELEMENT) {
+        VMUnlock(memH);
+        return CA_NULL_ELEMENT;
+    }
+    style = NameArrayAdd(arrayO, nameP, 0, 0, &data);
+    VMDirty(memH);
+    VMUnlock(memH);
+
+    /* The style needs its own elements that point back to the style */
+    blockH = LayerGetArrayBlock(goamO,
+                                MSG_GOAM_GET_AREA_ATTR_ARRAY);
+    LayerCopyElement(sheetP, blockH, areaToken, style, element);
+    areaToken = @call goamO::MSG_GOAM_ADD_AREA_ATTR_ELEMENT(
+        (GrObjBaseAreaAttrElement *) element);
+
+    blockH = LayerGetArrayBlock(goamO,
+                                MSG_GOAM_GET_LINE_ATTR_ARRAY);
+    LayerCopyElement(sheetP, blockH, lineToken, style, element);
+    lineToken = @call goamO::MSG_GOAM_ADD_LINE_ATTR_ELEMENT(
+        (GrObjBaseLineAttrElement *) element);
+
+    arrayO = LayerLockArray(sheetP->CLS_fileH, styleBlockH, &memH);
+    styleP = ChunkArrayElementToPtr(arrayO, style, &size);
+    styleP->GSE_areaAttrToken = areaToken;
+    styleP->GSE_lineAttrToken = lineToken;
+    VMDirty(memH);
+    VMUnlock(memH);
+
+    return style;
+}
+
+/***********************************************************************
+ *              CadLayerFind
+ ***********************************************************************
+ * SYNOPSIS:    Find a layer by its name.
+ * PARAMETERS:  sheetP - style sheet
+ *              nameP - name
+ * RETURN:      style token, or CA_NULL_ELEMENT
+ ***********************************************************************/
+word _pascal
+CadLayerFind(CadLayerSheet *sheetP, TCHAR *nameP)
+{
+    MemHandle memH;
+    optr arrayO;
+    word style;
+
+    arrayO = LayerLockArray(sheetP->CLS_fileH,
+                            LayerGetArrayBlock(sheetP->CLS_goam,
+                                               MSG_GOAM_GET_STYLE_ARRAY),
+                            &memH);
+    style = NameArrayFind(arrayO, nameP, 0, (void*)0);
+    VMUnlock(memH);
+    return style;
+}
+
+/***********************************************************************
+ *              CadLayerRename
+ ***********************************************************************
+ * SYNOPSIS:    Change the name of a layer.
+ * PARAMETERS:  sheetP - style sheet
+ *              style - layer
+ *              nameP - new name
+ * RETURN:      FALSE if another layer has this name
+ ***********************************************************************/
+Boolean _pascal
+CadLayerRename(CadLayerSheet *sheetP, word style, TCHAR *nameP)
+{
+    MemHandle memH;
+    optr arrayO;
+    word found;
+
+    arrayO = LayerLockArray(sheetP->CLS_fileH,
+                            LayerGetArrayBlock(sheetP->CLS_goam,
+                                               MSG_GOAM_GET_STYLE_ARRAY),
+                            &memH);
+    found = NameArrayFind(arrayO, nameP, 0, (void*)0);
+    if (found == CA_NULL_ELEMENT) {
+        NameArrayChangeName(arrayO, style, nameP, 0);
+        VMDirty(memH);
+    }
+    VMUnlock(memH);
+    return found == CA_NULL_ELEMENT || found == style;
+}
+
+/***********************************************************************
+ *              CadLayerGetTokens
+ ***********************************************************************
+ * SYNOPSIS:    Get the attributes for objects of a layer.
+ * PARAMETERS:  sheetP - style sheet
+ *              style - style token of the layer
+ *              lineTokenP, areaTokenP - result
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadLayerGetTokens(CadLayerSheet *sheetP, word style, word *lineTokenP,
+                  word *areaTokenP)
+{
+    GrObjStyleElement *styleP;
+    MemHandle memH;
+    optr arrayO;
+    word size;
+
+    arrayO = LayerLockArray(sheetP->CLS_fileH,
+                            LayerGetArrayBlock(sheetP->CLS_goam,
+                                               MSG_GOAM_GET_STYLE_ARRAY),
+                            &memH);
+    styleP = ChunkArrayElementToPtr(arrayO, style, &size);
+    *lineTokenP = styleP->GSE_lineAttrToken;
+    *areaTokenP = styleP->GSE_areaAttrToken;
+    VMUnlock(memH);
+}
+
+/***********************************************************************
+ *              CadLayerRedefine
+ ***********************************************************************
+ * SYNOPSIS:    Change the attributes of a layer and of its objects. The
+ *              library also removes the undo actions.
+ * PARAMETERS:  goamO - attribute manager
+ *              style - layer
+ *              areaToken, lineToken - new attributes, with this style
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadLayerRedefine(optr goamO, word style, word areaToken, word lineToken)
+{
+    /* GOC uses the prototype only if the message is a variable */
+    Message msg = MSG_META_STYLED_OBJECT_REDEFINE_STYLE;
+    CadRedefineStyleParams params;
+
+    memset(&params, 0, sizeof(params));
+    params.CRSP_class = (ClassStruct *) &GrObjClass;
+    params.CRSP_areaToken = areaToken;
+    params.CRSP_lineToken = lineToken;
+    params.CRSP_style = style;
+    @call {CAD_REDEFINE_STYLE_PROTO} goamO::msg(&params);
+}
+
+/***********************************************************************
+ *              CadLayerSetLine
+ ***********************************************************************
+ * SYNOPSIS:    Give a layer the line attributes of new objects.
+ * PARAMETERS:  sheetP - style sheet
+ *              style - layer
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadLayerSetLine(CadLayerSheet *sheetP, word style)
+{
+    byte element[LAYER_ELEMENT_SIZE];
+    optr goamO = sheetP->CLS_goam;
+    word areaToken;
+    word oldToken;
+    word token;
+
+    CadLayerGetTokens(sheetP, style, &oldToken, &areaToken);
+    token = @call goamO::MSG_GO_GET_GROBJ_LINE_TOKEN();
+    LayerCopyElement(sheetP,
+                     LayerGetArrayBlock(goamO, MSG_GOAM_GET_LINE_ATTR_ARRAY),
+                     token, style, element);
+    token = @call goamO::MSG_GOAM_ADD_LINE_ATTR_ELEMENT(
+        (GrObjBaseLineAttrElement *) element);
+    CadLayerRedefine(goamO, style, areaToken, token);
+
+    /* The library has added its own reference for the layer */
+    @call goamO::MSG_GOAM_DEREF_LINE_ATTR_ELEMENT_TOKEN(token);
+}
+
+/***********************************************************************
+ *              LayerCountCallback
+ ***********************************************************************
+ * SYNOPSIS:    Count all styles. Necessary because the C stub of
+ *              ElementArrayUsedIndexToToken crashes with a null callback,
+ *              see ELEMENTARRAYUSEDINDEXTOTOKEN in
+ *              Library/Kernel/LMem/lmemC.asm.
+ * PARAMETERS:  elementP, data - not used
+ * RETURN:      TRUE
+ ***********************************************************************/
+Boolean _pascal
+LayerCountCallback(void *elementP, dword data)
+{
+    (void) elementP;
+    (void) data;
+
+    return TRUE;
+}
+
+/***********************************************************************
+ *              CadLayerGetIndex
+ ***********************************************************************
+ * SYNOPSIS:    Get the position of a layer in the list of all layers. The
+ *              library needs it to delete a style.
+ * PARAMETERS:  sheetP - style sheet
+ *              style - layer
+ *              isFixedP - result, TRUE if the style is protected
+ * RETURN:      position
+ ***********************************************************************/
+word _pascal
+CadLayerGetIndex(CadLayerSheet *sheetP, word style, Boolean *isFixedP)
+{
+    GrObjStyleElement *styleP;
+    MemHandle memH;
+    optr arrayO;
+    word index;
+    word size;
+
+    arrayO = LayerLockArray(sheetP->CLS_fileH,
+                            LayerGetArrayBlock(sheetP->CLS_goam,
+                                               MSG_GOAM_GET_STYLE_ARRAY),
+                            &memH);
+    styleP = ChunkArrayElementToPtr(arrayO, style, &size);
+    *isFixedP = (styleP->GSE_flags & LAYER_SEF_PROTECTED) ? TRUE : FALSE;
+    index = ElementArrayTokenToUsedIndex(arrayO, style, 0,
+                                         LayerCountCallback);
+    VMUnlock(memH);
+    return index;
+}
+
+/***********************************************************************
+ *              CadLayerCreateNotify
+ ***********************************************************************
+ * SYNOPSIS:    Make the data block for the layer controller.
+ * PARAMETERS:  sheetP
+ * RETURN:      handle of a CadLayerNotify block with one reference
+ ***********************************************************************/
+MemHandle _pascal
+CadLayerCreateNotify(CadLayerSheet *sheetP)
+{
+    CadLayerNotify *notifyP;
+    CadLayerNotifyItem *itemP;
+    GrObjStyleElement *styleP;
+    VMBlockHandle blockH;
+    MemHandle dataH;
+    MemHandle memH;
+    optr arrayO;
+    word current = CadLayerGetCurrent(sheetP);
+    word count = CadLayerGetCount(sheetP);
+    word i;
+    word size;
+
+    /* ATTENTION: more layers can come from the clipboard, they are not
+     * shown. To remove the limit, read the names from the document. */
+    count = min(count, CAD_MAX_LAYERS);
+    dataH = MemAlloc(sizeof(CadLayerNotify) +
+                     count * sizeof(CadLayerNotifyItem),
+                     HF_DYNAMIC | HF_SHARABLE,
+                     HAF_STANDARD_NO_ERR | HAF_ZERO_INIT);
+    MemInitRefCount(dataH, 1);
+    notifyP = MemLock(dataH);
+    notifyP->CLN_count = count;
+    itemP = (CadLayerNotifyItem *) (notifyP + 1);
+
+    blockH = LayerGetArrayBlock(sheetP->CLS_goam,
+                                MSG_GOAM_GET_STYLE_ARRAY);
+    arrayO = LayerLockArray(sheetP->CLS_fileH, blockH, &memH);
+    for (i = 0; i < count; i++, itemP++) {
+        itemP->CLNI_style = ElementArrayUsedIndexToToken(arrayO, i, 0,
+                                                         LayerCountCallback);
+        itemP->CLNI_flags = CadLayerGetFlags(sheetP, itemP->CLNI_style);
+        if (itemP->CLNI_style == current) {
+            notifyP->CLN_current = i;
+        }
+
+        /* The name has no null. The block is filled with zeros. */
+        styleP = ChunkArrayElementToPtr(arrayO, itemP->CLNI_style, &size);
+        size -= sizeof(GrObjStyleElement);
+        memcpy(itemP->CLNI_name, styleP + 1,
+               min(size, CAD_LAYER_NAME_LENGTH * sizeof(TCHAR)));
+    }
+    VMUnlock(memH);
+    MemUnlock(dataH);
+
+    return dataH;
+}

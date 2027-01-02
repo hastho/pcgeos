@@ -1,0 +1,40 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Part/part.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Parts: objects from a scrapbook file. The user makes and changes the
+ *      file with the system program Scrapbook.
+ *
+ ***********************************************************************/
+
+#ifndef _PART_GOH_
+#define _PART_GOH_
+
+/* Options in the dialog Insert Part */
+#define CAD_PART_REAL_SIZE      0x0001  /* convert the scale */
+
+/* Point of the part that goes to the click, CadPartPoint list */
+#define CAD_PP_CENTER           0
+#define CAD_PP_CORNER           0x0001  /* and the two bits: */
+#define CAD_PP_RIGHT            0x0002
+#define CAD_PP_UPPER            0x0004
+
+/* Put the selected part into the quick-transfer item of the system, where
+ * MSG_GB_QUICK_PASTE finds it. FALSE: not possible, and a message was shown.
+ * Call CadPartRemoveItem after the paste. */
+extern Boolean _pascal CadPartMakeItem(void);
+extern void _pascal CadPartRemoveItem(void);
+
+/* Get the point of the part that goes to the click. frameP - its bounds,
+ * pointP - result */
+extern void _pascal CadPartGetPoint(RectDWFixed *frameP, PointDWFixed *pointP);
+
+/* Get the scale factor for the new objects, WWFixed */
+extern sdword _pascal CadPartGetFactor(void);
+
+#endif

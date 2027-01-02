@@ -1,0 +1,152 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        View/cadview.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      View of the drawing: zoom commands.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "UI/doctempl.goh"
+@classdecl CadViewClass;
+
+/***********************************************************************
+ *              MSG_META_KBD_CHAR for CadViewClass
+ ***********************************************************************
+ * SYNOPSIS:    Send the first character of a point to the numeric input.
+ * PARAMETERS:  character, flags, state
+ * RETURN:      void
+ ***********************************************************************/
+@method CadViewClass, MSG_META_KBD_CHAR
+{
+    if (!CadPointUseKey(character, flags, state)) {
+        @callsuper();
+    }
+}
+
+/***********************************************************************
+ *              MSG_GEN_VIEW_SET_SCALE_FACTOR for CadViewClass
+ ***********************************************************************
+ * SYNOPSIS:    The scale changes. All zoom commands use this message. Keep
+ *              the old position for Zoom Last.
+ * PARAMETERS:  yOrigin, xOrigin, scaleType, yScaleFactor, xScaleFactor
+ * RETURN:      void
+ ***********************************************************************/
+@method CadViewClass, MSG_GEN_VIEW_SET_SCALE_FACTOR
+{
+    GetScaleParams scale;
+    PointDWord origin;
+
+    @call oself::MSG_GEN_VIEW_GET_SCALE_FACTOR(&scale);
+    @call oself::MSG_GEN_VIEW_GET_ORIGIN(&origin);
+    pself = ObjDerefGen(oself);
+    pself->CVI_lastScale = scale.GSP_xScaleFactor;
+    pself->CVI_lastOrigin = origin;
+    @callsuper();
+}
+
+/***********************************************************************
+ *              ViewSetScale
+ ***********************************************************************
+ * SYNOPSIS:    Change the scale. Scale to Fit would set its own scale again.
+ * PARAMETERS:  viewO - view
+ *              scale - scale
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ViewSetScale(optr viewO, WWFixedAsDWord scale)
+{
+    VisUpdateModeAsWord update;
+
+    update.VUMAW_mode = VUM_NOW;
+    @call viewO::MSG_GEN_VIEW_SET_ATTRS(0, GVA_SCALE_TO_FIT, update);
+    @call viewO::MSG_GEN_VIEW_SET_SCALE_FACTOR(0, 0, SVT_AROUND_UPPER_LEFT,
+                                               scale, scale);
+}
+
+/***********************************************************************
+ *              MSG_CAD_VIEW_ZOOM_LAST for CadViewClass
+ ***********************************************************************
+ * SYNOPSIS:    Show the area before the last zoom.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadViewClass, MSG_CAD_VIEW_ZOOM_LAST
+{
+    WWFixedAsDWord scale = pself->CVI_lastScale;
+    PointDWord origin = pself->CVI_lastOrigin;
+
+    if (scale) {
+        ViewSetScale(oself, scale);
+        @call oself::MSG_GEN_VIEW_SET_ORIGIN(origin.PD_y, origin.PD_x);
+    }
+}
+
+/***********************************************************************
+ *              ViewGetSpace
+ ***********************************************************************
+ * SYNOPSIS:    Calculate the largest size of the view in this window. A small
+ *              page makes the view smaller, see GVDA_NO_LARGER_THAN_CONTENT.
+ * PARAMETERS:  viewO - view
+ *              widthP, heightP - result, pixels
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ViewGetSpace(optr viewO, sdword *widthP, sdword *heightP)
+{
+    optr groupO = ConstructOptr(OptrToHandle(viewO),
+                                OptrToChunk(@CadBottomViewGroup));
+    optr rulerO = ConstructOptr(OptrToHandle(viewO),
+                                OptrToChunk(@CadVertView));
+    SizeAsDWord group = @call groupO::MSG_VIS_GET_SIZE();
+    SizeAsDWord view = @call viewO::MSG_VIS_GET_SIZE();
+    SizeAsDWord ruler = @call rulerO::MSG_VIS_GET_SIZE();
+    GetScaleParams scale;
+    RectDWord visible;
+
+    /* The view also has scroll bars and a frame: add the area in them */
+    @call viewO::MSG_GEN_VIEW_GET_SCALE_FACTOR(&scale);
+    @call viewO::MSG_GEN_VIEW_GET_VISIBLE_RECT(&visible);
+    *widthP = (sword) (DWORD_WIDTH(group) - DWORD_WIDTH(ruler) -
+                       DWORD_WIDTH(view)) +
+              CadMulDiv(visible.RD_right - visible.RD_left,
+                        scale.GSP_xScaleFactor, MakeWWFixed(1));
+    *heightP = (sword) (DWORD_HEIGHT(group) - DWORD_HEIGHT(view)) +
+               CadMulDiv(visible.RD_bottom - visible.RD_top,
+                         scale.GSP_yScaleFactor, MakeWWFixed(1));
+}
+
+/***********************************************************************
+ *              CadViewShowArea
+ ***********************************************************************
+ * SYNOPSIS:    Show an area of the drawing as large as possible.
+ * PARAMETERS:  viewO - view
+ *              areaP - area, the corners can be in any order
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadViewShowArea(optr viewO, RectDWord *areaP)
+{
+    sdword areaWidth = CadAbs(areaP->RD_right - areaP->RD_left);
+    sdword areaHeight = CadAbs(areaP->RD_bottom - areaP->RD_top);
+    sdword width;
+    sdword height;
+    sdword percent;
+
+    ViewGetSpace(viewO, &width, &height);
+    percent = min(width * 100 / max(areaWidth, 1),
+                  height * 100 / max(areaHeight, 1));
+    percent = min(max(percent, CAD_MIN_ZOOM), CAD_MAX_ZOOM);
+
+    /* The view has no message to zoom to a new center. The window is drawn
+     * only once, because the view joins the invalid areas. */
+    ViewSetScale(viewO, MakeWWFixed(percent) / 100);
+    @call viewO::MSG_GEN_VIEW_SET_ORIGIN(
+        (areaP->RD_top + areaP->RD_bottom - height * 100 / percent) / 2,
+        (areaP->RD_left + areaP->RD_right - width * 100 / percent) / 2);
+}

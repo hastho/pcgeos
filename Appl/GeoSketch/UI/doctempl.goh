@@ -1,0 +1,16 @@
+@extern object CadDocument;
+@extern object CadHorizContent;
+@extern object CadVertContent;
+@extern object CadDisplay;
+@extern object CadViewGroup;
+@extern object CadTopViewGroup;
+@extern object CadBottomViewGroup;
+@extern object CadCornerView;
+@extern object CadHorizView;
+@extern object CadVertView;
+@extern object CadMainView;
+@extern object CadBodyTemplate;
+@extern object CadGoamTemplate;
+@extern chunk CadBodyList;
+@extern object CadHorizRuler;
+@extern object CadVertRuler;

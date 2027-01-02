@@ -1,0 +1,859 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Tools/cadtool.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      CadToolClass: get the points for a command, see cadtool.goh.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/appui.goh"
+@include "UI/strings.goh"
+
+@classdecl CadToolClass;
+
+#define PROMPT_LENGTH           80      /* characters, with the null */
+
+/***********************************************************************
+ *              CadToolGetInfo
+ ***********************************************************************
+ * SYNOPSIS:    Copy the description of a command.
+ * PARAMETERS:  command - command
+ *              infoP - result
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadToolGetInfo(CadCommand command, CadCommandInfo *infoP)
+{
+    CadCommandInfo *tableP;
+
+    MemLock(OptrToHandle(@CadCommandTable));
+    tableP = LMemDeref(@CadCommandTable);
+    *infoP = tableP[command];
+    MemUnlock(OptrToHandle(@CadCommandTable));
+}
+
+/***********************************************************************
+ *              CadToolShowMessage
+ ***********************************************************************
+ * SYNOPSIS:    Show a message.
+ * PARAMETERS:  textO - text
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadToolShowMessage(optr textO)
+{
+    UserStandardDialogOptr((void*)0, (void*)0, NullOptr, NullOptr, textO,
+        (CDT_NOTIFICATION << CDBF_DIALOG_TYPE_OFFSET) |
+        (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
+}
+
+/***********************************************************************
+ *              CadToolStartChange, CadToolEndChange
+ ***********************************************************************
+ * SYNOPSIS:    Start and end a change of the drawing. All changes between
+ *              these calls are one undo action with the name of the command.
+ ***********************************************************************/
+void _pascal
+CadToolStartChange(CadCommand command)
+{
+    CadCommandInfo info;
+
+    CadToolGetInfo(command, &info);
+    @call process::MSG_GEN_PROCESS_UNDO_START_CHAIN(info.CCI_name,
+                                                    global.body);
+    if (!(info.CCI_flags & CADF_SELECTION)) {
+        /* The handles are drawn inverted: new objects would leave gaps */
+        @call global.body::MSG_GB_REMOVE_ALL_GROBJS_FROM_SELECTION_LIST();
+    }
+}
+
+void _pascal
+CadToolEndChange(void)
+{
+    /* ATTENTION: do this before the end of the chain. It suspends the body,
+     * which starts a chain: a new chain would remove our undo actions. */
+    @call global.body::MSG_GB_REMOVE_ALL_GROBJS_FROM_SELECTION_LIST();
+    @call process::MSG_GEN_PROCESS_UNDO_END_CHAIN(TRUE);
+}
+
+/***********************************************************************
+ *              CadToolCancelCurrent
+ ***********************************************************************
+ * SYNOPSIS:    Remove the rubber band of a CAD tool. Necessary before the body
+ *              goes away or loses the target. Other tools ignore the message,
+ *              because the head sends it as a classed event.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadToolCancelCurrent(void)
+{
+    EventHandle eventH;
+
+    eventH = @record CadToolClass::MSG_CAD_TOOL_CANCEL();
+    @call CadHead::MSG_GH_CLASSED_EVENT_TO_FLOATER(eventH);
+}
+
+/***********************************************************************
+ *              ToolSnapPoint
+ ***********************************************************************
+ * SYNOPSIS:    Snap a point in the same way as the tools of the library, with
+ *              the ruler of the body. Then apply the ortho switch.
+ * PARAMETERS:  dataP - state of the command
+ *              pointP - point, changed
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ToolSnapPoint(CadToolData *dataP, PointDWFixed *pointP)
+{
+    optr rulerO = CadBodyGetRuler(global.body);
+    CadCommandInfo info;
+    PointDWFixed *lastP;
+
+    CadToolGetInfo(dataP->CTD_command, &info);
+    if (((info.CCI_flags & CADF_PICK_FIRST) && !dataP->CTD_count) ||
+        ((info.CCI_flags & CADF_PICK_SECOND) && dataP->CTD_count == 1)) {
+        return;
+    }
+    @call rulerO::MSG_VIS_RULER_SNAP_TO_GRID_X(pointP);
+    @call rulerO::MSG_VIS_RULER_SNAP_TO_GRID_Y(pointP);
+
+    if (global.orthoOn && dataP->CTD_count &&
+        (info.CCI_flags & CADF_ORTHO) &&
+        !((info.CCI_flags & CADF_WINDOW) && dataP->CTD_count < 3)) {
+        lastP = &dataP->CTD_points[dataP->CTD_count - 1];
+        @call rulerO::MSG_VIS_RULER_SET_REFERENCE(
+            lastP->PDF_y.DWF_int, lastP->PDF_y.DWF_frac,
+            lastP->PDF_x.DWF_int, lastP->PDF_x.DWF_frac);
+        @call rulerO::MSG_VIS_RULER_CONSTRAIN_TO_AXES(pointP);
+    }
+}
+
+/***********************************************************************
+ *              CadToolDrawLine
+ ***********************************************************************
+ * SYNOPSIS:    Draw a line of a rubber band.
+ * PARAMETERS:  gstateH - gstate with the attributes of the band
+ *              startP, endP - end points
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadToolDrawLine(GStateHandle gstateH, PointDWFixed *startP,
+                PointDWFixed *endP)
+{
+    CadVector way;
+
+    CadGeomGetVector(startP, endP, &way);
+    GrSaveState(gstateH);
+
+    /* Move the origin, because GrMoveTo has only 16 bits */
+    GrApplyTranslationDWord(gstateH, startP->PDF_x.DWF_int,
+                            startP->PDF_y.DWF_int);
+    GrMoveToWWFixed(gstateH, (dword) startP->PDF_x.DWF_frac,
+                    (dword) startP->PDF_y.DWF_frac);
+    GrDrawRelLineTo(gstateH, way.CV_x, way.CV_y);
+    GrRestoreState(gstateH);
+}
+
+/***********************************************************************
+ *              ToolDrawWindow
+ ***********************************************************************
+ * SYNOPSIS:    Draw the window of a command.
+ * PARAMETERS:  gstateH - gstate with the attributes of the band
+ *              aP, bP - two corners
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ToolDrawWindow(GStateHandle gstateH, PointDWFixed *aP, PointDWFixed *bP)
+{
+    RectDWord window;
+
+    window.RD_left = aP->PDF_x.DWF_int;
+    window.RD_top = aP->PDF_y.DWF_int;
+    window.RD_right = bP->PDF_x.DWF_int;
+    window.RD_bottom = bP->PDF_y.DWF_int;
+    GrObjDraw32BitRect(&window, gstateH);
+}
+
+/***********************************************************************
+ *              ToolDrawCircle
+ ***********************************************************************
+ * SYNOPSIS:    Draw the circle of a command.
+ * PARAMETERS:  gstateH - gstate with the attributes of the band
+ *              centerP - center
+ *              pointP - point of the circle
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ToolDrawCircle(GStateHandle gstateH, PointDWFixed *centerP,
+               PointDWFixed *pointP)
+{
+    CadVector way;
+    sword radius;
+
+    CadGeomGetVector(centerP, pointP, &way);
+    radius = (sword) ((CadGeomGetLength(&way) + 0x8000) >> 16);
+    GrSaveState(gstateH);
+    GrApplyTranslationDWord(gstateH, centerP->PDF_x.DWF_int,
+                            centerP->PDF_y.DWF_int);
+    GrDrawEllipse(gstateH, -radius, -radius, radius, radius);
+    GrRestoreState(gstateH);
+}
+
+/* Point from which the command measures: the last one, or the center */
+#define ToolGetFrom(dataP) \
+    (&(dataP)->CTD_points[((dataP)->CTD_command == CTC_ARC_CENTER) ? \
+                          0 : (dataP)->CTD_count - 1])
+
+/***********************************************************************
+ *              ToolDrawBand
+ ***********************************************************************
+ * SYNOPSIS:    Draw or remove the rubber band. It is drawn inverted, thus the
+ *              second call with the same points removes it.
+ * PARAMETERS:  gstateH - gstate of the body
+ *              dataP - state of the command
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ToolDrawBand(GStateHandle gstateH, CadToolData *dataP)
+{
+    CadCommandInfo info;
+
+    CadToolGetInfo(dataP->CTD_command, &info);
+    GrSaveState(gstateH);
+    GrSetMixMode(gstateH, MM_INVERT);
+
+    /* Mouse events, a redraw and MSG_CAD_TOOL_CANCEL use different gstates.
+     * Set all attributes that change the pixels, also the line end: a butt
+     * cap makes the line one pixel shorter. */
+    GrSetLineEnd(gstateH, LE_SQUARECAP);
+    GrSetLineWidth(gstateH, 0);
+    GrSetLineStyle(gstateH, LS_SOLID, 0, (void*)0, 0);
+    GrSetLineMaskSys(gstateH, SDM_100);
+
+    if (info.CCI_flags & CADF_SELECTION) {
+        CadModifyDrawFrame(gstateH, dataP);
+    }
+    if (info.CCI_flags & CADF_WINDOW) {
+        ToolDrawWindow(gstateH, &dataP->CTD_points[0],
+                       (dataP->CTD_count == 1) ? &dataP->CTD_end :
+                                                 &dataP->CTD_points[1]);
+    }
+    if (!(info.CCI_flags & CADF_WINDOW) || dataP->CTD_count == 3) {
+        CadToolDrawLine(gstateH, ToolGetFrom(dataP), &dataP->CTD_end);
+    }
+    if (info.CCI_flags & CADF_OUTLINE) {
+        CadDrawOutline(gstateH, dataP);
+    }
+    if (info.CCI_flags & CADF_CIRCLE) {
+        ToolDrawCircle(gstateH, &dataP->CTD_points[0], &dataP->CTD_end);
+    }
+    if (dataP->CTD_command == CTC_AREA && dataP->CTD_count == 2) {
+        CadToolDrawLine(gstateH, &dataP->CTD_end, &dataP->CTD_points[0]);
+    }
+    GrRestoreState(gstateH);
+}
+
+/***********************************************************************
+ *              ToolDrawBandNow
+ ***********************************************************************
+ * SYNOPSIS:    Draw or remove the rubber band outside of a mouse event.
+ * PARAMETERS:  dataP - state of the command
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ToolDrawBandNow(CadToolData *dataP)
+{
+    GStateHandle gstateH = @call global.body::MSG_GB_CREATE_GSTATE();
+
+    ToolDrawBand(gstateH, dataP);
+    GrDestroyState(gstateH);
+}
+
+/***********************************************************************
+ *              ToolIsReady
+ ***********************************************************************
+ * SYNOPSIS:    Look if the tool can use a point now. If not, a click goes to
+ *              PointerClass, which selects objects.
+ * PARAMETERS:  toolO - tool
+ * RETURN:      TRUE if it is ready
+ ***********************************************************************/
+static Boolean _pascal
+ToolIsReady(optr toolO)
+{
+    CadToolInstance *toolP = ObjDerefGrObj(toolO);
+    CadCommandInfo info;
+    RectDWord frame;
+
+    CadToolGetInfo(toolP->CTI_data.CTD_command, &info);
+    if (toolP->CTI_data.CTD_count || !(info.CCI_flags & CADF_SELECTION)) {
+        return TRUE;
+    }
+    if (!CadModifyGetFrame(&frame)) {
+        return FALSE;
+    }
+    toolP = ObjDerefGrObj(toolO);
+    toolP->CTI_data.CTD_frame = frame;
+    return TRUE;
+}
+
+/***********************************************************************
+ *              MSG_GO_GROBJ_SPECIFIC_INITIALIZE for CadToolClass
+ ***********************************************************************
+ * SYNOPSIS:    The head has made this tool. Get the command.
+ * PARAMETERS:  initData - CadCommand
+ * RETURN:      void
+ ***********************************************************************/
+@method CadToolClass, MSG_GO_GROBJ_SPECIFIC_INITIALIZE
+{
+    pself->CTI_data.CTD_command = (CadCommand) initData;
+}
+
+/***********************************************************************
+ *              MSG_CAD_TOOL_SHOW_PROMPT for CadToolClass
+ ***********************************************************************
+ * SYNOPSIS:    Show the name of the command and its next step.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadToolClass, MSG_CAD_TOOL_SHOW_PROMPT
+{
+    TCHAR text[PROMPT_LENGTH];
+    CadCommandInfo info;
+    word count = pself->CTI_data.CTD_count;
+    optr promptO;
+
+    CadToolGetInfo(pself->CTI_data.CTD_command, &info);
+    promptO = info.CCI_prompts[count];
+    if (!global.body) {
+        promptO = NullOptr;
+    } else if (!count && !ToolIsReady(oself)) {
+        promptO = @SelectPrompt;
+    }
+
+    text[0] = 0;
+    if (promptO) {
+        /* All texts are in the same resource */
+        MemLock(OptrToHandle(promptO));
+        strncat(text, LMemDeref(info.CCI_name), PROMPT_LENGTH / 2 - 3);
+        strcat(text, ": ");
+        strncat(text, LMemDeref(promptO), PROMPT_LENGTH / 2);
+        MemUnlock(OptrToHandle(promptO));
+    }
+    @call CadStatusPrompt::MSG_VIS_TEXT_REPLACE_ALL_PTR(text, 0);
+}
+
+/***********************************************************************
+ *              MSG_CAD_TOOL_CANCEL for CadToolClass
+ ***********************************************************************
+ * SYNOPSIS:    Stop the tool and remove the rubber band.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadToolClass, MSG_CAD_TOOL_CANCEL
+{
+    CadToolData data = pself->CTI_data;
+
+    if (!data.CTD_count) {
+        return;
+    }
+    pself->CTI_data.CTD_count = 0;
+    pself->GOI_actionModes = 0;
+    global.toolStarted = FALSE;
+    CadStatusClearNumbers();            /* there is no distance any more */
+    ToolDrawBandNow(&data);
+    @call oself::MSG_GO_RELEASE_MOUSE();
+    @call oself::MSG_CAD_TOOL_SHOW_PROMPT();
+}
+
+/***********************************************************************
+ *              MSG_CAD_TOOL_ESCAPE for CadToolClass
+ ***********************************************************************
+ * SYNOPSIS:    The first Esc stops the command, the second Esc removes the
+ *              selection. Without this the user must click an empty area.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadToolClass, MSG_CAD_TOOL_ESCAPE
+{
+    optr bodyO = global.body;
+
+    if (pself->CTI_data.CTD_count || pself->CTI_selecting) {
+        @call oself::MSG_CAD_TOOL_CANCEL();
+    } else if (bodyO) {
+        /* These two messages keep the undo actions that exist */
+        @call bodyO::MSG_GB_IGNORE_UNDO_ACTIONS_AND_SUSPEND();
+        @call bodyO::MSG_GB_REMOVE_ALL_GROBJS_FROM_SELECTION_LIST();
+        @call bodyO::MSG_GB_UNSUSPEND_AND_ACCEPT_UNDO_ACTIONS();
+        @call oself::MSG_CAD_TOOL_SHOW_PROMPT();
+    }
+}
+
+/***********************************************************************
+ *              MSG_GO_ACTIVATE_CREATE for CadToolClass
+ ***********************************************************************
+ * SYNOPSIS:    The user selected the tool. Enable the numeric input.
+ * PARAMETERS:  flags
+ * RETURN:      void
+ ***********************************************************************/
+@method CadToolClass, MSG_GO_ACTIVATE_CREATE
+{
+    @callsuper();
+    global.toolOn = TRUE;
+    CadPointUpdateField();
+    @call oself::MSG_CAD_TOOL_SHOW_PROMPT();
+}
+
+/***********************************************************************
+ *              MSG_GO_CLEAR_SANS_UNDO for CadToolClass
+ ***********************************************************************
+ * SYNOPSIS:    The user selected a different tool, and this one goes away.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadToolClass, MSG_GO_CLEAR_SANS_UNDO
+{
+    TCHAR empty = 0;
+
+    global.toolOn = FALSE;
+    CadPointUpdateField();
+    @call oself::MSG_CAD_TOOL_CANCEL();
+    @call CadStatusPrompt::MSG_VIS_TEXT_REPLACE_ALL_PTR(&empty, 0);
+    @callsuper();
+}
+
+/***********************************************************************
+ *              MSG_GO_LARGE_START_SELECT for CadToolClass
+ ***********************************************************************
+ * SYNOPSIS:    The user clicked. Use the point, or select objects.
+ * PARAMETERS:  mouseData
+ * RETURN:      MRF_PROCESSED
+ ***********************************************************************/
+@method CadToolClass, MSG_GO_LARGE_START_SELECT
+{
+    CadToolData data;
+    PointDWFixed point;
+    optr documentO;
+
+    if (!global.body) {
+        return 0;
+    }
+    if (!ToolIsReady(oself)) {
+        pself = ObjDerefGrObj(oself);
+        pself->CTI_selecting = TRUE;
+        @callsuper();                   /* see MSG_GO_LARGE_END_SELECT */
+        return MRF_PROCESSED;
+    }
+    pself = ObjDerefGrObj(oself);
+    data = pself->CTI_data;
+    point = mouseData->GOMD_point;
+    ToolSnapPoint(&data, &point);
+    documentO = @call global.body::MSG_VIS_FIND_PARENT();
+    @call documentO::MSG_CAD_DOCUMENT_SET_LAST_POINT(&point);
+    @call oself::MSG_CAD_TOOL_USE_POINT(&point);
+    return MRF_PROCESSED;
+}
+
+/***********************************************************************
+ *              ToolIsClosed
+ ***********************************************************************
+ * SYNOPSIS:    Test if the user clicked the first corner of an area again.
+ * PARAMETERS:  dataP - state of the command
+ *              pointP - click
+ * RETURN:      TRUE if yes
+ ***********************************************************************/
+static Boolean _pascal
+ToolIsClosed(CadToolData *dataP, PointDWFixed *pointP)
+{
+    CadVector way;
+
+    CadGeomGetVector(&dataP->CTD_points[0], pointP, &way);
+    return CadGeomGetLength(&way) <
+           (sdword) CadSnapGetDistance(CadBodyGetRuler(global.body));
+}
+
+/***********************************************************************
+ *              ToolZoom
+ ***********************************************************************
+ * SYNOPSIS:    Show the window of the command as large as possible.
+ * PARAMETERS:  dataP - state of the command
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ToolZoom(CadToolData *dataP)
+{
+    optr documentO = @call global.body::MSG_VIS_FIND_PARENT();
+    RectDWord window;
+
+    window.RD_left = dataP->CTD_points[0].PDF_x.DWF_int;
+    window.RD_top = dataP->CTD_points[0].PDF_y.DWF_int;
+    window.RD_right = dataP->CTD_points[1].PDF_x.DWF_int;
+    window.RD_bottom = dataP->CTD_points[1].PDF_y.DWF_int;
+    CadViewShowArea(@call documentO::MSG_CAD_DOCUMENT_GET_VIEW(), &window);
+}
+
+/***********************************************************************
+ *              ToolComplete
+ ***********************************************************************
+ * SYNOPSIS:    All points are known. Do the command.
+ * PARAMETERS:  dataP - state of the command
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ToolComplete(CadToolData *dataP)
+{
+    /* The commands are in groups, see CadCommand */
+    if (dataP->CTD_command < CTC_MOVE) {
+        CadDrawComplete(dataP);
+    } else if (dataP->CTD_command < CTC_SELECT) {
+        CadModifyComplete(dataP);
+    } else if (dataP->CTD_command < CTC_DISTANCE) {
+        CadEditComplete(dataP);
+    } else if (dataP->CTD_command < CTC_DIM_HORIZONTAL) {
+        CadMeasureComplete(dataP);
+    } else if (dataP->CTD_command < CTC_PASTE) {
+        CadDimensionComplete(dataP);
+    } else if (dataP->CTD_command == CTC_TEXT) {
+        CadDrawInsertText(dataP->CTD_points);
+    } else if (dataP->CTD_command < CTC_ZOOM_BOX) {
+        CadModifyPaste(dataP->CTD_command, dataP->CTD_points);
+    } else if (dataP->CTD_command == CTC_ZOOM_BOX) {
+        ToolZoom(dataP);
+    } else {
+        CadDocSetOrigin(dataP->CTD_points);
+    }
+}
+
+/***********************************************************************
+ *              CadToolSnapPointer
+ ***********************************************************************
+ * SYNOPSIS:    Snap the position for the cross-hair, so that the user sees the
+ *              point before the click.
+ * PARAMETERS:  toolO - current tool
+ *              pointP - position, changed
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadToolSnapPointer(optr toolO, PointDWFixed *pointP)
+{
+    CadToolData data;
+    CadCommandInfo info;
+
+    ObjLockObjBlock(OptrToHandle(toolO));
+    data = ((CadToolInstance *) ObjDerefGrObj(toolO))->CTI_data;
+    MemUnlock(OptrToHandle(toolO));
+
+    /* Without a selection a click selects an object, see ToolIsReady */
+    CadToolGetInfo(data.CTD_command, &info);
+    if (data.CTD_count || !(info.CCI_flags & CADF_SELECTION) ||
+        @call global.body::MSG_GB_GET_NUM_SELECTED_GROBJS()) {
+        ToolSnapPoint(&data, pointP);
+    }
+}
+
+/***********************************************************************
+ *              MSG_CAD_TOOL_USE_POINT for CadToolClass
+ ***********************************************************************
+ * SYNOPSIS:    Use the next point. The last one completes the command.
+ * PARAMETERS:  pointP
+ * RETURN:      void
+ ***********************************************************************/
+@method CadToolClass, MSG_CAD_TOOL_USE_POINT
+{
+    PointDWFixed point = *pointP;
+    CadCommandInfo info;
+    CadToolData data;
+
+    if (!global.body) {
+        return;
+    }
+    if (!ToolIsReady(oself)) {
+        CadToolShowMessage(@SelectFirstError);
+        return;
+    }
+    pself = ObjDerefGrObj(oself);
+    data = pself->CTI_data;
+    CadToolGetInfo(data.CTD_command, &info);
+
+    /* A second click on the same point only stops the command */
+    if (data.CTD_count && data.CTD_command != CTC_BREAK &&
+        !memcmp(&data.CTD_points[data.CTD_count - 1], &point,
+                sizeof(point))) {
+        @call oself::MSG_CAD_TOOL_CANCEL();
+        return;
+    }
+
+    if (data.CTD_command == CTC_AREA) {
+        CadMeasureAddCorner(&data, &point);
+        if (data.CTD_count == 2 && ToolIsClosed(&data, &point)) {
+            info.CCI_points = 3;
+        }
+    }
+    if (data.CTD_count + 1 == info.CCI_points) {
+        @call oself::MSG_CAD_TOOL_CANCEL();
+        data.CTD_points[data.CTD_count++] = point;
+        ToolComplete(&data);
+        if (info.CCI_flags & CADF_CHAIN) {
+            @call oself::MSG_CAD_TOOL_USE_POINT(&point);
+        } else {
+            @call oself::MSG_CAD_TOOL_SHOW_PROMPT();
+        }
+        return;
+    }
+
+    if (data.CTD_count) {
+        ToolDrawBandNow(&data);
+    }
+    if (data.CTD_command == CTC_AREA && data.CTD_count == 2) {
+        data.CTD_count = 1;             /* the last corner goes away */
+    }
+    data.CTD_points[data.CTD_count++] = point;
+    data.CTD_end = point;
+    global.toolStarted = TRUE;
+    global.toolPoint = point;
+    pself = ObjDerefGrObj(oself);
+    pself->CTI_data = data;
+
+    /* In this mode PointerClass sends MSG_GO_PTR_CHOOSE_ABS for each mouse
+     * move. The body draws the band again after an expose only for the object
+     * that has the mouse grab. */
+    pself->GOI_actionModes = GOAM_CHOOSE | GOAM_ACTION_HAPPENING;
+
+    ToolDrawBandNow(&data);
+    @call oself::MSG_GO_GRAB_MOUSE();
+    @call oself::MSG_CAD_TOOL_SHOW_PROMPT();
+}
+
+/***********************************************************************
+ *              ToolGetNumberType
+ ***********************************************************************
+ * SYNOPSIS:    Get the meaning of a number without a second coordinate.
+ * PARAMETERS:  dataP - state of the command
+ * RETURN:      one of CADF_NUMBERS, or 0
+ ***********************************************************************/
+static CadCommandFlags _pascal
+ToolGetNumberType(CadToolData *dataP)
+{
+    CadCommandInfo info;
+    CadCommandFlags type;
+    word count = dataP->CTD_count;
+
+    CadToolGetInfo(dataP->CTD_command, &info);
+    type = info.CCI_flags & CADF_NUMBERS;
+    if (type != CADF_SIZE &&
+        (!count || ((info.CCI_flags & CADF_WINDOW) && count < 3))) {
+        return 0;
+    }
+    if (type == (CADF_LENGTH | CADF_ANGLE)) {
+        type = (count + 1 == info.CCI_points) ? CADF_ANGLE : CADF_LENGTH;
+    }
+    return type;
+}
+
+/***********************************************************************
+ *              MSG_CAD_TOOL_GET_NUMBER_TYPE for CadToolClass
+ ***********************************************************************
+ * SYNOPSIS:    Tell what a number without a second coordinate is.
+ * PARAMETERS:  void
+ * RETURN:      one of CADF_NUMBERS, or 0
+ ***********************************************************************/
+@method CadToolClass, MSG_CAD_TOOL_GET_NUMBER_TYPE
+{
+    return ToolGetNumberType(&pself->CTI_data);
+}
+
+/***********************************************************************
+ *              MSG_CAD_TOOL_USE_NUMBER for CadToolClass
+ ***********************************************************************
+ * SYNOPSIS:    Calculate the next point from a number and use it.
+ * PARAMETERS:  number - see cadtool.goh
+ * RETURN:      FALSE if the pointer does not give a direction
+ ***********************************************************************/
+@method CadToolClass, MSG_CAD_TOOL_USE_NUMBER
+{
+    CadToolData data = pself->CTI_data;
+    CadCommandInfo info;
+    CadCommandFlags type = ToolGetNumberType(&data);
+    CadVector way;
+    PointDWFixed point;
+    sdword length;
+    optr documentO;
+
+    CadToolGetInfo(data.CTD_command, &info);
+    if (type == CADF_SIZE) {
+        number = CadAbs(number);
+        if (data.CTD_command == CTC_FILLET) {
+            global.filletRadius = number;
+        } else {
+            global.chamferSize = number;
+        }
+        @call oself::MSG_CAD_TOOL_SHOW_PROMPT();
+        return TRUE;
+    }
+    if (data.CTD_command == CTC_OFFSET) {
+        if (!CadEditGetOffsetPoint(&data, CadAbs(number), &point)) {
+            return FALSE;
+        }
+        @call oself::MSG_CAD_TOOL_USE_POINT(&point);
+        return TRUE;
+    }
+    if (type == CADF_ANGLE) {
+        if (data.CTD_command == CTC_ARC_CENTER) {
+            /* From the start of the arc, counterclockwise */
+            CadGeomGetVector(&data.CTD_points[0], &data.CTD_points[1], &way);
+            number += CadGeomGetAngle(&way);
+            data.CTD_count = 1;
+        }
+        CadPointGetDirection(number, &way);
+        way.CV_x >>= 4;                     /* 1024 points, without limit */
+        way.CV_y >>= 4;
+    } else if (type == CADF_FACTOR) {
+        if (data.CTD_count == 1) {
+            /* Without a reference point 1 is a length of 64 points */
+            way.CV_x = MakeWWFixed(64);
+            way.CV_y = 0;
+            CadGeomAddVector(data.CTD_points, &way, &point);
+            @call oself::MSG_CAD_TOOL_USE_POINT(&point);
+        } else {
+            CadGeomGetVector(data.CTD_points, &data.CTD_points[1], &way);
+        }
+        way.CV_x = CadMulDiv(way.CV_x, number, MakeWWFixed(1));
+        way.CV_y = CadMulDiv(way.CV_y, number, MakeWWFixed(1));
+        data.CTD_count = 1;                 /* start at the base point */
+    } else if (data.CTD_command == CTC_ELLIPSE && data.CTD_count == 2) {
+        /* Half of the second axis, at a right angle to the first */
+        CadGeomGetVector(&data.CTD_points[0], &data.CTD_points[1], &way);
+        length = CadGeomGetLength(&way);
+        point.PDF_x.DWF_int = way.CV_x;
+        way.CV_x = CadMulDiv(way.CV_y, number, length);
+        way.CV_y = -CadMulDiv(point.PDF_x.DWF_int, number, length);
+        data.CTD_count = 1;
+    } else {
+        CadGeomGetVector(&data.CTD_points[data.CTD_count - 1], &data.CTD_end,
+                         &way);
+        length = CadGeomGetLength(&way);
+        if (!length && (info.CCI_flags & (CADF_CIRCLE | CADF_OUTLINE))) {
+            way.CV_x = MakeWWFixed(1);  /* each direction is good */
+            length = MakeWWFixed(1);
+        }
+        if (!length) {
+            return FALSE;
+        }
+        way.CV_x = CadMulDiv(way.CV_x, number, length);
+        way.CV_y = CadMulDiv(way.CV_y, number, length);
+    }
+    CadGeomAddVector(&data.CTD_points[data.CTD_count - 1], &way, &point);
+    if (type == CADF_LENGTH) {
+        documentO = @call global.body::MSG_VIS_FIND_PARENT();
+        @call documentO::MSG_CAD_DOCUMENT_SET_LAST_POINT(&point);
+    }
+    @call oself::MSG_CAD_TOOL_USE_POINT(&point);
+    return TRUE;
+}
+
+/***********************************************************************
+ *              ToolShowDistance
+ ***********************************************************************
+ * SYNOPSIS:    Show the distance from the last point to the pointer.
+ * PARAMETERS:  dataP - state of the command, with at least one point
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ToolShowDistance(CadToolData *dataP)
+{
+    CadCommandInfo info;
+    CadLayerSheet sheet;
+    CadMapBlock map;
+
+    CadToolGetInfo(dataP->CTD_command, &info);
+    CadBodyGetSheet(global.body, &sheet);
+    CadDocGetMapBlock(sheet.CLS_fileH, &map);
+    CadStatusShowDistance(&map.CMB_units, ToolGetFrom(dataP),
+                          &dataP->CTD_end,
+                          ((info.CCI_flags & CADF_WINDOW) &&
+                           dataP->CTD_count == 1) ? CAD_CT_SIZE :
+                                                    CAD_CT_POLAR);
+}
+
+/***********************************************************************
+ *              MSG_GO_PTR_CHOOSE_ABS for CadToolClass
+ ***********************************************************************
+ * SYNOPSIS:    The pointer moved. Move the rubber band.
+ * PARAMETERS:  mouseData
+ * RETURN:      MRF_PROCESSED
+ ***********************************************************************/
+@method CadToolClass, MSG_GO_PTR_CHOOSE_ABS
+{
+    CadToolData data;
+    PointDWFixed point;
+
+    if (!pself->CTI_data.CTD_count) {
+        return pself->CTI_selecting ? @callsuper() : 0;
+    }
+    data = pself->CTI_data;
+    point = mouseData->GOMD_point;
+    ToolSnapPoint(&data, &point);
+
+    /* No flicker if the snapped point is the same */
+    if (memcmp(&data.CTD_end, &point, sizeof(point))) {
+        ToolDrawBand(mouseData->GOMD_gstate, &data);
+        data.CTD_end = point;
+        pself = ObjDerefGrObj(oself);
+        pself->CTI_data.CTD_end = point;
+        ToolDrawBand(mouseData->GOMD_gstate, &data);
+        if (global.viewOptions & CAD_VO_POLAR) {
+            ToolShowDistance(&data);
+        }
+    }
+    return MRF_PROCESSED;
+}
+
+/***********************************************************************
+ *              MSG_GO_LARGE_END_SELECT for CadToolClass
+ ***********************************************************************
+ * SYNOPSIS:    The user released the button. This is important only if the
+ *              click was for PointerClass.
+ *
+ *              ATTENTION: do not return the flags of the superclass. Over a
+ *              handle it returns MRF_SET_POINTER_IMAGE in ax and the image in
+ *              cx:dx. A C method cannot return both, and the system then uses
+ *              a wrong image. The next mouse move sets the image.
+ * PARAMETERS:  mouseData
+ * RETURN:      MRF_PROCESSED
+ ***********************************************************************/
+@method CadToolClass, MSG_GO_LARGE_END_SELECT
+{
+    if (!pself->CTI_selecting) {
+        return MRF_PROCESSED;
+    }
+    pself->CTI_selecting = FALSE;
+    @callsuper();
+    @call oself::MSG_CAD_TOOL_SHOW_PROMPT();
+    return MRF_PROCESSED;
+}
+
+/***********************************************************************
+ *              MSG_GO_DRAW_SPRITE_RAW for CadToolClass
+ ***********************************************************************
+ * SYNOPSIS:    The body has drawn a part of the window again. Draw the rubber
+ *              band there.
+ * PARAMETERS:  gstate
+ * RETURN:      void
+ ***********************************************************************/
+@method CadToolClass, MSG_GO_DRAW_SPRITE_RAW
+{
+    CadToolData data = pself->CTI_data;
+
+    if (data.CTD_count) {
+        ToolDrawBand(gstate, &data);
+    } else if (pself->CTI_selecting) {
+        @callsuper();
+    }
+}

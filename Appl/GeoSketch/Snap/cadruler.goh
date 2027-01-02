@@ -1,0 +1,53 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Snap/cadruler.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Ruler with object snap. GrObj sends each point that it creates or
+ *      resizes to the ruler, thus snap works for all tools.
+ *
+ ***********************************************************************/
+
+#ifndef _CADRULER_GOH_
+#define _CADRULER_GOH_
+
+typedef WordFlags CadSnapTypes;
+#define CST_ENDPOINT            0x0001  /* also corners */
+#define CST_MIDPOINT            0x0002
+#define CST_CENTER              0x0004
+#define CST_QUADRANT            0x0008
+#define CST_INTERSECTION        0x0010
+#define CST_PERPENDICULAR       0x0020  /* to the last point of the tool */
+#define CST_NEAREST             0x0040
+#define CST_TANGENT             0x0080  /* from the last point of the tool */
+#define CST_CURVES              (CST_INTERSECTION | CST_PERPENDICULAR | \
+                                 CST_NEAREST | CST_TANGENT)
+
+/* Snap distance on the screen, in pixels */
+#define CAD_SNAP_PIXELS         8
+
+@class CadRulerClass, CadUnitsRulerClass;
+
+    /* Not used. ATTENTION: this is in the document files. */
+    @instance word          CRI_reserved = 0;
+
+    /* Body with the objects to snap to. Same block as the ruler. */
+    @instance optr          CRI_body;
+
+    /* TRUE while the superclass snaps relative to the reference point. The
+     * point is then not a document position. */
+    @instance Boolean       CRI_relative = FALSE;
+
+@endc
+
+/* Draw the grid, without lines that are too near on the screen */
+extern void _pascal CadRulerDrawGrid(optr rulerO, GStateHandle gstateH);
+
+/* Get the distance that CAD_SNAP_PIXELS have on the paper, WWFixed */
+extern WWFixedAsDWord _pascal CadSnapGetDistance(optr rulerO);
+
+#endif

@@ -1,0 +1,42 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Main/process.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Process class of GeoSketch.
+ *
+ ***********************************************************************/
+
+#ifndef _PROCESS_GOH_
+#define _PROCESS_GOH_
+
+/* Manufacturer ID of the tokens and of our notifications (Breadbox) */
+#define CAD_MANUFACTURER_ID     16431
+
+/* View options, the booleans in the Options menu */
+#define CAD_VO_CROSS_HAIR       0x0001
+#define CAD_VO_THIN_LINES       0x0002   /* all lines have 1 pixel */
+#define CAD_VO_POLAR            0x0004   /* show length and angle */
+
+@class CadProcessClass, GenProcessClass;
+
+    /* The user changed the view options, Ortho or the object snap. One
+     * message for all, see dgroup in KNOWN_ISSUES. */
+    @message void MSG_CAD_PROCESS_USE_OPTIONS();
+
+    /* Start a CAD tool. command - CadCommand */
+    @message void MSG_CAD_PROCESS_START_COMMAND(word command = cx);
+
+    /* Dialog Insert Part, handlers in Part/part.goc: another file, the name of
+     * a part, and another part */
+    @message void MSG_CAD_PROCESS_PART_FILE();
+    @message (GEN_DYNAMIC_LIST_QUERY_MSG) MSG_CAD_PROCESS_PART_QUERY;
+    @message void MSG_CAD_PROCESS_PART_SHOW();
+
+@endc
+
+#endif

@@ -1,0 +1,406 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Part/part.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Parts from a scrapbook file, see part.goh.
+ *
+ *      GeoSketch opens the file only for a moment. Thus Scrapbook can open and
+ *      change it while the dialog is on the screen. Only the names stay in
+ *      memory, in global.partList.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/appui.goh"
+@include "UI/strings.goh"
+
+/* File format of Scrapbook, from Appl/ScrapBk/scrapbk.asm: the map block has
+ * the number of scraps, and then one word for each scrap, the VM block with its
+ * ClipboardItemHeader. */
+typedef struct {
+    word            SBI_count;
+    VMBlockHandle   SBI_blocks[1];      /* SBI_count entries */
+} ScrapBookIndex;
+
+typedef struct {
+    VMBlockHandle           PE_block;
+    ClipboardItemNameBuffer PE_name;
+} PartEntry;
+
+/* Block of global.partList */
+typedef struct {
+    word            PL_count;
+    PartEntry       PL_entries[1];      /* PL_count entries */
+} PartList;
+
+#define PART_MAX_COUNT          1000    /* a block must be less than 64 KB */
+
+/***********************************************************************
+ *              PartOpenFile
+ ***********************************************************************
+ * SYNOPSIS:    Open the file that is selected in the dialog.
+ * PARAMETERS:  void
+ * RETURN:      file, or NullHandle: no file, or another program uses it
+ ***********************************************************************/
+static VMFileHandle _pascal
+PartOpenFile(void)
+{
+    PathName path;
+    dword disk;
+    VMFileHandle fileH = NullHandle;
+
+    disk = @call CadPartSelector::MSG_GEN_FILE_SELECTOR_GET_SELECTION(path);
+    if (GFS_GET_ENTRY_TYPE(GFS_GET_ENTRY_FLAGS(disk)) != GFSET_FILE ||
+        (GFS_GET_ENTRY_FLAGS(disk) & GFSEF_NO_ENTRIES)) {
+        return NullHandle;
+    }
+    FilePushDir();
+    disk = @call CadPartSelector::MSG_GEN_FILE_SELECTOR_GET_FULL_SELECTION_PATH(path);
+    if (FileSetCurrentPath(GFS_GET_FULL_SELECTION_PATH_DISK_HANDLE(disk),
+                           "\\")) {
+        fileH = VMOpen(path, VMAF_FORCE_READ_ONLY, VMO_OPEN, 0);
+    }
+    FilePopDir();
+    return fileH;
+}
+
+/***********************************************************************
+ *              PartGetSelection
+ ***********************************************************************
+ * SYNOPSIS:    Get the VM block of the selected part.
+ * PARAMETERS:  void
+ * RETURN:      block with the ClipboardItemHeader, or NullHandle
+ ***********************************************************************/
+static VMBlockHandle _pascal
+PartGetSelection(void)
+{
+    word item = @call CadPartList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    PartList *listP;
+    VMBlockHandle block = NullHandle;
+
+    if (global.partList) {
+        listP = MemLock(global.partList);
+        if (item < listP->PL_count) {   /* GIGS_NONE is larger */
+            block = listP->PL_entries[item].PE_block;
+        }
+        MemUnlock(global.partList);
+    }
+    return block;
+}
+
+/***********************************************************************
+ *              PartReadNames
+ ***********************************************************************
+ * SYNOPSIS:    Make the list of the names in a file.
+ * PARAMETERS:  fileH - scrapbook file
+ * RETURN:      block with a PartList, or NullHandle
+ ***********************************************************************/
+static MemHandle _pascal
+PartReadNames(VMFileHandle fileH)
+{
+    ScrapBookIndex *indexP;
+    ClipboardItemHeader *headerP;
+    PartList *listP;
+    PartEntry *entryP;
+    MemHandle listH;
+    MemHandle indexH;
+    MemHandle headerH;
+    VMBlockHandle map = VMGetMapBlock(fileH);
+    word count;
+    word i;
+
+    if (!map) {
+        return NullHandle;
+    }
+    indexP = VMLock(fileH, map, &indexH);
+    count = min(indexP->SBI_count, PART_MAX_COUNT);
+    listH = MemAlloc(sizeof(PartList) + count * sizeof(PartEntry),
+                     HF_SWAPABLE, HAF_LOCK);
+    if (listH) {
+        listP = MemDeref(listH);
+        listP->PL_count = count;
+        entryP = listP->PL_entries;
+        for (i = 0; i < count; i++) {
+            entryP->PE_block = indexP->SBI_blocks[i];
+            headerP = VMLock(fileH, entryP->PE_block, &headerH);
+            strcpy(entryP->PE_name, headerP->CIH_name);
+            VMUnlock(headerH);
+            entryP++;
+        }
+        MemUnlock(listH);
+    }
+    VMUnlock(indexH);
+    return listH;
+}
+
+/***********************************************************************
+ *              PartShow
+ ***********************************************************************
+ * SYNOPSIS:    Draw the picture of the selected part again.
+ ***********************************************************************/
+static void _pascal
+PartShow(void)
+{
+    WindowHandle win = @call CadPartView::MSG_GEN_VIEW_GET_WINDOW();
+    GStateHandle gstateH;
+    Rectangle bounds;
+
+    if (win) {
+        gstateH = GrCreateState(win);
+        GrGetWinBounds(gstateH, &bounds);
+        GrInvalRect(gstateH, bounds.R_left, bounds.R_top, bounds.R_right,
+                    bounds.R_bottom);
+        GrDestroyState(gstateH);
+    }
+}
+
+/***********************************************************************
+ *              MSG_CAD_PROCESS_PART_FILE for CadProcessClass
+ ***********************************************************************
+ * SYNOPSIS:    The user selected another file or folder. Show its parts.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@extern method CadProcessClass, MSG_CAD_PROCESS_PART_FILE
+{
+    VMFileHandle fileH;
+    PartList *listP;
+    word count = 0;
+
+    if (global.partList) {
+        MemFree(global.partList);
+        global.partList = NullHandle;
+    }
+    fileH = PartOpenFile();
+    if (fileH) {
+        global.partList = PartReadNames(fileH);
+        VMClose(fileH, FILE_NO_ERRORS);
+    }
+    if (global.partList) {
+        listP = MemLock(global.partList);
+        count = listP->PL_count;
+        MemUnlock(global.partList);
+    }
+    @call CadPartList::MSG_GEN_DYNAMIC_LIST_INITIALIZE(count);
+    @call CadPartList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(0, FALSE);
+    PartShow();
+}
+
+/***********************************************************************
+ *              MSG_CAD_PROCESS_PART_QUERY for CadProcessClass
+ ***********************************************************************
+ * SYNOPSIS:    Give the list the name of a part.
+ * PARAMETERS:  list, item
+ * RETURN:      void
+ ***********************************************************************/
+@extern method CadProcessClass, MSG_CAD_PROCESS_PART_QUERY
+{
+    PartList *listP;
+    ClipboardItemNameBuffer name;
+
+    name[0] = 0;
+    if (global.partList) {
+        listP = MemLock(global.partList);
+        if (item < listP->PL_count) {
+            strcpy(name, listP->PL_entries[item].PE_name);
+        }
+        MemUnlock(global.partList);
+    }
+    @call list::MSG_GEN_DYNAMIC_LIST_REPLACE_ITEM_TEXT(item, name);
+}
+
+/***********************************************************************
+ *              MSG_CAD_PROCESS_PART_SHOW for CadProcessClass
+ ***********************************************************************/
+@extern method CadProcessClass, MSG_CAD_PROCESS_PART_SHOW
+{
+    PartShow();
+}
+
+/***********************************************************************
+ *              PartDrawPicture
+ ***********************************************************************
+ * SYNOPSIS:    Draw a part as large as the window.
+ * PARAMETERS:  gstateH - gstate of the window
+ *              fileH - scrapbook file
+ *              block - its block with the ClipboardItemHeader
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+PartDrawPicture(GStateHandle gstateH, VMFileHandle fileH, VMBlockHandle block)
+{
+    ClipboardItemHeader *headerP;
+    ClipboardItemFormatInfo *infoP;
+    MemHandle headerH;
+    GStateHandle stringH;
+    VMBlockHandle picture = NullHandle;
+    Rectangle window;
+    Rectangle bounds;
+    WWFixedAsDWord scale;
+    WWFixedAsDWord scaleY;
+    word last;
+    word i;
+
+    headerP = VMLock(fileH, block, &headerH);
+    infoP = headerP->CIH_formats;
+    for (i = 0; i < headerP->CIH_formatCount; i++) {
+        if (infoP->CIFI_format == FormatIDFromManufacturerAndType(
+                MANUFACTURER_ID_GEOWORKS, CIF_GRAPHICS_STRING)) {
+            picture = VMCHAIN_GET_VM_BLOCK(infoP->CIFI_vmChain);
+        }
+        infoP++;
+    }
+    VMUnlock(headerH);
+    if (!picture) {
+        return;
+    }
+
+    stringH = GrLoadGString(fileH, GST_VMEM, picture);
+    /* ATTENTION: TRUE if the bounds fit into 16 bits */
+    if (GrGetGStringBounds(stringH, NullHandle, 0, &bounds) &&
+        bounds.R_right >= bounds.R_left && bounds.R_bottom >= bounds.R_top) {
+        GrGetWinBounds(gstateH, &window);
+        /* + 2: also the line at the edge */
+        scale = GrUDivWWFixed(MakeWWFixed(window.R_right - window.R_left),
+            MakeWWFixed(bounds.R_right - bounds.R_left + 2));
+        scaleY = GrUDivWWFixed(MakeWWFixed(window.R_bottom - window.R_top),
+            MakeWWFixed(bounds.R_bottom - bounds.R_top + 2));
+        scale = min(scale, scaleY);
+        GrApplyScale(gstateH, scale, scale);
+        GrSetGStringPos(stringH, GSSPT_BEGINNING, 0);
+        GrDrawGString(gstateH, stringH, 1 - bounds.R_left, 1 - bounds.R_top,
+                      0, &last);
+    }
+    GrDestroyGString(stringH, NullHandle, GSKT_LEAVE_DATA);
+}
+
+/***********************************************************************
+ *              MSG_META_EXPOSED for CadProcessClass
+ ***********************************************************************
+ * SYNOPSIS:    The view in the dialog needs its picture. No other view has the
+ *              process as content.
+ * PARAMETERS:  win
+ * RETURN:      void
+ ***********************************************************************/
+@extern method CadProcessClass, MSG_META_EXPOSED
+{
+    GStateHandle gstateH = GrCreateState(win);
+    VMBlockHandle block = PartGetSelection();
+    VMFileHandle fileH;
+
+    GrBeginUpdate(gstateH);
+    if (block) {
+        fileH = PartOpenFile();
+        if (fileH) {
+            PartDrawPicture(gstateH, fileH, block);
+            VMClose(fileH, FILE_NO_ERRORS);
+        }
+    }
+    GrEndUpdate(gstateH);
+    GrDestroyState(gstateH);
+}
+
+/***********************************************************************
+ *              CadPartMakeItem
+ ***********************************************************************
+ * SYNOPSIS:    Copy the selected part to the quick-transfer item. The normal
+ *              clipboard of the user stays as it is.
+ * PARAMETERS:  void
+ * RETURN:      FALSE: not possible, and a message was shown
+ ***********************************************************************/
+Boolean _pascal
+CadPartMakeItem(void)
+{
+    VMBlockHandle block = PartGetSelection();
+    VMFileHandle fileH = NullHandle;
+    VMFileHandle clipboardH = ClipboardGetClipboardFile();
+    ClipboardItemHeader *headerP;
+    MemHandle headerH;
+    word i;
+
+    if (block) {
+        fileH = PartOpenFile();
+    }
+    if (!fileH) {
+        CadToolShowMessage(block ? @PartFileError : @PartSelectError);
+        return FALSE;
+    }
+
+    block = VMCopyVMBlock(fileH, block, clipboardH);
+    headerP = VMLock(clipboardH, block, &headerH);
+    headerP->CIH_owner = ConstructOptr(GeodeGetProcessHandle(), 0);
+    headerP->CIH_flags = CIF_QUICK;
+    headerP->CIH_sourceID = NullOptr;   /* no document */
+    for (i = 0; i < headerP->CIH_formatCount; i++) {
+        headerP->CIH_formats[i].CIFI_vmChain =
+            VMCopyVMChain(fileH, headerP->CIH_formats[i].CIFI_vmChain,
+                          clipboardH);
+    }
+    VMDirty(headerH);
+    VMUnlock(headerH);
+    VMClose(fileH, FILE_NO_ERRORS);
+    ClipboardRegisterItem(BlockIDFromFileAndBlock(clipboardH, block),
+                          CIF_QUICK);
+    return TRUE;
+}
+
+/***********************************************************************
+ *              CadPartRemoveItem
+ ***********************************************************************
+ * SYNOPSIS:    Free the copy of the part. The system frees its blocks.
+ ***********************************************************************/
+void _pascal
+CadPartRemoveItem(void)
+{
+    ClipboardRegisterItem(0, CIF_QUICK);
+}
+
+/***********************************************************************
+ *              CadPartGetPoint
+ ***********************************************************************
+ * SYNOPSIS:    Get the point of the part that goes to the click.
+ * PARAMETERS:  frameP - bounds of the new objects
+ *              pointP - result. Not changed if it is the center.
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadPartGetPoint(RectDWFixed *frameP, PointDWFixed *pointP)
+{
+    word place = @call CadPartPlaceList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+
+    if (place & CAD_PP_CORNER) {
+        pointP->PDF_x = (place & CAD_PP_RIGHT) ? frameP->RDWF_right :
+                                                 frameP->RDWF_left;
+        pointP->PDF_y = (place & CAD_PP_UPPER) ? frameP->RDWF_top :
+                                                 frameP->RDWF_bottom;
+    }
+}
+
+/***********************************************************************
+ *              CadPartGetFactor
+ ***********************************************************************
+ * SYNOPSIS:    Get the scale factor for the new objects. A part that is drawn
+ *              at 1:50 must be half as large in a drawing of 1:100.
+ * PARAMETERS:  void
+ * RETURN:      factor, WWFixed
+ ***********************************************************************/
+sdword _pascal
+CadPartGetFactor(void)
+{
+    CadUnits units;
+    word scale;
+
+    if (!@call CadPartOptions::MSG_GEN_BOOLEAN_GROUP_IS_BOOLEAN_SELECTED(
+            CAD_PART_REAL_SIZE)) {
+        return MakeWWFixed(1);
+    }
+    scale = @call CadPartScaleValue::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    CadMeasureGetUnits(&units);
+    return CadMulDiv(MakeWWFixed(units.CU_paper), scale, units.CU_real);
+}

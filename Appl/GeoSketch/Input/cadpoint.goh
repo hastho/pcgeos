@@ -1,0 +1,56 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Input/cadpoint.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Read the text of a point, for example "@8;4".
+ *
+ ***********************************************************************/
+
+#ifndef _CADPOINT_GOH_
+#define _CADPOINT_GOH_
+
+#define CAD_POINT_LENGTH        40      /* text of a point, with the null */
+
+/*
+ * Read a point. Spaces are ignored, except in 3 1/2.
+ *
+ *      X;Y             distance from the origin
+ *      @X;Y            distance from the last point
+ *      distance<angle  from the origin. The angle is in degrees,
+ *                      counterclockwise from the X axis.
+ *      @distance<angle from the last point
+ *      @               the last point
+ *
+ * A comma also separates X and Y if it is not the decimal separator. A number
+ * can have a unit: mm, cm, m, in, ft, " or '. Without a unit it has the unit
+ * of the drawing. 5'6 and 5'6" and 5'-6" are 5 feet and 6 inches. A number can
+ * have a fraction: 1/2, 3-1/2, 3 1/2", 5'-3 1/2".
+ *
+ *      unitsP - unit, scale and origin
+ *      separator - decimal separator
+ *      lastP - last point
+ *      pointP - buffer, document coordinates
+ * RETURN: FALSE if the text is not a point. The buffer is then not valid.
+ */
+extern Boolean _pascal CadPointRead(CadUnits *unitsP, const TCHAR *textP,
+                                    word separator, PointDWFixed *lastP,
+                                    PointDWFixed *pointP);
+
+/* A number without a second coordinate. type is one of CADF_NUMBERS. */
+extern Boolean _pascal CadPointReadNumber(CadUnits *unitsP,
+                                          const TCHAR *textP, word separator,
+                                          word type, sdword *valueP);
+
+/* Get the unit vector of an angle in 1/10000 degree, 0 to 359.9999 */
+extern void _pascal CadPointGetDirection(sdword angle, CadVector *unitP);
+
+/* Limits of a scale factor */
+#define CAD_MIN_FACTOR          ((sdword) MakeWWFixed(1) / 100)
+#define CAD_MAX_FACTOR          ((sdword) MakeWWFixed(100))
+
+#endif

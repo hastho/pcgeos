@@ -1,0 +1,181 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Input/pointui.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Field for the numeric input, and the keys that go to it.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/appui.goh"
+@classdecl CadPointFieldClass;
+
+/* Keys of MSG_META_KBD_CHAR: character set and character */
+#define KEY_ENTER               ((CS_CONTROL << 8) | VC_ENTER)
+#define KEY_ESCAPE              ((CS_CONTROL << 8) | VC_ESCAPE)
+
+/* flags of MSG_META_KBD_CHAR: CharFlags low, ShiftState high */
+#define KEY_IS_FIRST(flags)     ((flags) & CF_FIRST_PRESS)
+#define KEY_HAS_MODIFIER(flags) \
+    (((flags) >> 8) & (SS_LALT | SS_RALT | SS_LCTRL | SS_RCTRL))
+
+/***********************************************************************
+ *              CadPointUpdateField
+ ***********************************************************************
+ * SYNOPSIS:    Enable the field if a CAD tool and a drawing are active.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadPointUpdateField(void)
+{
+    if (global.body && global.toolOn) {
+        @send CadPointField::MSG_GEN_SET_ENABLED(VUM_NOW);
+    } else {
+        @send CadPointField::MSG_VIS_TEXT_DELETE_ALL();
+        @send CadPointField::MSG_GEN_SET_NOT_ENABLED(VUM_NOW);
+    }
+}
+
+/***********************************************************************
+ *              PointCancelTool
+ ***********************************************************************
+ * SYNOPSIS:    Esc: clear the field and stop the line that the user draws.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+PointCancelTool(void)
+{
+    EventHandle eventH;
+
+    @call CadPointField::MSG_VIS_TEXT_DELETE_ALL();
+    eventH = @record CadToolClass::MSG_CAD_TOOL_ESCAPE();
+    @send CadHead::MSG_GH_CLASSED_EVENT_TO_FLOATER(eventH);
+}
+
+/***********************************************************************
+ *              PointSendText
+ ***********************************************************************
+ * SYNOPSIS:    Send the text to the active document and clear the field.
+ * PARAMETERS:  fieldO - field
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+PointSendText(optr fieldO)
+{
+    EventHandle eventH;
+    MemHandle textH;
+
+    if (!@call fieldO::MSG_VIS_TEXT_GET_TEXT_SIZE()) {
+        return;
+    }
+    textH = @call fieldO::MSG_VIS_TEXT_GET_ALL_BLOCK(0);
+    @call fieldO::MSG_VIS_TEXT_DELETE_ALL();
+
+    eventH = @record CadDocumentClass::MSG_CAD_DOCUMENT_ENTER_POINT(textH);
+    @send CadApp::MSG_META_SEND_CLASSED_EVENT(eventH, TO_MODEL);
+}
+
+/***********************************************************************
+ *              MSG_META_KBD_CHAR for CadPointFieldClass
+ ***********************************************************************
+ * SYNOPSIS:    Use Enter and Esc. Both give the focus back to the drawing.
+ * PARAMETERS:  character, flags, state
+ * RETURN:      void
+ ***********************************************************************/
+@method CadPointFieldClass, MSG_META_KBD_CHAR
+{
+    if (character != KEY_ENTER && character != KEY_ESCAPE) {
+        @callsuper();
+        return;
+    }
+    if (!KEY_IS_FIRST(flags)) {
+        return;
+    }
+    if (character == KEY_ENTER) {
+        PointSendText(oself);
+    } else {
+        PointCancelTool();
+    }
+    @call CadDisplayGroup::MSG_META_GRAB_FOCUS_EXCL();
+}
+
+/***********************************************************************
+ *              MSG_CAD_POINT_FIELD_RETRY for CadPointFieldClass
+ ***********************************************************************
+ * SYNOPSIS:    Show a wrong text again. Keep the field if the user already
+ *              types the next point.
+ * PARAMETERS:  textH
+ * RETURN:      void
+ ***********************************************************************/
+@method CadPointFieldClass, MSG_CAD_POINT_FIELD_RETRY
+{
+    if (@call oself::MSG_GEN_GET_ENABLED() &&
+        !@call oself::MSG_VIS_TEXT_GET_TEXT_SIZE()) {
+        @call oself::MSG_VIS_TEXT_REPLACE_ALL_PTR(MemLock(textH), 0);
+        MemUnlock(textH);
+        @call oself::MSG_META_GRAB_FOCUS_EXCL();
+        @call oself::MSG_VIS_TEXT_SELECT_ALL();
+    }
+    MemFree(textH);
+}
+
+/***********************************************************************
+ *              PointIsFirstKey
+ ***********************************************************************
+ * SYNOPSIS:    Find out if a point can start with this key.
+ * PARAMETERS:  character, flags - see MSG_META_KBD_CHAR
+ * RETURN:      TRUE if yes
+ ***********************************************************************/
+static Boolean _pascal
+PointIsFirstKey(word character, word flags)
+{
+    byte set = character >> 8;
+    byte code = (byte) character;
+
+    /* The number keys at the right side are in the control set */
+    if (!KEY_IS_FIRST(flags) || (set != CS_BSW && set != CS_CONTROL)) {
+        return FALSE;
+    }
+    /* German keyboard: @ needs AltGr */
+    if (code == '@') {
+        return (set == CS_BSW);
+    }
+    if (KEY_HAS_MODIFIER(flags)) {
+        return FALSE;
+    }
+    return (code >= '0' && code <= '9') || code == '-' || code == '+' ||
+           code == '.' || code == ',';
+}
+
+/***********************************************************************
+ *              CadPointUseKey
+ ***********************************************************************
+ * SYNOPSIS:    Use a key of the drawing for the field.
+ * PARAMETERS:  character, flags, state - see MSG_META_KBD_CHAR
+ * RETURN:      FALSE if the key is not for the field
+ ***********************************************************************/
+Boolean _pascal
+CadPointUseKey(word character, word flags, word state)
+{
+    Boolean escape = (character == KEY_ESCAPE && KEY_IS_FIRST(flags));
+
+    if (!(escape || PointIsFirstKey(character, flags)) ||
+        !@call CadPointField::MSG_GEN_GET_ENABLED()) {
+        return FALSE;
+    }
+    if (escape) {
+        PointCancelTool();
+    } else {
+        @call CadPointField::MSG_META_GRAB_FOCUS_EXCL();
+        @call CadPointField::MSG_META_KBD_CHAR(character, flags, state);
+    }
+    return TRUE;
+}

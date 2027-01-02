@@ -1,0 +1,75 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Units/unitsui.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      User interface of the units: status line below the drawing and the
+ *      dialog Units and Scale.
+ *
+ ***********************************************************************/
+
+#ifndef _UNITSUI_GOH_
+#define _UNITSUI_GOH_
+
+/* Value for a field without a coordinate. CadUnitsToReal never returns it. */
+#define CAD_NO_COORDINATE       ((sdword) 0x80000000L)
+
+/* What the two fields of the status line show. The label changes too. */
+#define CAD_CT_POSITION         0x0000  /* X and Y */
+#define CAD_CT_POLAR            0x0100  /* length and angle */
+#define CAD_CT_SIZE             0x0200  /* width and height */
+#define CAD_CT_MASK             0xff00
+
+/*
+ * Field of the status line that shows one coordinate. UI thread. Send
+ * MSG_CAD_COORDINATE_SET with forceQueue, checkDuplicate and replace: if the
+ * pointer is faster than the screen, only the last value is drawn.
+ */
+@class CadCoordinateClass, GenTextClass;
+
+    /* decimals - add one of CAD_CT_... */
+    @message void MSG_CAD_COORDINATE_SET(sdword value = cx:dx,
+                                         word decimals = bp);
+
+    @instance sdword        CCI_value = CAD_NO_COORDINATE;
+    @instance word          CCI_decimals = 0;
+
+@endc
+
+/* Show the document position of the pointer */
+extern void _pascal CadStatusShowPosition(CadUnits *unitsP,
+                                          PointDWFixed *pointP);
+
+/* Show no numbers until the pointer moves again */
+extern void _pascal CadStatusClearNumbers(void);
+
+/* Show the distance between two document positions.
+ * type - CAD_CT_POLAR or CAD_CT_SIZE */
+extern void _pascal CadStatusShowDistance(CadUnits *unitsP,
+                                          PointDWFixed *startP,
+                                          PointDWFixed *endP, word type);
+
+/* Show unit and scale of the active drawing. NULL: no drawing is active. */
+extern void _pascal CadStatusShowUnits(CadUnits *unitsP);
+
+/* Smallest distance of the grid lines on paper, WWFixed in points */
+#define CAD_MIN_GRID            ((sdword) MakeWWFixed(1) / 4)
+
+/* Show the grid in the Grid dialog.
+ * spacing - distance of the lines on paper, WWFixed in points */
+extern void _pascal CadGridShow(CadUnits *unitsP, sdword spacing,
+                                GridOptions options);
+
+/* Get the text with the short name of a unit, 15 characters or less */
+extern optr _pascal CadStatusGetUnitName(word unit);
+
+/* Open the dialog with these units. Get the units after the user clicked OK;
+ * the origin does not change. */
+extern void _pascal CadUnitsOpenDialog(CadUnits *unitsP);
+extern void _pascal CadUnitsReadDialog(CadUnits *unitsP);
+
+#endif

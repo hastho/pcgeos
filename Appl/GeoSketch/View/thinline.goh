@@ -1,0 +1,32 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        View/thinline.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Draw all GrObj lines with a width of 1 pixel. A line of 1 pixel is
+ *      much faster than a wide line, and an accelerated video driver can
+ *      draw it.
+ *
+ ***********************************************************************/
+
+#ifndef _THINLINE_GOH_
+#define _THINLINE_GOH_
+
+/* Data between CadThinBegin and CadThinEnd */
+typedef struct {
+    MemHandle       CTL_arrayH;         /* locked block of the attributes */
+    MemHandle       CTL_widthsH;        /* real widths, or NullHandle */
+} CadThinLines;
+
+/* Call this before the body draws on the screen, and CadThinEnd directly
+ * after it. ATTENTION: between the two calls the objects have a wrong line
+ * width, thus do nothing else there. */
+extern void _pascal CadThinBegin(CadLayerSheet *sheetP,
+                                 CadThinLines *thinP);
+extern void _pascal CadThinEnd(CadThinLines *thinP);
+
+#endif

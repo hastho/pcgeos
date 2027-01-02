@@ -1,0 +1,302 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        UI/strings.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Text that has no object: messages and names for the Customize Tool Bars
+ *      dialog. Translate it with ResEdit.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@start StringResource, data;
+
+/* Messages */
+@chunk TCHAR CurrentLayerError[] = "The current layer cannot be hidden, locked or deleted. Please make another layer current first.";
+@chunk TCHAR LayerExistsError[] = "A layer with this name already exists. Please enter another name.";
+@chunk TCHAR LayerNotEmptyError[] = "This layer still has objects, or groups with such objects. Please move them to another layer or delete them first.";
+@chunk TCHAR FixedLayerError[] = "The first layer of a drawing cannot be deleted. Please use Rename Layer if you need another name.";
+@chunk TCHAR LockedLayerError[] = "This object is on a locked layer. Please unlock the layer first.";
+@chunk TCHAR TooManyLayersError[] = "This drawing has the largest possible number of layers.";
+
+@chunk TCHAR SpeedEmptyError[] = "Please make a new, empty drawing for the speed test.";
+@chunk TCHAR SpeedDoneText[] = "The speed test is complete. The results are in the file SPEED.TXT in the folder DOCUMENT. Please close this drawing without saving it.";
+
+@chunk TCHAR PointFormatError[] = "GeoSketch cannot read this point. Examples: 5;27 is a position, @8;4 is a distance from the last point, @7<30 is a length and an angle.";
+@chunk TCHAR PointOutsideError[] = "This point is outside of the page. Please enter another point.";
+
+@chunk TCHAR GridFormatError[] = "GeoSketch cannot use this distance for the grid. Please enter a real size, for example 5 or 0.5. The lines need a distance of 1/4 point or more on the paper.";
+
+@chunk TCHAR NoDirectionError[] = "Please move the pointer in the direction of the new point first. GeoSketch uses the number as the distance.";
+@chunk TCHAR SelectFirstError[] = "Please select one or more objects first: click an object, or drag a frame around the objects.";
+@chunk TCHAR MoveOutsideError[] = "The objects would be outside of the page. Please use another point.";
+
+@chunk TCHAR PickError[] = "There is no line, circle or arc at this point. Please click one of these objects.";
+@chunk TCHAR ExplodeFirstError[] = "This command cannot change a rectangle. Please select the rectangle and use Explode in the Modify menu first.";
+@chunk TCHAR UngroupFirstError[] = "This command cannot change an object in a group. Please select the group and use Ungroup in the Arrange menu first.";
+@chunk TCHAR NoIntersectionError[] = "No other object crosses this object. Please click an object that other objects cross.";
+@chunk TCHAR NoTargetError[] = "There is no other object in this direction. Please click near the end that you want to lengthen.";
+@chunk TCHAR BreakCircleError[] = "A circle needs two different points. Please click two points of the circle.";
+@chunk TCHAR SameObjectError[] = "Please click two different objects.";
+@chunk TCHAR ChamferLinesError[] = "This command needs two lines. Please use Fillet for circles and arcs.";
+@chunk TCHAR NoCornerError[] = "These objects and this size do not fit. Please enter another size, or click other objects.";
+@chunk TCHAR EmptyWindowError[] = "There is no line end and no complete object in this window. Please use another window.";
+@chunk TCHAR NoRectangleError[] = "Please select one or more rectangles first. Use Ungroup in the Arrange menu for a group.";
+
+@chunk TCHAR AreaOpenError[] = "These objects are not a closed outline. Please select lines and arcs that connect at their ends.";
+@chunk TCHAR AreaLargeError[] = "The outline has too many parts. Please select fewer objects.";
+@chunk TCHAR TextEmptyError[] = "There is no text. Please enter a text in Insert Text in the Draw menu.";
+@chunk TCHAR ArcPointsError[] = "These three points are on a straight line. Please use other points.";
+@chunk TCHAR NoCircleError[] = "This command needs a circle or an arc. Please click one.";
+@chunk TCHAR NoAngleError[] = "This command needs two lines that are not parallel. Please click other lines.";
+
+@chunk TCHAR PasteEmptyError[] = "There is nothing to paste. Please copy objects first, for example from a scrapbook.";
+
+@chunk TCHAR PartSelectError[] = "Please use Insert Part in the Draw menu and select a scrapbook file and a part first.";
+@chunk TCHAR PartFileError[] = "GeoSketch cannot open this scrapbook file. If the Scrapbook program uses it, please close it there first.";
+
+@chunk TCHAR ImportFileError[] = "GeoSketch cannot read this file. Please select a DXF file in the text format.";
+@chunk TCHAR ImportLargeError[] = "The drawing in this file is too large for GeoSketch.";
+@chunk TCHAR ImportEmptyError[] = "There is nothing in this file that GeoSketch can draw.";
+@chunk TCHAR ImportSizeError[] = "The drawing in this file does not fit on the page. Please open a new document, or select a smaller scale in Units and Scale, and try again.";
+@chunk TCHAR ImportSkippedText[] = "The import is complete, but some parts of the file are not in the drawing. GeoSketch cannot draw hatches, splines and 3D objects.";
+
+@chunk TCHAR ExportNameError[] = "Please enter a name for the file.";
+@chunk TCHAR ExportFileError[] = "GeoSketch cannot write the file. Please check the name, the folder and the free space on the disk.";
+@chunk TCHAR ReplaceFileText[] = "A file with this name already exists. Do you want to replace it?";
+@chunk TCHAR ExportSkippedText[] = "The file is complete, but some objects are not in it. GeoSketch can only write lines, rectangles, circles, arcs and text. Pictures, curves and areas are missing.";
+
+/* Names of the results, 23 characters or less */
+@chunk TCHAR LengthLabel[] = "Length:";
+@chunk TCHAR AngleLabel[] = "Angle:";
+@chunk TCHAR AreaLabel[] = "Area:";
+@chunk TCHAR PerimeterLabel[] = "Perimeter:";
+@chunk TCHAR RadiusLabel[] = "Radius:";
+@chunk TCHAR WidthLabel[] = "Width:";
+@chunk TCHAR HeightLabel[] = "Height:";
+@chunk TCHAR XLabel[] = "X:";
+@chunk TCHAR YLabel[] = "Y:";
+
+/* Units in the status line, 15 characters or less */
+@chunk TCHAR MillimeterName[] = "mm";
+@chunk TCHAR CentimeterName[] = "cm";
+@chunk TCHAR MeterName[] = "m";
+@chunk TCHAR InchName[] = "in";
+@chunk TCHAR FootName[] = "ft";
+
+/* Names of the commands, also for Undo. 36 characters or less. */
+@chunk TCHAR LineName[] = "CAD Line";
+@chunk TCHAR LinesName[] = "Connected Lines";
+@chunk TCHAR RectangleName[] = "Rectangle";
+@chunk TCHAR CircleName[] = "Circle";
+@chunk TCHAR ArcName[] = "Arc";
+@chunk TCHAR PolygonName[] = "Polygon";
+@chunk TCHAR CircleTwoName[] = "Circle by Diameter";
+@chunk TCHAR CircleThreeName[] = "Circle by Three Points";
+@chunk TCHAR ArcCenterName[] = "Arc From Center";
+@chunk TCHAR EllipseName[] = "Ellipse";
+@chunk TCHAR PolygonSideName[] = "Polygon by Side";
+@chunk TCHAR MoveName[] = "Move";
+@chunk TCHAR CopyName[] = "Copy";
+@chunk TCHAR RotateName[] = "Rotate";
+@chunk TCHAR MirrorName[] = "Mirror";
+@chunk TCHAR ScaleName[] = "Scale";
+@chunk TCHAR SelectName[] = "Select by Window";
+@chunk TCHAR MatchName[] = "Match Attributes";
+@chunk TCHAR BoxArrayName[] = "Box Array";
+@chunk TCHAR RingArrayName[] = "Ring Array";
+@chunk TCHAR TrimName[] = "Trim";
+@chunk TCHAR ExtendName[] = "Extend";
+@chunk TCHAR BreakName[] = "Break";
+@chunk TCHAR FilletName[] = "Fillet";
+@chunk TCHAR ChamferName[] = "Chamfer";
+@chunk TCHAR OffsetName[] = "Offset";
+@chunk TCHAR StretchName[] = "Stretch";
+@chunk TCHAR DistanceName[] = "Distance";
+@chunk TCHAR AngleName[] = "Angle";
+@chunk TCHAR AreaName[] = "Area";
+@chunk TCHAR PointName[] = "Point";
+@chunk TCHAR PropertiesName[] = "Properties";
+@chunk TCHAR HorizontalName[] = "Horizontal Dimension";
+@chunk TCHAR VerticalName[] = "Vertical Dimension";
+@chunk TCHAR AlignedName[] = "Aligned Dimension";
+@chunk TCHAR DimAngleName[] = "Angle Dimension";
+@chunk TCHAR DimRadiusName[] = "Radius Dimension";
+@chunk TCHAR DimDiameterName[] = "Diameter Dimension";
+@chunk TCHAR LeaderName[] = "Leader";
+@chunk TCHAR CenterMarkName[] = "Center Mark";
+@chunk TCHAR PasteName[] = "Paste at Point";
+@chunk TCHAR PartName[] = "Insert Part";
+@chunk TCHAR TextName[] = "Insert Text";
+@chunk TCHAR ZoomBoxName[] = "Zoom Box";
+@chunk TCHAR OriginName[] = "Set Origin";
+@chunk TCHAR ExplodeName[] = "Explode";
+@chunk TCHAR MakeAreaName[] = "Make Area";
+
+/* Next step of a command, in the status line. 39 characters or less. */
+@chunk TCHAR SelectPrompt[] = "select objects";
+@chunk TCHAR StartPrompt[] = "start";
+@chunk TCHAR EndPrompt[] = "end or length";
+@chunk TCHAR BasePrompt[] = "base point";
+@chunk TCHAR TargetPrompt[] = "target or distance";
+@chunk TCHAR CenterPrompt[] = "center";
+@chunk TCHAR AnglePrompt[] = "direction or angle";
+@chunk TCHAR FirstAxisPrompt[] = "first point of the axis";
+@chunk TCHAR SecondAxisPrompt[] = "second point of the axis";
+@chunk TCHAR ReferencePrompt[] = "reference point or factor";
+@chunk TCHAR NewSizePrompt[] = "new position or factor";
+@chunk TCHAR StepPrompt[] = "next column and row";
+@chunk TCHAR TrimPrompt[] = "click the part to remove";
+@chunk TCHAR ExtendPrompt[] = "click near the end";
+@chunk TCHAR BreakPrompt[] = "object at the first point";
+@chunk TCHAR BreakEndPrompt[] = "second point";
+@chunk TCHAR FirstSidePrompt[] = "first object or size";
+@chunk TCHAR SecondSidePrompt[] = "second object or size";
+@chunk TCHAR OffsetPrompt[] = "click an object";
+@chunk TCHAR MatchPrompt[] = "source object";
+@chunk TCHAR OffsetEndPrompt[] = "through point or distance";
+@chunk TCHAR FirstCornerPrompt[] = "first corner";
+@chunk TCHAR SecondCornerPrompt[] = "second corner";
+@chunk TCHAR CornerPrompt[] = "corner";
+@chunk TCHAR OppositePrompt[] = "opposite corner";
+@chunk TCHAR RadiusPrompt[] = "point or radius";
+@chunk TCHAR OnArcPrompt[] = "a point on the arc";
+@chunk TCHAR DiameterPrompt[] = "opposite point or diameter";
+@chunk TCHAR StartAnglePrompt[] = "start or radius";
+@chunk TCHAR EndAnglePrompt[] = "end or angle";
+@chunk TCHAR AxisPrompt[] = "end of the first axis";
+@chunk TCHAR OtherAxisPrompt[] = "half of the second axis";
+@chunk TCHAR LastPrompt[] = "end";
+@chunk TCHAR FirstPointPrompt[] = "first point";
+@chunk TCHAR SecondPointPrompt[] = "second point";
+@chunk TCHAR NextCornerPrompt[] = "next, or first corner";
+@chunk TCHAR PointPrompt[] = "point";
+@chunk TCHAR PlacePrompt[] = "position";
+@chunk TCHAR FirstLinePrompt[] = "first line";
+@chunk TCHAR SecondLinePrompt[] = "second line";
+@chunk TCHAR CirclePrompt[] = "circle or arc";
+@chunk TCHAR PartPrompt[] = "position of the part";
+@chunk TCHAR TextPrompt[] = "position of the text";
+@chunk TCHAR ArrowPrompt[] = "point of the arrow";
+
+/* ATTENTION: same order as CadCommand. The commands after Make Area do not change
+ * the drawing and need no entry. */
+@chunk CadCommandInfo CadCommandTable[] = {
+    { 2, CADF_ORTHO | CADF_LENGTH, @LineName,
+      { @StartPrompt, @EndPrompt, NullOptr, NullOptr } },
+    { 2, CADF_ORTHO | CADF_LENGTH | CADF_CHAIN, @LinesName,
+      { @StartPrompt, @EndPrompt, NullOptr, NullOptr } },
+    { 2, CADF_WINDOW, @RectangleName,
+      { @CornerPrompt, @OppositePrompt, NullOptr, NullOptr } },
+    { 2, CADF_LENGTH | CADF_CIRCLE, @CircleName,
+      { @CenterPrompt, @RadiusPrompt, NullOptr, NullOptr } },
+    { 3, CADF_OUTLINE, @ArcName,
+      { @StartPrompt, @OnArcPrompt, @LastPrompt, NullOptr } },
+    { 2, CADF_ORTHO | CADF_LENGTH | CADF_OUTLINE, @PolygonName,
+      { @CenterPrompt, @RadiusPrompt, NullOptr, NullOptr } },
+    { 2, CADF_ORTHO | CADF_LENGTH | CADF_OUTLINE, @CircleTwoName,
+      { @FirstPointPrompt, @DiameterPrompt, NullOptr, NullOptr } },
+    { 3, CADF_OUTLINE, @CircleThreeName,
+      { @FirstPointPrompt, @SecondPointPrompt, @OnArcPrompt, NullOptr } },
+    { 3, CADF_LENGTH | CADF_ANGLE | CADF_OUTLINE, @ArcCenterName,
+      { @CenterPrompt, @StartAnglePrompt, @EndAnglePrompt, NullOptr } },
+    { 3, CADF_ORTHO | CADF_LENGTH | CADF_OUTLINE, @EllipseName,
+      { @CenterPrompt, @AxisPrompt, @OtherAxisPrompt, NullOptr } },
+    { 2, CADF_ORTHO | CADF_LENGTH | CADF_OUTLINE, @PolygonSideName,
+      { @StartPrompt, @EndPrompt, NullOptr, NullOptr } },
+    { 2, CADF_SELECTION | CADF_ORTHO | CADF_LENGTH, @MoveName,
+      { @BasePrompt, @TargetPrompt, NullOptr, NullOptr } },
+    { 2, CADF_SELECTION | CADF_ORTHO | CADF_LENGTH, @CopyName,
+      { @BasePrompt, @TargetPrompt, NullOptr, NullOptr } },
+    { 2, CADF_SELECTION | CADF_ORTHO | CADF_ANGLE, @RotateName,
+      { @CenterPrompt, @AnglePrompt, NullOptr, NullOptr } },
+    { 2, CADF_SELECTION | CADF_ORTHO, @MirrorName,
+      { @FirstAxisPrompt, @SecondAxisPrompt, NullOptr, NullOptr } },
+    { 3, CADF_SELECTION | CADF_FACTOR, @ScaleName,
+      { @BasePrompt, @ReferencePrompt, @NewSizePrompt, NullOptr } },
+    { 2, CADF_SELECTION, @BoxArrayName,
+      { @BasePrompt, @StepPrompt, NullOptr, NullOptr } },
+    { 1, CADF_SELECTION, @RingArrayName,
+      { @CenterPrompt, NullOptr, NullOptr, NullOptr } },
+    { 2, CADF_WINDOW | CADF_PICK_FIRST | CADF_PICK_SECOND, @SelectName,
+      { @FirstCornerPrompt, @SecondCornerPrompt, NullOptr, NullOptr } },
+    { 1, CADF_SELECTION | CADF_PICK_FIRST, @MatchName,
+      { @MatchPrompt, NullOptr, NullOptr, NullOptr } },
+    { 1, CADF_PICK_FIRST, @TrimName,
+      { @TrimPrompt, NullOptr, NullOptr, NullOptr } },
+    { 1, CADF_PICK_FIRST, @ExtendName,
+      { @ExtendPrompt, NullOptr, NullOptr, NullOptr } },
+    { 2, CADF_PICK_FIRST, @BreakName,
+      { @BreakPrompt, @BreakEndPrompt, NullOptr, NullOptr } },
+    { 2, CADF_PICK_FIRST | CADF_PICK_SECOND | CADF_SIZE, @FilletName,
+      { @FirstSidePrompt, @SecondSidePrompt, NullOptr, NullOptr } },
+    { 2, CADF_PICK_FIRST | CADF_PICK_SECOND | CADF_SIZE, @ChamferName,
+      { @FirstSidePrompt, @SecondSidePrompt, NullOptr, NullOptr } },
+    { 2, CADF_PICK_FIRST | CADF_LENGTH, @OffsetName,
+      { @OffsetPrompt, @OffsetEndPrompt, NullOptr, NullOptr } },
+    { 4, CADF_WINDOW | CADF_ORTHO | CADF_LENGTH, @StretchName,
+      { @FirstCornerPrompt, @SecondCornerPrompt, @BasePrompt,
+        @TargetPrompt } },
+    { 2, CADF_ORTHO, @DistanceName,
+      { @FirstPointPrompt, @SecondPointPrompt, NullOptr, NullOptr } },
+    { 3, 0, @AngleName,
+      { @CenterPrompt, @FirstPointPrompt, @SecondPointPrompt, NullOptr } },
+    { 0, 0, @AreaName,
+      { @CornerPrompt, @CornerPrompt, @NextCornerPrompt, NullOptr } },
+    { 1, 0, @PointName,
+      { @PointPrompt, NullOptr, NullOptr, NullOptr } },
+    { 1, CADF_PICK_FIRST, @PropertiesName,
+      { @OffsetPrompt, NullOptr, NullOptr, NullOptr } },
+    { 3, 0, @HorizontalName,
+      { @FirstPointPrompt, @SecondPointPrompt, @PlacePrompt, NullOptr } },
+    { 3, 0, @VerticalName,
+      { @FirstPointPrompt, @SecondPointPrompt, @PlacePrompt, NullOptr } },
+    { 3, 0, @AlignedName,
+      { @FirstPointPrompt, @SecondPointPrompt, @PlacePrompt, NullOptr } },
+    { 3, CADF_PICK_FIRST | CADF_PICK_SECOND, @DimAngleName,
+      { @FirstLinePrompt, @SecondLinePrompt, @PlacePrompt, NullOptr } },
+    { 2, CADF_PICK_FIRST, @DimRadiusName,
+      { @CirclePrompt, @PlacePrompt, NullOptr, NullOptr } },
+    { 2, CADF_PICK_FIRST, @DimDiameterName,
+      { @CirclePrompt, @PlacePrompt, NullOptr, NullOptr } },
+    { 2, 0, @LeaderName,
+      { @ArrowPrompt, @LastPrompt, NullOptr, NullOptr } },
+    { 1, CADF_PICK_FIRST, @CenterMarkName,
+      { @CirclePrompt, NullOptr, NullOptr, NullOptr } },
+    { 1, 0, @PasteName,
+      { @CenterPrompt, NullOptr, NullOptr, NullOptr } },
+    { 1, 0, @PartName,
+      { @PartPrompt, NullOptr, NullOptr, NullOptr } },
+    { 1, 0, @TextName,
+      { @TextPrompt, NullOptr, NullOptr, NullOptr } },
+    { 2, CADF_WINDOW | CADF_PICK_FIRST | CADF_PICK_SECOND, @ZoomBoxName,
+      { @FirstCornerPrompt, @SecondCornerPrompt, NullOptr, NullOptr } },
+    { 1, 0, @OriginName,
+      { @PointPrompt, NullOptr, NullOptr, NullOptr } },
+    { 0, 0, @ExplodeName, { NullOptr, NullOptr, NullOptr, NullOptr } },
+    { 0, 0, @MakeAreaName, { NullOptr, NullOptr, NullOptr, NullOptr } }
+};
+
+/* Labels of the two numbers in the status line */
+@visMoniker XMoniker = "X:";
+@visMoniker YMoniker = "Y:";
+@visMoniker LengthMoniker = "L:";
+@visMoniker AngleMoniker = "A:";
+@visMoniker WidthMoniker = "W:";
+@visMoniker HeightMoniker = "H:";
+
+/* Added to the name of a layer in the lists */
+@chunk TCHAR HiddenText[] = " (hidden)";
+@chunk TCHAR LockedText[] = " (locked)";
+
+/* Layer controller */
+@chunk TCHAR LayerControlName[] = "Layers";
+@chunk TCHAR LayerListName[] = "Layer List";
+@chunk TCHAR NewLayerName[] = "New Layer";
+
+@end StringResource;

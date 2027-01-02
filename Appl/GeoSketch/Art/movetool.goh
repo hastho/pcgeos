@@ -1,0 +1,40 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Art/movetool.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Icon of the Move tool: arrows in four directions, 15 x 15.
+ *
+ ***********************************************************************/
+
+@visMoniker CadMoveToolMoniker = {
+    size = tiny;
+    style = tool;
+    aspectRatio = normal;
+    color = gray1;
+    cachedSize = 15, 15;
+    gstring {
+        GSFillBitmapAtCP(36),
+        Bitmap (15,15,0,BMF_MONO),
+        0x01, 0x00,
+        0x03, 0x80,
+        0x07, 0xc0,
+        0x01, 0x00,
+        0x01, 0x00,
+        0x21, 0x08,
+        0x61, 0x0c,
+        0xff, 0xfe,
+        0x61, 0x0c,
+        0x21, 0x08,
+        0x01, 0x00,
+        0x01, 0x00,
+        0x07, 0xc0,
+        0x03, 0x80,
+        0x01, 0x00,
+        GSEndString()
+    }
+}

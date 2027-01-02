@@ -1,0 +1,1122 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Dxf/dxfin.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Read a DXF file: groups, tables, entities and blocks. See dxfin.goh.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/appui.goh"
+@include "UI/strings.goh"
+@include "Dxf/dxfin.goh"
+
+static const char _far dxfTypeNames[DET_UNKNOWN][11] = {
+    "LINE", "CIRCLE", "ARC", "ELLIPSE", "LWPOLYLINE", "LEADER", "POLYLINE",
+    "VERTEX", "SEQEND", "TEXT", "MTEXT", "ATTRIB", "SOLID", "TRACE", "3DFACE",
+    "INSERT", "DIMENSION", "BLOCK", "LAYER", "ATTDEF", "VIEWPORT", "ENDBLK",
+    "ENDSEC", "EOF"
+};
+
+/* Flags of POLYLINE and VERTEX (70), and of LAYER */
+#define DXF_CLOSED              1
+#define DXF_MESH                (16 | 64)
+#define DXF_CONTROL_POINT       16
+#define DXF_FROZEN              1
+#define DXF_LOCKED              4
+
+/* Scales to choose from: paper, real */
+#define DXF_SCALES              16
+static const word _far dxfScales[DXF_SCALES][2] = {
+    { 10, 1 }, { 5, 1 }, { 2, 1 }, { 1, 1 }, { 1, 2 }, { 1, 5 }, { 1, 10 },
+    { 1, 20 }, { 1, 25 }, { 1, 50 }, { 1, 100 }, { 1, 200 }, { 1, 500 },
+    { 1, 1000 }, { 1, 2000 }, { 1, 10000 }
+};
+
+/* Vertices of a polyline. The first four wait here, because they can be a
+ * rectangle. */
+typedef struct {
+    word            DP_count;
+    CadVector       DP_points[4];
+    sdword          DP_bulges[4];
+    CadVector       DP_last;
+    sdword          DP_lastBulge;
+} DxfPolyline;
+
+/***********************************************************************
+ *              DxfReadByte
+ ***********************************************************************
+ * SYNOPSIS:    Get the next character of the file.
+ * PARAMETERS:  importP - state
+ * RETURN:      character, or 0 at the end of the file
+ ***********************************************************************/
+static char _pascal
+DxfReadByte(DxfImport *importP)
+{
+    if (importP->DI_next == importP->DI_used) {
+        importP->DI_start += importP->DI_used;
+        importP->DI_next = 0;
+        importP->DI_used = FileRead(importP->DI_fileH, importP->DI_buffer,
+                                    DXF_BUFFER_SIZE, FALSE);
+        if (importP->DI_used > DXF_BUFFER_SIZE) {
+            importP->DI_used = 0;       /* -1: error */
+        }
+        if (!importP->DI_used) {
+            importP->DI_atEnd = TRUE;
+            return 0;
+        }
+    }
+    return importP->DI_buffer[importP->DI_next++];
+}
+
+/***********************************************************************
+ *              DxfReadLine
+ ***********************************************************************
+ * SYNOPSIS:    Read a line. Characters that do not fit are lost.
+ * PARAMETERS:  importP - state
+ *              textP - result, DXF_TEXT_LENGTH characters
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfReadLine(DxfImport *importP, char *textP)
+{
+    word length = 0;
+    char c;
+
+    while (c = DxfReadByte(importP), !importP->DI_atEnd && c != C_LF) {
+        if (c && length < DXF_TEXT_LENGTH - 1) {
+            textP[length++] = c;
+        }
+    }
+    if (length && textP[length - 1] == C_CR) {
+        length--;
+    }
+    textP[length] = 0;
+}
+
+/***********************************************************************
+ *              DxfNext
+ ***********************************************************************
+ * SYNOPSIS:    Read the next group into DI_code and DI_value. At the end of the
+ *              file it is always 0, EOF.
+ * PARAMETERS:  importP - state
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfNext(DxfImport *importP)
+{
+    char *valueP = importP->DI_value;
+
+    importP->DI_pairStart = importP->DI_start + importP->DI_next;
+    DxfReadLine(importP, valueP);
+    importP->DI_code = (word) DxfReadNumber(valueP, 0);
+    DxfReadLine(importP, valueP);
+    if (importP->DI_atEnd) {
+        importP->DI_code = 0;
+        strcpy(valueP, "EOF");
+    }
+    if (!importP->DI_code) {
+        /* Names of entities can have spaces around them */
+        word i = 0;
+
+        while (valueP[i] == ' ') {
+            i++;
+        }
+        memmove(valueP, valueP + i, strlen(valueP + i) + 1);
+        for (i = strlen(valueP); i && valueP[i - 1] == ' '; i--) {
+            valueP[i - 1] = 0;
+        }
+    }
+}
+
+/***********************************************************************
+ *              DxfGoTo
+ ***********************************************************************
+ * SYNOPSIS:    Read the group at a position of the file.
+ * PARAMETERS:  importP - state
+ *              position - DI_pairStart of the group
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfGoTo(DxfImport *importP, dword position)
+{
+    dword distance = position - importP->DI_start;
+
+    if (position >= importP->DI_start && distance < importP->DI_used) {
+        importP->DI_next = (word) distance;     /* still in the buffer */
+    } else {
+        FilePos(importP->DI_fileH, position, FILE_POS_START);
+        importP->DI_start = position;
+        importP->DI_used = importP->DI_next = 0;
+    }
+    importP->DI_atEnd = FALSE;
+    DxfNext(importP);
+}
+
+/***********************************************************************
+ *              DxfSkip
+ ***********************************************************************
+ * SYNOPSIS:    Go to the next entity.
+ * PARAMETERS:  importP - state
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfSkip(DxfImport *importP)
+{
+    do {
+        DxfNext(importP);
+    } while (importP->DI_code);
+}
+
+/***********************************************************************
+ *              DxfFindType
+ ***********************************************************************
+ * SYNOPSIS:    Get the type of the entity that starts with this group.
+ * PARAMETERS:  importP - state
+ * RETURN:      type
+ ***********************************************************************/
+static DxfEntityType _pascal
+DxfFindType(DxfImport *importP)
+{
+    word i;
+
+    for (i = 0; i < DET_UNKNOWN &&
+         strcmp(importP->DI_value, dxfTypeNames[i]); i++) {
+        ;
+    }
+    return (DxfEntityType) i;
+}
+
+/***********************************************************************
+ *              DxfLockLayer
+ ***********************************************************************
+ * SYNOPSIS:    Get a layer of the table. Unlock DI_tablesH afterwards.
+ * PARAMETERS:  importP, index
+ * RETURN:      layer
+ ***********************************************************************/
+DxfLayer * _pascal
+DxfLockLayer(DxfImport *importP, word index)
+{
+    word size;
+
+    MemLock(importP->DI_tablesH);
+    return ChunkArrayElementToPtr(ConstructOptr(importP->DI_tablesH,
+                                                importP->DI_layers),
+                                  index, &size);
+}
+
+/***********************************************************************
+ *              DxfGetLayer
+ ***********************************************************************
+ * SYNOPSIS:    Get the index of a layer. Add it if it is not in the table.
+ * PARAMETERS:  importP - state
+ *              nameP - name
+ * RETURN:      index, or 0 if there are too many layers
+ ***********************************************************************/
+static word _pascal
+DxfGetLayer(DxfImport *importP, const char *nameP)
+{
+    optr arrayO = ConstructOptr(importP->DI_tablesH, importP->DI_layers);
+    dword hash = DxfGetHash(nameP);
+    DxfLayer *layerP;
+    word count;
+    word i;
+
+    MemLock(importP->DI_tablesH);
+    count = ChunkArrayGetCount(arrayO);
+    MemUnlock(importP->DI_tablesH);
+    if (count) {
+        /* The elements have a fixed size, thus they are one after the other */
+        layerP = DxfLockLayer(importP, 0);
+        for (i = 0; i < count && layerP[i].DL_hash != hash; i++) {
+            ;
+        }
+        MemUnlock(importP->DI_tablesH);
+        if (i < count) {
+            return i;
+        }
+    }
+    if (count == DXF_MAX_LAYERS) {
+        return 0;
+    }
+
+    MemLock(importP->DI_tablesH);
+    layerP = ChunkArrayAppend(arrayO, 0);
+    memset(layerP, 0, sizeof(*layerP));
+    layerP->DL_hash = hash;
+    layerP->DL_style = CA_NULL_ELEMENT;
+    layerP->DL_color = DXF_COLOR_BLACK;
+    layerP->DL_lineStyle = LS_SOLID;
+    strncpy(layerP->DL_name, nameP, DXF_NAME_LENGTH - 1);
+    MemUnlock(importP->DI_tablesH);
+    return count;
+}
+
+/***********************************************************************
+ *              DxfFindBlock
+ ***********************************************************************
+ * SYNOPSIS:    Get the position of a block in the file.
+ * PARAMETERS:  importP - state
+ *              name - DxfGetHash of its name
+ * RETURN:      position, or 0
+ ***********************************************************************/
+static dword _pascal
+DxfFindBlock(DxfImport *importP, dword name)
+{
+    optr arrayO = ConstructOptr(importP->DI_tablesH, importP->DI_blocks);
+    DxfBlock *blockP;
+    dword position = 0;
+    word count;
+    word size;
+    word i;
+
+    MemLock(importP->DI_tablesH);
+    count = ChunkArrayGetCount(arrayO);
+    if (count) {
+        blockP = ChunkArrayElementToPtr(arrayO, 0, &size);
+        for (i = 0; i < count; i++) {
+            if (blockP[i].DB_hash == name) {
+                position = blockP[i].DB_position;
+                break;
+            }
+        }
+    }
+    MemUnlock(importP->DI_tablesH);
+    return position;
+}
+
+/***********************************************************************
+ *              DxfReadEntity
+ ***********************************************************************
+ * SYNOPSIS:    Read all groups of an entity into DI_entity. Afterwards the
+ *              current group is the start of the next entity.
+ * PARAMETERS:  importP - state
+ *              multi - TRUE for MTEXT, its text is in more than one group
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfReadEntity(DxfImport *importP, Boolean multi)
+{
+    DxfEntity *entityP = &importP->DI_entity;
+    char *valueP = importP->DI_value;
+    word decimals = importP->DI_decimals;
+    sdword size;
+    word code;
+
+    memset(entityP, 0, sizeof(*entityP));
+    entityP->DE_factor.CV_x = entityP->DE_factor.CV_y = DXF_FACTOR_ONE;
+    entityP->DE_color = DXF_COLOR_BY_LAYER;
+    entityP->DE_lineStyle = DXF_STYLE_BY_LAYER;
+
+    while (DxfNext(importP), importP->DI_code) {
+        code = importP->DI_code;
+        if (code >= 10 && code <= 51) {
+            size = DxfReadNumber(valueP, decimals);
+        }
+        switch (code) {
+            case 3:
+            case 1:
+                if (multi) {
+                    code = strlen(entityP->DE_text);
+                    strncpy(entityP->DE_text + code, valueP,
+                            DXF_TEXT_LENGTH - 1 - code);
+                } else if (code == 1) {
+                    strcpy(entityP->DE_text, valueP);
+                }
+                break;
+            case 2:
+                entityP->DE_name = DxfGetHash(valueP);
+                break;
+            case 6:
+                entityP->DE_lineStyle =
+                    (DxfGetHash(valueP) == DxfGetHash("BYLAYER")) ?
+                        DXF_STYLE_BY_LAYER :
+                    (DxfGetHash(valueP) == DxfGetHash("BYBLOCK")) ?
+                        DXF_STYLE_BY_BLOCK : DxfFindLineStyle(valueP);
+                break;
+            case 8:
+                entityP->DE_layer = DxfGetLayer(importP, valueP);
+                break;
+            case 11:
+                entityP->DE_hasDirection = TRUE;
+            case 10:
+            case 12:
+            case 13:
+                entityP->DE_points[code - 10].CV_x = size;
+                break;
+            case 20:
+            case 21:
+            case 22:
+            case 23:
+                entityP->DE_points[code - 20].CV_y = size;
+                break;
+            case 40:
+                entityP->DE_size = size;
+                entityP->DE_ratio = DxfReadNumber(valueP, DXF_DECIMALS);
+                break;
+            case 41:
+                entityP->DE_factor.CV_x = DxfReadNumber(valueP, DXF_DECIMALS);
+                break;
+            case 42:
+                entityP->DE_bulge = DxfReadNumber(valueP, DXF_DECIMALS);
+                entityP->DE_factor.CV_y = entityP->DE_bulge;
+                break;
+            case 44:
+                entityP->DE_space.CV_x = size;
+                break;
+            case 45:
+                entityP->DE_space.CV_y = size;
+                break;
+            case 50:
+                entityP->DE_angle = DxfReadNumber(valueP, 4);
+                break;
+            case 51:
+                entityP->DE_endAngle = DxfReadNumber(valueP, 4);
+                break;
+            case 62:
+                entityP->DE_color = (sword) DxfReadNumber(valueP, 0);
+                break;
+            case 67:
+                entityP->DE_onPaper = (DxfReadNumber(valueP, 0) == 1);
+                break;
+            case 70:
+                entityP->DE_flags = (word) DxfReadNumber(valueP, 0);
+                break;
+            case 71:
+                entityP->DE_flags71 = (word) DxfReadNumber(valueP, 0);
+                break;
+            case 72:
+                entityP->DE_flags72 = (word) DxfReadNumber(valueP, 0);
+                break;
+            case 73:
+                entityP->DE_flags73 = (word) DxfReadNumber(valueP, 0);
+                break;
+            case 230:
+                entityP->DE_mirrored = (DxfReadNumber(valueP, 1) < 0);
+        }
+    }
+}
+
+/***********************************************************************
+ *              DxfScan
+ ***********************************************************************
+ * SYNOPSIS:    First pass: read the header, the layers and the positions of the
+ *              blocks, and choose the decimals.
+ * PARAMETERS:  importP - state
+ * RETURN:      FALSE if this is not a DXF file
+ ***********************************************************************/
+static Boolean _pascal
+DxfScan(DxfImport *importP)
+{
+    char *valueP = importP->DI_value;
+    DxfEntity *entityP = &importP->DI_entity;
+    DxfLayer *layerP;
+    DxfBlock *blockP;
+    DxfEntityType type;
+    dword position;
+    dword name;
+    sdword largest = 0;
+    sdword size;
+    word layer;
+    Boolean known = FALSE;
+
+    DxfGoTo(importP, 0);
+    while (importP->DI_code == 999) {           /* comments */
+        DxfNext(importP);
+    }
+    if (importP->DI_code || strcmp(valueP, "SECTION")) {
+        return FALSE;
+    }
+    DxfGetLayer(importP, "0");
+
+    while (importP->DI_code || strcmp(valueP, "EOF")) {
+        if (importP->DI_code == 9 && !strcmp(valueP, "$ACADVER")) {
+            DxfNext(importP);
+            importP->DI_utf8 = (strcmp(valueP, "AC1021") >= 0);
+        } else if (importP->DI_code == 9 && !strcmp(valueP, "$INSUNITS")) {
+            DxfNext(importP);
+            importP->DI_fileUnits = (word) DxfReadNumber(valueP, 0);
+        } else if (!importP->DI_code) {
+            type = DxfFindType(importP);
+            known = (type < DET_LAYER);
+            if (type == DET_BLOCK || type == DET_LAYER) {
+                position = importP->DI_pairStart;
+                DxfNext(importP);
+                while (importP->DI_code && importP->DI_code != 2) {
+                    DxfNext(importP);
+                }
+                if (!importP->DI_code) {
+                    continue;
+                }
+                name = DxfGetHash(valueP);
+                if (type == DET_BLOCK) {
+                    MemLock(importP->DI_tablesH);
+                    if (ChunkArrayGetCount(ConstructOptr(importP->DI_tablesH,
+                            importP->DI_blocks)) < DXF_MAX_BLOCKS) {
+                        blockP = ChunkArrayAppend(
+                            ConstructOptr(importP->DI_tablesH,
+                                          importP->DI_blocks), 0);
+                        blockP->DB_hash = name;
+                        blockP->DB_position = position;
+                    }
+                    MemUnlock(importP->DI_tablesH);
+                } else {
+                    layer = DxfGetLayer(importP, valueP);
+                    DxfGoTo(importP, position);
+                    DxfReadEntity(importP, FALSE);
+                    layerP = DxfLockLayer(importP, layer);
+                    if (layerP->DL_hash == name) {
+                        /* A negative color means that the layer is off */
+                        layerP->DL_state = (entityP->DE_color < 0 ||
+                                        (entityP->DE_flags & DXF_FROZEN)) ?
+                                        CLF_HIDDEN : 0;
+                        if (entityP->DE_flags & DXF_LOCKED) {
+                            layerP->DL_state |= CLF_LOCKED;
+                        }
+                        size = CadAbs(entityP->DE_color);
+                        if (size > 0 && size < DXF_COLOR_BY_LAYER) {
+                            layerP->DL_color = (byte) size;
+                        }
+                        if (entityP->DE_lineStyle < LS_CUSTOM) {
+                            layerP->DL_lineStyle =
+                                (byte) entityP->DE_lineStyle;
+                        }
+                    }
+                    MemUnlock(importP->DI_tablesH);
+                    continue;           /* the next entity is read already */
+                }
+            }
+        } else if (importP->DI_code == 2 && !strcmp(valueP, "ENTITIES") &&
+                   !known) {
+            /* DET_UNKNOWN: this is the name of a section */
+            DxfNext(importP);
+            importP->DI_entities = importP->DI_pairStart;
+            continue;
+        } else if (known && ((importP->DI_code >= 10 &&
+                              importP->DI_code <= 13) ||
+                             (importP->DI_code >= 20 &&
+                              importP->DI_code <= 23))) {
+            size = DxfReadNumber(valueP, 0);
+            largest = max(largest, CadAbs(size));
+        }
+        DxfNext(importP);
+    }
+
+    /* A quarter of the limit, because blocks can move the coordinates */
+    importP->DI_decimals = DXF_MAX_DECIMALS;
+    while (importP->DI_decimals && largest > DXF_LARGEST / 4 / 10000) {
+        importP->DI_decimals--;
+        largest /= 10;
+    }
+    return importP->DI_entities != 0;
+}
+
+/***********************************************************************
+ *              DxfAddVertex
+ ***********************************************************************
+ * SYNOPSIS:    Add a vertex to a polyline.
+ * PARAMETERS:  importP - state
+ *              matrixP - matrix
+ *              polylineP - polyline. DP_count is 0 for the first vertex.
+ *              pointP - vertex
+ *              bulge - of the line to the next vertex
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfAddVertex(DxfImport *importP, DxfMatrix *matrixP, DxfPolyline *polylineP,
+             CadVector *pointP, sdword bulge)
+{
+    word i;
+
+    if (polylineP->DP_count < 4) {
+        polylineP->DP_points[polylineP->DP_count] = *pointP;
+        polylineP->DP_bulges[polylineP->DP_count] = bulge;
+    } else {
+        if (polylineP->DP_count == 4) {
+            for (i = 0; i < 3; i++) {
+                DxfMakeLine(importP, matrixP, &polylineP->DP_points[i],
+                            &polylineP->DP_points[i + 1],
+                            polylineP->DP_bulges[i]);
+            }
+        }
+        DxfMakeLine(importP, matrixP, &polylineP->DP_last, pointP,
+                    polylineP->DP_lastBulge);
+    }
+    polylineP->DP_last = *pointP;
+    polylineP->DP_lastBulge = bulge;
+    polylineP->DP_count++;
+}
+
+/***********************************************************************
+ *              DxfClosePolyline
+ ***********************************************************************
+ * SYNOPSIS:    Draw the rest of a polyline.
+ * PARAMETERS:  importP, matrixP, polylineP
+ *              closed - TRUE: with a line to the first vertex
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfClosePolyline(DxfImport *importP, DxfMatrix *matrixP,
+                 DxfPolyline *polylineP, Boolean closed)
+{
+    word count = polylineP->DP_count;
+    word i;
+
+    if (!count) {
+        return;
+    }
+    if (count == 4 && closed && !polylineP->DP_bulges[0] &&
+        !polylineP->DP_bulges[1] && !polylineP->DP_bulges[2] &&
+        !polylineP->DP_bulges[3] &&
+        DxfMakeRectangle(importP, matrixP, polylineP->DP_points)) {
+        return;
+    }
+    if (count <= 4) {
+        for (i = 0; i + 1 < count; i++) {
+            DxfMakeLine(importP, matrixP, &polylineP->DP_points[i],
+                        &polylineP->DP_points[i + 1],
+                        polylineP->DP_bulges[i]);
+        }
+    }
+    if (closed) {
+        DxfMakeLine(importP, matrixP, &polylineP->DP_last,
+                    &polylineP->DP_points[0], polylineP->DP_lastBulge);
+    }
+}
+
+/***********************************************************************
+ *              DxfReadVertices
+ ***********************************************************************
+ * SYNOPSIS:    Draw a LWPOLYLINE or LEADER. All its vertices are in one entity.
+ *              The current group is its start.
+ * PARAMETERS:  importP - state
+ *              matrixP - matrix
+ *              closed - TRUE: closed
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfReadVertices(DxfImport *importP, DxfMatrix *matrixP, Boolean closed)
+{
+    DxfPolyline polyline;
+    CadVector point;
+    sdword size;
+    sdword bulge = 0;
+    Boolean hasPoint = FALSE;
+
+    polyline.DP_count = 0;
+    point.CV_x = point.CV_y = 0;
+    while (DxfNext(importP), importP->DI_code) {
+        size = DxfReadNumber(importP->DI_value, importP->DI_decimals);
+        switch (importP->DI_code) {
+            case 10:
+                if (hasPoint) {
+                    DxfAddVertex(importP, matrixP, &polyline, &point, bulge);
+                }
+                hasPoint = TRUE;
+                point.CV_x = size;
+                bulge = 0;
+                break;
+            case 20:
+                point.CV_y = size;
+                break;
+            case 42:
+                bulge = DxfReadNumber(importP->DI_value, DXF_DECIMALS);
+        }
+    }
+    if (hasPoint) {
+        DxfAddVertex(importP, matrixP, &polyline, &point, bulge);
+    }
+    DxfClosePolyline(importP, matrixP, &polyline, closed);
+}
+
+/***********************************************************************
+ *              DxfReadPolyline
+ ***********************************************************************
+ * SYNOPSIS:    Draw a POLYLINE. Its vertices are the next entities.
+ * PARAMETERS:  importP - state
+ *              matrixP - matrix
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfReadPolyline(DxfImport *importP, DxfMatrix *matrixP)
+{
+    DxfEntity *entityP = &importP->DI_entity;
+    DxfPolyline polyline;
+    word flags = entityP->DE_flags;
+
+    if ((flags & DXF_MESH) && !importP->DI_measure) {
+        importP->DI_skipped++;
+    }
+    polyline.DP_count = 0;
+    while (DxfFindType(importP) == DET_VERTEX) {
+        DxfReadEntity(importP, FALSE);
+        if (!(flags & DXF_MESH) && !(entityP->DE_flags & DXF_CONTROL_POINT)) {
+            DxfAddVertex(importP, matrixP, &polyline, &entityP->DE_points[0],
+                         entityP->DE_bulge);
+        }
+    }
+    DxfClosePolyline(importP, matrixP, &polyline, (flags & DXF_CLOSED) != 0);
+}
+
+/***********************************************************************
+ *              DxfReadOutline
+ ***********************************************************************
+ * SYNOPSIS:    Draw a SOLID, TRACE or 3DFACE as an outline.
+ * PARAMETERS:  importP - state
+ *              matrixP - matrix
+ *              crossed - TRUE: the corners 3 and 4 are exchanged
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfReadOutline(DxfImport *importP, DxfMatrix *matrixP, Boolean crossed)
+{
+    CadVector *pointsP = importP->DI_entity.DE_points;
+    DxfPolyline polyline;
+    word i;
+
+    polyline.DP_count = 0;
+    for (i = 0; i < 4; i++) {
+        if (i < 3 || memcmp(&pointsP[2], &pointsP[3], sizeof(CadVector))) {
+            DxfAddVertex(importP, matrixP, &polyline,
+                         &pointsP[(crossed && i >= 2) ? 5 - i : i], 0);
+        }
+    }
+    DxfClosePolyline(importP, matrixP, &polyline, TRUE);
+}
+
+/***********************************************************************
+ *              DxfSetAttributes
+ ***********************************************************************
+ * SYNOPSIS:    Set the attributes of the entity: its own ones, or those of its
+ *              layer or of the block.
+ * PARAMETERS:  importP - state
+ *              parentP - attributes of the block, or NULL
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfSetAttributes(DxfImport *importP, DxfAttributes *parentP)
+{
+    DxfEntity *entityP = &importP->DI_entity;
+    DxfAttributes *resultP = &importP->DI_attributes;
+    DxfLayer *layerP;
+
+    /* Objects of a block that are on layer 0 go to the layer of the block */
+    resultP->DA_layer = (parentP && !entityP->DE_layer) ? parentP->DA_layer :
+                                                          entityP->DE_layer;
+    layerP = DxfLockLayer(importP, resultP->DA_layer);
+    resultP->DA_color = entityP->DE_color;
+    if (resultP->DA_color == DXF_COLOR_BY_BLOCK) {
+        resultP->DA_color = parentP ? parentP->DA_color : DXF_COLOR_BLACK;
+    } else if (resultP->DA_color >= DXF_COLOR_BY_LAYER) {
+        resultP->DA_color = layerP->DL_color;
+    }
+    resultP->DA_lineStyle = entityP->DE_lineStyle;
+    if (resultP->DA_lineStyle == DXF_STYLE_BY_BLOCK) {
+        resultP->DA_lineStyle = parentP ? parentP->DA_lineStyle : LS_SOLID;
+    } else if (resultP->DA_lineStyle == DXF_STYLE_BY_LAYER) {
+        resultP->DA_lineStyle = layerP->DL_lineStyle;
+    }
+    MemUnlock(importP->DI_tablesH);
+}
+
+static void _pascal DxfReadEntities(DxfImport *importP, DxfMatrix *matrixP,
+                                    DxfAttributes *parentP, word depth);
+
+/***********************************************************************
+ *              DxfReadInsert
+ ***********************************************************************
+ * SYNOPSIS:    Draw a block. The current group is the entity after the INSERT.
+ * PARAMETERS:  importP - state
+ *              matrixP - matrix of the INSERT
+ *              isInsert - FALSE: DIMENSION. Its block is at the origin.
+ *              depth - number of blocks around it
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfReadInsert(DxfImport *importP, DxfMatrix *matrixP, Boolean isInsert,
+              word depth)
+{
+    DxfEntity *entityP = &importP->DI_entity;
+    DxfAttributes attributes = importP->DI_attributes;
+    DxfMatrix matrix;
+    CadVector position = entityP->DE_points[0];
+    CadVector factor = entityP->DE_factor;
+    CadVector space = entityP->DE_space;
+    CadVector offset;
+    CadVector unit;
+    sdword angle = entityP->DE_angle;
+    dword back = importP->DI_pairStart;
+    dword block = DxfFindBlock(importP, entityP->DE_name);
+    word columns = entityP->DE_flags;
+    word rows = entityP->DE_flags71;
+    word i;
+    word j;
+
+    if (!block || depth >= DXF_MAX_DEPTH) {
+        importP->DI_skipped += (importP->DI_measure == FALSE);
+        return;
+    }
+    if (!isInsert) {
+        position.CV_x = position.CV_y = 0;
+        factor.CV_x = factor.CV_y = DXF_FACTOR_ONE;
+        angle = 0;
+        columns = rows = 1;
+    }
+    CadPointGetDirection(DxfFixAngle(angle), &unit);
+    columns = max(columns, 1);
+    rows = max(rows, 1);
+    for (i = 0; i < rows && !importP->DI_stopped; i++) {
+        for (j = 0; j < columns && !importP->DI_stopped; j++) {
+            importP->DI_stopped = (++importP->DI_work > DXF_MAX_WORK);
+            offset.CV_x = position.CV_x +
+                CadMulDiv(CadMulDiv(space.CV_x, j, 1), unit.CV_x,
+                          CAD_UNIT_ONE) +
+                CadMulDiv(CadMulDiv(space.CV_y, i, 1), unit.CV_y,
+                          CAD_UNIT_ONE);
+            offset.CV_y = position.CV_y -
+                CadMulDiv(CadMulDiv(space.CV_x, j, 1), unit.CV_y,
+                          CAD_UNIT_ONE) +
+                CadMulDiv(CadMulDiv(space.CV_y, i, 1), unit.CV_x,
+                          CAD_UNIT_ONE);
+            DxfGoTo(importP, block);
+            DxfReadEntity(importP, FALSE);      /* the base point */
+            matrix = *matrixP;
+            if (DxfAddMatrix(&matrix, &entityP->DE_points[0], &factor, angle,
+                             &offset)) {
+                DxfReadEntities(importP, &matrix, &attributes, depth + 1);
+            }
+        }
+    }
+    DxfGoTo(importP, back);
+}
+
+/***********************************************************************
+ *              DxfReadEntities
+ ***********************************************************************
+ * SYNOPSIS:    Draw all entities of the section or of a block. The current group
+ *              is the first entity.
+ * PARAMETERS:  importP - state
+ *              matrixP - matrix
+ *              parentP - attributes of the block, or NULL
+ *              depth - number of blocks around it
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfReadEntities(DxfImport *importP, DxfMatrix *matrixP,
+                DxfAttributes *parentP, word depth)
+{
+    DxfEntity *entityP = &importP->DI_entity;
+    DxfEntityType type;
+    DxfMatrix matrix;
+    dword start;
+    dword next;
+
+    while (!importP->DI_stopped) {
+        type = DxfFindType(importP);
+        if (type >= DET_ENDBLK && type < DET_UNKNOWN) {
+            return;
+        }
+        importP->DI_stopped = (++importP->DI_work > DXF_MAX_WORK);
+        if (type >= DET_BLOCK) {
+            importP->DI_skipped += (type == DET_UNKNOWN &&
+                                    !importP->DI_measure);
+            DxfSkip(importP);
+            continue;
+        }
+
+        start = importP->DI_pairStart;
+        DxfReadEntity(importP, type == DET_MTEXT);
+        if (entityP->DE_onPaper) {
+            continue;
+        }
+        DxfSetAttributes(importP, parentP);
+        matrix = *matrixP;
+        if (entityP->DE_mirrored && type != DET_LINE) {
+            /* Seen from behind: the X axis goes to the left */
+            matrix.DM_e11 = -matrix.DM_e11;
+            matrix.DM_e21 = -matrix.DM_e21;
+        }
+
+        switch (type) {
+            case DET_LINE:
+                DxfMakeLine(importP, &matrix, &entityP->DE_points[0],
+                            &entityP->DE_points[1], 0);
+                break;
+            case DET_CIRCLE:
+                DxfMakeArc(importP, &matrix, &entityP->DE_points[0],
+                           entityP->DE_size, 0, CAD_FULL_TURN);
+                break;
+            case DET_ARC:
+                next = DxfFixAngle(entityP->DE_endAngle - entityP->DE_angle);
+                DxfMakeArc(importP, &matrix, &entityP->DE_points[0],
+                           entityP->DE_size, DxfFixAngle(entityP->DE_angle),
+                           next ? next : CAD_FULL_TURN);
+                break;
+            case DET_ELLIPSE:
+                DxfMakeEllipse(importP, &matrix, entityP);
+                break;
+            case DET_LWPOLYLINE:
+            case DET_LEADER:
+                next = importP->DI_pairStart;
+                DxfGoTo(importP, start);
+                DxfReadVertices(importP, &matrix, type == DET_LWPOLYLINE &&
+                                (entityP->DE_flags & DXF_CLOSED));
+                DxfGoTo(importP, next);
+                break;
+            case DET_POLYLINE:
+                DxfReadPolyline(importP, &matrix);
+                break;
+            case DET_TEXT:
+            case DET_ATTRIB:
+            case DET_MTEXT:
+                DxfMakeText(importP, &matrix, entityP, type == DET_MTEXT);
+                break;
+            case DET_SOLID:
+            case DET_TRACE:
+            case DET_3DFACE:
+                DxfReadOutline(importP, &matrix, type != DET_3DFACE);
+                break;
+            case DET_INSERT:
+            case DET_DIMENSION:
+                DxfReadInsert(importP, &matrix, type == DET_INSERT, depth);
+        }
+        if (!depth) {
+            DxfEndObject(importP);
+        }
+    }
+}
+
+/***********************************************************************
+ *              DxfFit
+ ***********************************************************************
+ * SYNOPSIS:    Look if the drawing is on the page. If the page is empty, set a
+ *              scale and an origin, and use the unit of the file.
+ * PARAMETERS:  importP - state, with the bounds
+ *              pageP - size of the page
+ *              isEmpty - TRUE: there are no objects
+ * RETURN:      FALSE if it does not fit
+ ***********************************************************************/
+static Boolean _pascal
+DxfFit(DxfImport *importP, PageSizeReport *pageP, Boolean isEmpty)
+{
+    static const word _far fileUnits[7] = {
+        CUT_COUNT, CUT_INCH, CUT_FOOT, CUT_COUNT, CUT_MILLIMETER,
+        CUT_CENTIMETER, CUT_METER
+    };
+    CadUnits *unitsP = &importP->DI_units;
+    word decimals = importP->DI_decimals;
+    DWFixed size[2];
+    DWFixed corner[2];
+    DWFixed half;
+    word i;
+
+    if (isEmpty && importP->DI_fileUnits < 7 &&
+        fileUnits[importP->DI_fileUnits] != CUT_COUNT) {
+        unitsP->CU_unit = fileUnits[importP->DI_fileUnits];
+    }
+
+    /* Left and bottom, then the size, for the current scale */
+    CadUnitsToPaper(unitsP, importP->DI_least.CV_x, decimals, &corner[0]);
+    CadUnitsToPaper(unitsP, importP->DI_least.CV_y, decimals, &corner[1]);
+    CadUnitsToPaper(unitsP, importP->DI_most.CV_x - importP->DI_least.CV_x,
+                    decimals, &size[0]);
+    CadUnitsToPaper(unitsP, importP->DI_most.CV_y - importP->DI_least.CV_y,
+                    decimals, &size[1]);
+    corner[0].DWF_int += unitsP->CU_origin.PDF_x.DWF_int;
+    corner[1].DWF_int = unitsP->CU_origin.PDF_y.DWF_int - corner[1].DWF_int;
+    if (corner[0].DWF_int >= 0 && corner[1].DWF_int <= pageP->PSR_height &&
+        corner[0].DWF_int + size[0].DWF_int <= pageP->PSR_width &&
+        corner[1].DWF_int - size[1].DWF_int >= 0 &&
+        (size[0].DWF_int > pageP->PSR_width / 20 ||
+         size[1].DWF_int > pageP->PSR_height / 20 || !isEmpty)) {
+        return TRUE;
+    }
+    if (!isEmpty) {
+        return FALSE;
+    }
+
+    /* The largest scale with a margin of 5% on each side */
+    for (i = 0; i < DXF_SCALES; i++) {
+        unitsP->CU_paper = dxfScales[i][0];
+        unitsP->CU_real = dxfScales[i][1];
+        CadUnitsToPaper(unitsP, importP->DI_most.CV_x -
+                        importP->DI_least.CV_x, decimals, &size[0]);
+        CadUnitsToPaper(unitsP, importP->DI_most.CV_y -
+                        importP->DI_least.CV_y, decimals, &size[1]);
+        if (size[0].DWF_int <= pageP->PSR_width / 10 * 9 &&
+            size[1].DWF_int <= pageP->PSR_height / 10 * 9) {
+            break;
+        }
+    }
+    if (i == DXF_SCALES) {
+        return FALSE;
+    }
+
+    /* Put it into the center of the page */
+    half.DWF_frac = 0;
+    CadUnitsToPaper(unitsP, importP->DI_least.CV_x, decimals, &corner[0]);
+    half.DWF_int = (pageP->PSR_width - size[0].DWF_int) / 2;
+    CadUnitsSubtract(&half, &corner[0], &unitsP->CU_origin.PDF_x);
+    CadUnitsToPaper(unitsP, -importP->DI_least.CV_y, decimals, &corner[1]);
+    half.DWF_int = (pageP->PSR_height + size[1].DWF_int) / 2;
+    CadUnitsSubtract(&half, &corner[1], &unitsP->CU_origin.PDF_y);
+    return TRUE;
+}
+
+/***********************************************************************
+ *              DxfDraw
+ ***********************************************************************
+ * SYNOPSIS:    Second pass and third pass.
+ * PARAMETERS:  importP - state
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfDraw(DxfImport *importP)
+{
+    DxfMatrix matrix;
+
+    importP->DI_work = 0;
+    DxfSetMatrix(&matrix);
+    DxfGoTo(importP, importP->DI_entities);
+    DxfReadEntities(importP, &matrix, (void*)0, 0);
+}
+
+/***********************************************************************
+ *              DxfReadFile
+ ***********************************************************************
+ * SYNOPSIS:    Import the open file into the active drawing.
+ * PARAMETERS:  importP - state
+ * RETURN:      message, or NullOptr
+ ***********************************************************************/
+static optr _pascal
+DxfReadFile(DxfImport *importP)
+{
+    CadMapBlock map;
+    GrObjBodyInstance *bodyP;
+    VMFileHandle fileH;
+    DxfLayer *layerP;
+    Boolean isEmpty;
+    CadLayerFlags state;
+    word count;
+    word style;
+    word i;
+
+    if (!DxfScan(importP)) {
+        return @ImportFileError;
+    }
+    importP->DI_measure = TRUE;
+    DxfDraw(importP);
+    if (importP->DI_stopped) {
+        return @ImportLargeError;
+    }
+    if (!importP->DI_hasBounds) {
+        return @ImportEmptyError;
+    }
+    importP->DI_measure = FALSE;
+
+    CadBodyGetSheet(global.body, &importP->DI_sheet);
+    fileH = importP->DI_sheet.CLS_fileH;
+    CadDocGetMapBlock(fileH, &map);
+    importP->DI_units = map.CMB_units;
+    ObjLockObjBlock(OptrToHandle(global.body));
+    bodyP = ObjDerefVis(global.body);
+    isEmpty = (bodyP->GBI_childCount == 0);
+    MemUnlock(OptrToHandle(global.body));
+    if (!DxfFit(importP, &map.CMB_page, isEmpty)) {
+        return @ImportSizeError;
+    }
+    CadDocSetUnits(fileH, &importP->DI_units);
+
+    /* TRUE: an import cannot be undone, thus also not the changes before */
+    @call process::MSG_GEN_PROCESS_UNDO_IGNORE_ACTIONS(TRUE);
+    @call global.body::MSG_GB_REMOVE_ALL_GROBJS_FROM_SELECTION_LIST();
+    importP->DI_lastLine = CA_NULL_ELEMENT;
+    DxfDraw(importP);
+    CadIndexFree(global.body);
+
+    /* A new layer that is off or locked in the file. 0 is the current layer. */
+    MemLock(importP->DI_tablesH);
+    count = ChunkArrayGetCount(ConstructOptr(importP->DI_tablesH,
+                                             importP->DI_layers));
+    MemUnlock(importP->DI_tablesH);
+    for (i = 1; i < count; i++) {
+        layerP = DxfLockLayer(importP, i);
+        style = layerP->DL_style;
+        state = layerP->DL_state;
+        MemUnlock(importP->DI_tablesH);
+        if (style == CA_NULL_ELEMENT ||
+            style == CadLayerGetCurrent(&importP->DI_sheet)) {
+            continue;
+        }
+        state &= ~CadLayerGetFlags(&importP->DI_sheet, style);
+        if (state & CLF_HIDDEN) {
+            @call global.body::MSG_CAD_BODY_LAYER_COMMAND(CLC_HIDE, style,
+                                                          NullHandle);
+        }
+        if (state & CLF_LOCKED) {
+            @call global.body::MSG_CAD_BODY_LAYER_COMMAND(CLC_LOCK, style,
+                                                          NullHandle);
+        }
+    }
+    @call process::MSG_GEN_PROCESS_UNDO_ACCEPT_ACTIONS();
+    @call global.body::MSG_CAD_BODY_NOTIFY_LAYERS();
+    return importP->DI_skipped ? @ImportSkippedText : NullOptr;
+}
+
+/***********************************************************************
+ *              CadDxfImport
+ ***********************************************************************
+ * SYNOPSIS:    Read the file of the dialog into the active drawing.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadDxfImport(void)
+{
+    DxfImport *importP;
+    MemHandle importH;
+    PathName path;
+    dword disk;
+    optr documentO;
+    optr messageO = @ImportFileError;
+
+    CadToolCancelCurrent();
+    FilePushDir();
+    disk = @call CadImportSelector::MSG_GEN_FILE_SELECTOR_GET_FULL_SELECTION_PATH(path);
+    importH = MemAlloc(sizeof(DxfImport), HF_SWAPABLE | HF_SHARABLE,
+                       HAF_STANDARD | HAF_ZERO_INIT);
+    if (importH && FileSetCurrentPath(
+            GFS_GET_FULL_SELECTION_PATH_DISK_HANDLE(disk), "\\")) {
+        importP = MemLock(importH);
+        importP->DI_fileH = FileOpen(path, FILE_ACCESS_R | FILE_DENY_W);
+        if (importP->DI_fileH) {
+            @call CadApp::MSG_GEN_APPLICATION_MARK_BUSY();
+            importP->DI_tablesH = MemAllocLMem(LMEM_TYPE_GENERAL, 0);
+            MemLock(importP->DI_tablesH);
+            importP->DI_layers = ChunkArrayCreate(importP->DI_tablesH,
+                                                  sizeof(DxfLayer), 0, 0);
+            importP->DI_blocks = ChunkArrayCreate(importP->DI_tablesH,
+                                                  sizeof(DxfBlock), 0, 0);
+            MemUnlock(importP->DI_tablesH);
+            messageO = DxfReadFile(importP);
+            MemFree(importP->DI_tablesH);
+            FileClose(importP->DI_fileH, FILE_NO_ERRORS);
+            documentO = @call global.body::MSG_VIS_FIND_PARENT();
+            @call documentO::MSG_CAD_DOCUMENT_REDRAW();
+            @call CadApp::MSG_GEN_APPLICATION_MARK_NOT_BUSY();
+        }
+    }
+    if (importH) {
+        MemFree(importH);
+    }
+    FilePopDir();
+    if (messageO) {
+        CadToolShowMessage(messageO);
+    }
+}

@@ -1,0 +1,61 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        globals.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Global data. This is the only place where global variables are
+ *      declared. The definition is in Main/process.goc.
+ *
+ ***********************************************************************/
+
+#ifndef _GLOBALS_GOH_
+#define _GLOBALS_GOH_
+
+typedef struct {
+    /*
+     * Body of the document that has the target, or NullOptr. Only the
+     * application thread reads and writes it. The tools use it, because the
+     * GrObjHead creates them outside of the document.
+     */
+    optr    body;
+
+    /* View options, CAD_VO_... in Main/process.goh. Application thread only. */
+    word    viewOptions;
+
+    /* Speed test: it runs, and it draws its list and not the objects */
+    Boolean speedRuns;
+    Boolean speedList;
+
+    /* Index of the snap points of one drawing, or NullHandle. Only
+     * Snap/snapidx uses it. Application thread only. */
+    MemHandle snapIndex;
+
+    /* The current tool is a CAD tool. Application thread only. */
+    Boolean toolOn;
+
+    /* Switches for the drawing tools. Application thread only. */
+    Boolean orthoOn;
+    word    snapTypes;          /* CadSnapTypes */
+
+    /* Last point of the running CAD command, for the perpendicular snap.
+     * toolStarted is FALSE if there is none. Application thread only. */
+    Boolean toolStarted;
+    PointDWFixed toolPoint;
+
+    /* Sizes for Fillet and Chamfer on the paper, WWFixed. 0: sharp corner.
+     * Application thread only. */
+    sdword  filletRadius;
+    sdword  chamferSize;
+
+    /* Names of the parts in the selected file, or NullHandle. Only Part/part
+     * uses it. Application thread only. */
+    MemHandle partList;
+} GlobalData;
+
+extern GlobalData global;
+
+#endif

@@ -1,0 +1,157 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Main/process.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Process class and the global data.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/appui.goh"
+@classdecl CadProcessClass, neverSaved;
+
+/* In Part/part.goc */
+@extern method CadProcessClass, MSG_CAD_PROCESS_PART_FILE;
+@extern method CadProcessClass, MSG_CAD_PROCESS_PART_QUERY;
+@extern method CadProcessClass, MSG_CAD_PROCESS_PART_SHOW;
+@extern method CadProcessClass, MSG_META_EXPOSED;
+
+GlobalData global = { NullOptr, CAD_VO_CROSS_HAIR | CAD_VO_POLAR,
+                      FALSE, FALSE, NullHandle,
+                      FALSE, FALSE,
+                      CST_ENDPOINT | CST_MIDPOINT | CST_CENTER |
+                      CST_INTERSECTION, FALSE,
+                      {{0, 0}, {0, 0}}, 0, 0, NullHandle };
+
+/***********************************************************************
+ *              MSG_GEN_PROCESS_OPEN_APPLICATION for CadProcessClass
+ ***********************************************************************
+ * SYNOPSIS:    Give all our tools to the tool controller, before it makes its
+ *              toolbar. GenControl uses this data as an array.
+ * PARAMETERS:  attachFlags, launchBlock, extraState
+ * RETURN:      void
+ ***********************************************************************/
+@method CadProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
+{
+    optr items[5];
+
+    items[0] = @CadLineToolItem;
+    items[1] = @CadMoveToolItem;
+    items[2] = @CadCopyToolItem;
+    items[3] = @CadRotateToolItem;
+    items[4] = @CadMirrorToolItem;
+    @call CadGrObjToolControl::MSG_META_ADD_VAR_DATA(
+        ATTR_GEN_CONTROL_APP_TOOLBOX_UI, sizeof(items), items);
+    @callsuper();
+}
+
+/***********************************************************************
+ *              MSG_CAD_PROCESS_USE_OPTIONS for CadProcessClass
+ ***********************************************************************
+ * SYNOPSIS:    The user changed a switch in the Options menu. Read all. Also
+ *              at the start of the program, from the saved options.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadProcessClass, MSG_CAD_PROCESS_USE_OPTIONS
+{
+    word old = global.viewOptions;
+    word types;
+    EventHandle eventH;
+
+    global.viewOptions =
+        @call CadViewOptions::MSG_GEN_BOOLEAN_GROUP_GET_SELECTED_BOOLEANS();
+    global.orthoOn =
+        @call CadAssistOptions::MSG_GEN_BOOLEAN_GROUP_GET_SELECTED_BOOLEANS();
+    types = @call CadSnapOptions::MSG_GEN_BOOLEAN_GROUP_GET_SELECTED_BOOLEANS();
+    if (types != global.snapTypes) {
+        global.snapTypes = types;
+
+        /* The index has only the points of the types that are on */
+        CadIndexFree(NullOptr);
+    }
+    if ((global.viewOptions ^ old) & CAD_VO_THIN_LINES) {
+        /* Each open document */
+        eventH = @record CadDocumentClass::MSG_CAD_DOCUMENT_REDRAW();
+        @call CadDocumentGroup::MSG_GEN_SEND_TO_CHILDREN(eventH);
+    }
+}
+
+/* Free space around the objects for Zoom to Drawing, points */
+#define ZOOM_MARGIN             4
+
+/***********************************************************************
+ *              ProcessDoCommand
+ ***********************************************************************
+ * SYNOPSIS:    Do a command that is not a tool in the active drawing.
+ * PARAMETERS:  command - CadCommand
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+ProcessDoCommand(CadCommand command)
+{
+    optr documentO;
+    optr viewO;
+    RectDWord bounds;
+
+    if (!global.body) {
+        return;
+    }
+    if (command == CTC_EXPLODE) {
+        CadToolCancelCurrent();
+        CadEditExplode();
+        return;
+    }
+    if (command == CTC_MAKE_AREA) {
+        CadToolCancelCurrent();
+        CadAreaMake();
+        return;
+    }
+    if (command == CTC_EXPORT_DXF) {
+        CadDxfExport();
+        return;
+    }
+    if (command == CTC_IMPORT_DXF) {
+        CadDxfImport();
+        return;
+    }
+    documentO = @call global.body::MSG_VIS_FIND_PARENT();
+    viewO = @call documentO::MSG_CAD_DOCUMENT_GET_VIEW();
+    if (command == CTC_ZOOM_LAST) {
+        @send viewO::MSG_CAD_VIEW_ZOOM_LAST();
+        return;
+    }
+    @call global.body::MSG_GB_GET_BOUNDS_OF_GROBJS(&bounds);
+    if (bounds.RD_left <= bounds.RD_right) {    /* not empty */
+        bounds.RD_left -= ZOOM_MARGIN;
+        bounds.RD_top -= ZOOM_MARGIN;
+        bounds.RD_right += ZOOM_MARGIN;
+        bounds.RD_bottom += ZOOM_MARGIN;
+        CadViewShowArea(viewO, &bounds);
+    }
+}
+
+/***********************************************************************
+ *              MSG_CAD_PROCESS_START_COMMAND for CadProcessClass
+ ***********************************************************************
+ * SYNOPSIS:    The user selected a command in a menu. Make it the current
+ *              tool, the same as a click on its icon.
+ * PARAMETERS:  command
+ * RETURN:      void
+ ***********************************************************************/
+@method CadProcessClass, MSG_CAD_PROCESS_START_COMMAND
+{
+    if (command >= CTC_FIRST_NO_TOOL) {
+        ProcessDoCommand(command);
+        return;
+    }
+    @call CadHead::MSG_GH_SET_CURRENT_TOOL((ClassStruct *) &CadToolClass,
+                                           command);
+}
+

@@ -1,0 +1,39 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        View/cadview.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      View of the drawing. GenViewControl has the usual zoom commands. Here
+ *      are only the commands that it does not have: show an area, and go back
+ *      to the area before the last zoom.
+ *
+ ***********************************************************************/
+
+#ifndef _CADVIEW_GOH_
+#define _CADVIEW_GOH_
+
+/* Percent, also for the view controller */
+#define CAD_MIN_ZOOM            12
+#define CAD_MAX_ZOOM            800
+
+/* UI thread. It also gives the first key of a point to the numeric input, see
+ * Input/pointui.goh. */
+@class CadViewClass, GenViewClass;
+
+    /* Show the area before the last zoom. The next call comes back here. */
+    @message void MSG_CAD_VIEW_ZOOM_LAST();
+
+    /* Position before the last zoom. Scale 0: there was no zoom. */
+    @instance WWFixedAsDWord CVI_lastScale = 0;
+    @instance PointDWord    CVI_lastOrigin = {0, 0};
+
+@endc
+
+/* Show an area of the drawing as large as possible */
+extern void _pascal CadViewShowArea(optr viewO, RectDWord *areaP);
+
+#endif

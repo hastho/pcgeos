@@ -1,0 +1,123 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Layer/cadlayer.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Layers. A layer is a GrObj style: the style has the name and the line
+ *      and area attributes. The layer table has the flags that a style cannot
+ *      store. A layer without a record in the table has no flags.
+ *
+ ***********************************************************************/
+
+#ifndef _CADLAYER_GOH_
+#define _CADLAYER_GOH_
+
+#define CAD_LAYER_NAME_LENGTH   32      /* characters without the null */
+#define CAD_MAX_LAYERS          100     /* keeps the notification < 4 KB */
+
+/* Chunk of an attribute array. Same as GROBJ_VM_ELEMENT_ARRAY_CHUNK, which
+ * has a typing error in grobj.goh. */
+#define CAD_ATTR_ARRAY_CHUNK    sizeof(LMemBlockHeader)
+
+typedef WordFlags CadLayerFlags;
+#define CLF_HIDDEN              0x0001
+#define CLF_LOCKED              0x0002  /* visible, but no changes */
+
+/* Commands for MSG_CLC_COMMAND and MSG_CAD_BODY_LAYER_COMMAND */
+typedef enum {
+    CLC_MAKE_CURRENT,           /* also shows and unlocks the layer */
+    CLC_MOVE_OBJECTS,           /* selected objects, and make it current */
+    CLC_HIDE,                   /* hide or show */
+    CLC_LOCK,                   /* lock or unlock */
+    CLC_SET_LINE,               /* give it the line of new objects */
+    CLC_DELETE,                 /* only an empty layer */
+    CLC_NEW,                    /* with the current attributes */
+    CLC_RENAME
+} CadLayerCommand;
+
+/* Record of the layer table */
+typedef struct {
+    word            CLR_style;          /* token of the GrObj style */
+    CadLayerFlags   CLR_flags;
+    word            CLR_reserved;       /* 0 */
+} CadLayerRecord;
+
+/* Notification for the layer controller: CadLayerNotify, then one
+ * CadLayerNotifyItem for each layer. */
+typedef struct {
+    word            CLN_count;
+    word            CLN_current;        /* index of the current layer */
+} CadLayerNotify;
+
+typedef struct {
+    word            CLNI_style;
+    CadLayerFlags   CLNI_flags;
+    TCHAR           CLNI_name[CAD_LAYER_NAME_LENGTH + 1];
+} CadLayerNotifyItem;
+
+/* Notification list and type for this block. The lowest bit of a list type is
+ * GCNLTF_SAVE_TO_STATE, thus the number is even. */
+#define CAD_GCNLT_LAYER_CHANGE  0x0100
+#define CAD_NT_LAYER_CHANGE     0x0001
+
+/* One open style sheet: all parts that the layer routines need */
+typedef struct {
+    optr            CLS_goam;           /* attribute manager */
+    VMFileHandle    CLS_fileH;          /* document file */
+    VMBlockHandle   CLS_layerBlock;     /* layer table */
+    ChunkHandle     CLS_layerArray;
+} CadLayerSheet;
+
+extern void _pascal CadLayerCreateTable(VMFileHandle fileH,
+                                        CadMapBlock *mapP);
+extern optr _pascal CadLayerLockLines(CadLayerSheet *sheetP,
+                                      MemHandle *memHP);
+extern word _pascal CadLayerCreate(CadLayerSheet *sheetP, TCHAR *nameP);
+
+/* Find a layer by its name. CA_NULL_ELEMENT: it does not exist. */
+extern word _pascal CadLayerFind(CadLayerSheet *sheetP, TCHAR *nameP);
+
+/* Change the name. FALSE: another layer has this name. */
+extern Boolean _pascal CadLayerRename(CadLayerSheet *sheetP, word style,
+                                      TCHAR *nameP);
+
+/* Get the position in the list of all layers. TRUE in *isFixedP: the library
+ * does not delete this layer. */
+extern word _pascal CadLayerGetIndex(CadLayerSheet *sheetP, word style,
+                                     Boolean *isFixedP);
+
+/* Remove the flags of a layer that does not exist any more */
+extern void _pascal CadLayerForget(CadLayerSheet *sheetP, word style);
+
+/* Get the line and area attributes for objects of a layer */
+extern void _pascal CadLayerGetTokens(CadLayerSheet *sheetP, word style,
+                                      word *lineTokenP, word *areaTokenP);
+extern word _pascal CadLayerGetCount(CadLayerSheet *sheetP);
+extern word _pascal CadLayerGetCurrent(CadLayerSheet *sheetP);
+
+/* Change the attributes of a layer and of its objects. Objects with their own
+ * color or line keep it. The tokens must belong to this layer. */
+extern void _pascal CadLayerRedefine(optr goamO, word style, word areaToken,
+                                     word lineToken);
+
+/* Give a layer the line attributes of new objects */
+extern void _pascal CadLayerSetLine(CadLayerSheet *sheetP, word style);
+
+/* Copy the line attributes of an object. FALSE: the object has none. */
+extern Boolean _pascal CadLayerGetLine(CadLayerSheet *sheetP, word lineToken,
+                                       GrObjBaseLineAttrElement *lineP);
+/* TRUE: an object with these area attributes has a visible area */
+extern Boolean _pascal CadLayerHasArea(CadLayerSheet *sheetP, word areaToken);
+extern word _pascal CadLayerGetFromLine(CadLayerSheet *sheetP,
+                                        word lineToken);
+extern CadLayerFlags _pascal CadLayerGetFlags(CadLayerSheet *sheetP,
+                                              word style);
+extern void _pascal CadLayerSetFlags(CadLayerSheet *sheetP, word style,
+                                     CadLayerFlags flags);
+extern MemHandle _pascal CadLayerCreateNotify(CadLayerSheet *sheetP);
+
+#endif

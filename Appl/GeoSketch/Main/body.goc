@@ -1,0 +1,600 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Main/body.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Layer commands of the drawing area.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/strings.goh"
+
+@classdecl CadBodyClass;
+
+/* Data for the callbacks that look for the objects of a layer */
+typedef struct {
+    CadLayerSheet   BLD_sheet;
+    word            BLD_style;
+    GrObjLocks      BLD_locks;          /* new locks */
+    Boolean         BLD_found;
+} BodyLocksData;
+
+/* ATTENTION: the locks are also a user setting (GrObjLocksControl). GeoSketch
+ * does not show this controller, thus only the layers use these two locks. */
+#define BODY_LAYER_LOCKS        (GOL_DRAW | GOL_SELECT)
+
+/***********************************************************************
+ *              CadBodyGetSheet
+ ***********************************************************************
+ * SYNOPSIS:    Collect what the layer routines need.
+ * PARAMETERS:  bodyO - body
+ *              sheetP - buffer
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadBodyGetSheet(optr bodyO, CadLayerSheet *sheetP)
+{
+    GrObjBodyInstance *bodyP;
+    CadMapBlock map;
+
+    /* The body is in the document file */
+    ObjLockObjBlock(OptrToHandle(bodyO));
+    bodyP = ObjDerefVis(bodyO);
+    sheetP->CLS_goam = bodyP->GBI_goam;
+    MemUnlock(OptrToHandle(bodyO));
+    sheetP->CLS_fileH = (VMFileHandle) MemGetInfo(OptrToHandle(bodyO),
+                                            MGIT_OWNER_OR_VM_FILE_HANDLE);
+    CadDocGetMapBlock(sheetP->CLS_fileH, &map);
+    sheetP->CLS_layerBlock = map.CMB_layerBlock;
+    sheetP->CLS_layerArray = map.CMB_layerArray;
+}
+
+/***********************************************************************
+ *              CadBodySendNotify
+ ***********************************************************************
+ * SYNOPSIS:    Send the layers to the layer controller. The application object
+ *              keeps the block for controllers that open later
+ *              (GCNLSF_SET_STATUS).
+ * PARAMETERS:  dataH - CadLayerNotify block, or NullHandle for "no document"
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadBodySendNotify(MemHandle dataH)
+{
+    EventHandle eventH;
+
+    eventH = @record null::MSG_META_NOTIFY_WITH_DATA_BLOCK(
+        CAD_MANUFACTURER_ID, CAD_NT_LAYER_CHANGE, dataH);
+    @call process::MSG_GEN_PROCESS_SEND_TO_APP_GCN_LIST(GCNLSF_SET_STATUS,
+        eventH, dataH, CAD_GCNLT_LAYER_CHANGE, CAD_MANUFACTURER_ID);
+}
+
+/***********************************************************************
+ *              CadBodyIsEditing
+ ***********************************************************************
+ * SYNOPSIS:    Find out if the user edits an object, for example a text.
+ * PARAMETERS:  bodyO - body, or NullOptr
+ * RETURN:      TRUE if yes
+ ***********************************************************************/
+Boolean _pascal
+CadBodyIsEditing(optr bodyO)
+{
+    GrObjBodyInstance *bodyP;
+    Boolean editing;
+
+    if (!bodyO) {
+        return FALSE;
+    }
+    ObjLockObjBlock(OptrToHandle(bodyO));
+    bodyP = ObjDerefVis(bodyO);
+    editing = (bodyP->GBI_targetExcl.HG_OD != NullOptr);
+    MemUnlock(OptrToHandle(bodyO));
+    return editing;
+}
+
+/***********************************************************************
+ *              BodySetLocksCallback
+ ***********************************************************************
+ * SYNOPSIS:    Set the locks of one object if it is on the layer.
+ * PARAMETERS:  objO - object
+ *              groupP - not used
+ *              dataP - BodyLocksData
+ * RETURN:      FALSE: continue with the next object
+ ***********************************************************************/
+Boolean _pascal
+BodySetLocksCallback(optr objO, CadObjGroup *groupP, void *dataP)
+{
+    BodyLocksData *locksP = dataP;
+    word lineToken;
+
+    (void) groupP;
+
+    lineToken = @call objO::MSG_GO_GET_GROBJ_LINE_TOKEN();
+    if (CadLayerGetFromLine(&locksP->BLD_sheet, lineToken) ==
+        locksP->BLD_style) {
+        @call objO::MSG_GO_CHANGE_LOCKS(locksP->BLD_locks,
+                                        BODY_LAYER_LOCKS & ~locksP->BLD_locks);
+    }
+    return FALSE;
+}
+
+/***********************************************************************
+ *              BodySetFlags
+ ***********************************************************************
+ * SYNOPSIS:    Hide, show, lock or unlock a layer and all its objects.
+ * PARAMETERS:  bodyO - body
+ *              sheetP, style - layer
+ *              flags - new CadLayerFlags
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+BodySetFlags(optr bodyO, CadLayerSheet *sheetP, word style,
+             CadLayerFlags flags)
+{
+    BodyLocksData data;
+
+    CadLayerSetFlags(sheetP, style, flags);
+
+    data.BLD_sheet = *sheetP;
+    data.BLD_style = style;
+    data.BLD_locks = (flags & CLF_HIDDEN) ? BODY_LAYER_LOCKS :
+                     (flags & CLF_LOCKED) ? GOL_SELECT : 0;
+
+    /* This is not a change of the drawing. FALSE: keep the undo actions that
+     * exist. */
+    @call process::MSG_GEN_PROCESS_UNDO_IGNORE_ACTIONS(FALSE);
+    @call bodyO::MSG_META_SUSPEND();
+
+    /* The locks do not remove an object from the selection */
+    if (flags) {
+        @call bodyO::MSG_GB_REMOVE_ALL_GROBJS_FROM_SELECTION_LIST();
+    }
+    CadObjProcessAll(bodyO, FALSE, &data, BodySetLocksCallback);
+
+    @call bodyO::MSG_META_UNSUSPEND();
+    @call process::MSG_GEN_PROCESS_UNDO_ACCEPT_ACTIONS();
+
+    /* Snap ignores hidden objects, and locks give no action notification */
+    CadIndexFree(bodyO);
+}
+
+/***********************************************************************
+ *              MSG_CAD_BODY_NOTIFY_LAYERS for CadBodyClass
+ ***********************************************************************
+ * SYNOPSIS:    Send the layers of this document to the layer controller.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadBodyClass, MSG_CAD_BODY_NOTIFY_LAYERS
+{
+    CadLayerSheet sheet;
+
+    CadBodyGetSheet(oself, &sheet);
+    CadBodySendNotify(CadLayerCreateNotify(&sheet));
+}
+
+/***********************************************************************
+ *              MSG_GB_DRAW for CadBodyClass
+ ***********************************************************************
+ * SYNOPSIS:    Draw the objects, with thin lines if the user wants them. Print,
+ *              export and copy set DF_PRINT and get the real widths.
+ * PARAMETERS:  gstate, visDrawFlags, GODrawFlags
+ * RETURN:      void
+ ***********************************************************************/
+@method CadBodyClass, MSG_GB_DRAW
+{
+    CadLayerSheet sheet;
+    CadThinLines lines;
+    Boolean thin = (global.viewOptions & CAD_VO_THIN_LINES) &&
+                   !(visDrawFlags & DF_PRINT);
+
+    if (thin) {
+        CadBodyGetSheet(oself, &sheet);
+        CadThinBegin(&sheet, &lines);
+    }
+    @callsuper();
+    if (thin) {
+        CadThinEnd(&lines);
+    }
+}
+
+/***********************************************************************
+ *              MSG_GB_DRAW_GROBJ for CadBodyClass
+ ***********************************************************************
+ * SYNOPSIS:    Draw one object on the screen, for example a new one. It comes
+ *              on top of the cross-hair without an update of the window, thus
+ *              remove the cross-hair first.
+ * PARAMETERS:  grobjOD
+ * RETURN:      void
+ ***********************************************************************/
+@method CadBodyClass, MSG_GB_DRAW_GROBJ
+{
+    CadLayerSheet sheet;
+    CadThinLines lines;
+    Boolean thin = (global.viewOptions & CAD_VO_THIN_LINES);
+    optr documentO;
+
+    documentO = @call oself::MSG_VIS_FIND_PARENT();
+    if (documentO) {
+        @call documentO::MSG_CAD_DOCUMENT_HIDE_CROSS();
+    }
+    if (thin) {
+        CadBodyGetSheet(oself, &sheet);
+        CadThinBegin(&sheet, &lines);
+    }
+    @callsuper();
+    if (thin) {
+        CadThinEnd(&lines);
+    }
+}
+
+/***********************************************************************
+ *              MSG_GB_ATTACH_UI, MSG_GB_DETACH_UI for CadBodyClass
+ ***********************************************************************
+ * SYNOPSIS:    The drawing opens or closes. Ask the objects to tell us each
+ *              change while it is open.
+ *
+ *              ATTENTION: do not use MSG_GB_SET_ACTION_NOTIFICATION_OUTPUT.
+ *              The library does not relocate the optr when it reads the file,
+ *              and the message makes the file dirty. Without
+ *              VDF_SAVE_TO_STATE the file stays clean.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadBodyClass, MSG_GB_ATTACH_UI
+{
+    GrObjActionNotificationStruct *notifyP;
+
+    @callsuper();
+    notifyP = ObjVarAddData(oself,
+        ATTR_GB_ACTION_NOTIFICATION & ~VDF_SAVE_TO_STATE,
+        sizeof(GrObjActionNotificationStruct));
+    notifyP->GOANS_suspendCount = 0;
+    notifyP->GOANS_optr = oself;
+    pself = ObjDerefVis(oself);
+    pself->GBI_flags |= GBF_HAS_ACTION_NOTIFICATION;
+}
+
+@method CadBodyClass, MSG_GB_DETACH_UI
+{
+    pself->GBI_flags &= ~GBF_HAS_ACTION_NOTIFICATION;
+    CadIndexFree(oself);
+    @callsuper();
+}
+
+/***********************************************************************
+ *              MSG_GROBJ_ACTION_NOTIFICATION for CadBodyClass
+ ***********************************************************************
+ * SYNOPSIS:    An object changed or will change. Remove the index, also for
+ *              the types that grobj.goh does not have (undo, before a change).
+ *
+ *              GOANT_QUERY_DELETE needs bp != 0 on return. The kernel does not
+ *              change bp for a C method that returns void.
+ * PARAMETERS:  grobjOD - object
+ *              type - what happened
+ * RETURN:      void
+ ***********************************************************************/
+@method CadBodyClass, MSG_GROBJ_ACTION_NOTIFICATION
+{
+    if (type != GOANT_SELECTED && type != GOANT_UNSELECTED) {
+        CadIndexFree(oself);
+    }
+}
+
+/***********************************************************************
+ *              MSG_GB_ADD_GROBJ, MSG_GB_REMOVE_GROBJ for CadBodyClass
+ ***********************************************************************
+ * SYNOPSIS:    The number or the order of the objects changes. There is not
+ *              always an action notification, for example for groups and undo.
+ * PARAMETERS:  object, flags / childOD
+ * RETURN:      void
+ ***********************************************************************/
+@method CadBodyClass, MSG_GB_ADD_GROBJ
+{
+    @callsuper();
+    CadIndexFree(oself);
+}
+
+@method CadBodyClass, MSG_GB_REMOVE_GROBJ
+{
+    @callsuper();
+    CadIndexFree(oself);
+}
+
+/***********************************************************************
+ *              CadBodyAddLast
+ ***********************************************************************
+ * SYNOPSIS:    Put a new object behind the last one, without drawing it.
+ *              MSG_GB_ADD_GROBJ goes through all objects to find the last one.
+ *              For an import of 4000 objects this took 40 of 60 seconds. The
+ *              body has a second list in the reverse order, its first object
+ *              is the last one of the draw list. The links are the same as
+ *              after ObjCompAddChild in the kernel.
+ *
+ *              There is no undo action, and the caller must call CadIndexFree
+ *              after the last object.
+ * PARAMETERS:  bodyO - body
+ *              objO - object that is valid and not in the body
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadBodyAddLast(optr bodyO, optr objO)
+{
+    GrObjBodyInstance *bodyP;
+    GrObjInstance *objP;
+    GrObjInstance *lastP;
+    optr lastO;
+
+    ObjLockObjBlock(OptrToHandle(bodyO));
+    bodyP = ObjDerefVis(bodyO);
+    lastO = bodyP->GBI_reverseComp.CP_firstChild;
+    if (!lastO) {
+        MemUnlock(OptrToHandle(bodyO));
+        @call bodyO::MSG_GB_ADD_GROBJ(objO,
+                                GOBAGOR_LAST | GOBAGOF_DRAW_LIST_POSITION);
+        return;
+    }
+
+    /* The link of the last object points to the body */
+    ObjLockObjBlock(OptrToHandle(objO));
+    ObjLockObjBlock(OptrToHandle(lastO));
+    objP = ObjDerefVis(objO);
+    lastP = ObjDerefVis(lastO);
+    objP->GOI_drawLink = lastP->GOI_drawLink;
+    lastP->GOI_drawLink.LP_next = objO;
+    objP->GOI_reverseLink.LP_next = lastO;
+    bodyP->GBI_reverseComp.CP_firstChild = objO;
+    bodyP->GBI_childCount++;
+    ObjMarkDirty(lastO);
+    ObjMarkDirty(objO);
+    ObjMarkDirty(bodyO);
+    MemUnlock(OptrToHandle(lastO));
+    MemUnlock(OptrToHandle(objO));
+    MemUnlock(OptrToHandle(bodyO));
+    @call objO::MSG_GO_AFTER_ADDED_TO_BODY();
+}
+
+/***********************************************************************
+ *              MSG_META_MUP_ALTER_FTVMC_EXCL for CadBodyClass
+ ***********************************************************************
+ * SYNOPSIS:    An object starts or ends its edit mode. A text draws itself
+ *              without an update of the window and erases parts of the
+ *              cross-hair, thus remove it first.
+ * PARAMETERS:  object, flags
+ * RETURN:      void
+ ***********************************************************************/
+@method CadBodyClass, MSG_META_MUP_ALTER_FTVMC_EXCL
+{
+    optr objO;
+    optr documentO;
+
+    documentO = @call oself::MSG_VIS_FIND_PARENT();
+    if (documentO) {
+        @call documentO::MSG_CAD_DOCUMENT_HIDE_CROSS();
+    }
+    @callsuper();
+    pself = ObjDerefVis(oself);
+
+    /* A new text has already painted its white box over the cross-hair, and
+     * the remove has inverted this part. Draw it again. */
+    objO = pself->GBI_targetExcl.HG_OD;
+    if (documentO && objO) {
+        @call objO::MSG_GO_INVALIDATE();
+    }
+}
+
+/***********************************************************************
+ *              MSG_GB_UPDATE_UI_CONTROLLERS for CadBodyClass
+ ***********************************************************************
+ * SYNOPSIS:    The library changed styles or the selection. Update the layer
+ *              list, because Paste and Undo can add layers.
+ * PARAMETERS:  types - what changed
+ * RETURN:      void
+ ***********************************************************************/
+@method CadBodyClass, MSG_GB_UPDATE_UI_CONTROLLERS
+{
+    @callsuper();
+    pself = ObjDerefVis(oself);
+
+    /* The library sends the message again when the suspend ends */
+    if ((types & (GOUINT_STYLE | GOUINT_STYLE_SHEET)) &&
+        !pself->GBI_suspendCount && global.body == oself) {
+        @call oself::MSG_CAD_BODY_NOTIFY_LAYERS();
+    }
+}
+
+/***********************************************************************
+ *              BodyUseLayer
+ ***********************************************************************
+ * SYNOPSIS:    Make a layer current, and move the selected objects to it if
+ *              wanted. The library always makes the style of changed objects
+ *              the default, thus both commands change the current layer.
+ *              New objects are visible and not locked, thus show and unlock
+ *              the layer.
+ * PARAMETERS:  bodyO - body
+ *              sheetP, style - layer
+ *              moveObjects - TRUE to move the selected objects
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+BodyUseLayer(optr bodyO, CadLayerSheet *sheetP, word style,
+             Boolean moveObjects)
+{
+    /* GOC uses the prototype only if the message is a variable */
+    Message msg = MSG_META_STYLED_OBJECT_APPLY_STYLE;
+    CadApplyStyleParams params;
+
+    if (CadLayerGetFlags(sheetP, style)) {
+        BodySetFlags(bodyO, sheetP, style, 0);
+    }
+
+    params.CASP_class = (ClassStruct *) &GrObjClass;
+    params.CASP_flags = 0;
+    params.CASP_style = style;
+    if (moveObjects) {
+        @call {CAD_APPLY_STYLE_PROTO} bodyO::msg(&params);
+    } else {
+        @call {CAD_APPLY_STYLE_PROTO} sheetP->CLS_goam::msg(&params);
+    }
+}
+
+/***********************************************************************
+ *              BodyFindOnLayerCallback
+ ***********************************************************************
+ * SYNOPSIS:    Look for an object of a layer.
+ * PARAMETERS:  objO - object
+ *              groupP - not used
+ *              dataP - BodyLocksData
+ * RETURN:      TRUE if the object is on the layer. This stops the search.
+ ***********************************************************************/
+Boolean _pascal
+BodyFindOnLayerCallback(optr objO, CadObjGroup *groupP, void *dataP)
+{
+    BodyLocksData *searchP = dataP;
+    word lineToken;
+
+    (void) groupP;
+
+    lineToken = @call objO::MSG_GO_GET_GROBJ_LINE_TOKEN();
+    if (CadLayerGetFromLine(&searchP->BLD_sheet, lineToken) !=
+        searchP->BLD_style) {
+        return FALSE;
+    }
+    searchP->BLD_found = TRUE;
+    return TRUE;
+}
+
+/***********************************************************************
+ *              BodyDeleteLayer
+ ***********************************************************************
+ * SYNOPSIS:    Delete a layer without objects. The library deletes the
+ *              style and removes the undo actions, because they can have
+ *              objects of the layer.
+ * PARAMETERS:  bodyO - body
+ *              sheetP, style - layer, not the current one
+ * RETURN:      message if this is not possible, or NullOptr
+ ***********************************************************************/
+static optr _pascal
+BodyDeleteLayer(optr bodyO, CadLayerSheet *sheetP, word style)
+{
+    Message msg = MSG_META_STYLED_OBJECT_DELETE_STYLE;
+    CadApplyStyleParams params;
+    BodyLocksData search;
+    Boolean isFixed;
+
+    params.CASP_class = (ClassStruct *) &GrObjClass;
+    params.CASP_flags = 0;
+    params.CASP_style = CadLayerGetIndex(sheetP, style, &isFixed);
+    if (isFixed) {
+        return @FixedLayerError;
+    }
+    search.BLD_sheet = *sheetP;
+    search.BLD_style = style;
+    search.BLD_found = FALSE;
+    CadObjProcessAll(bodyO, TRUE, &search, BodyFindOnLayerCallback);
+    if (search.BLD_found) {
+        return @LayerNotEmptyError;
+    }
+    @call {CAD_APPLY_STYLE_PROTO} bodyO::msg(&params);
+    CadLayerForget(sheetP, style);
+    return NullOptr;
+}
+
+/***********************************************************************
+ *              MSG_CAD_BODY_LAYER_COMMAND for CadBodyClass
+ ***********************************************************************
+ * SYNOPSIS:    Change a layer.
+ * PARAMETERS:  command, style, nameH - see body.goh
+ * RETURN:      void
+ ***********************************************************************/
+@method CadBodyClass, MSG_CAD_BODY_LAYER_COMMAND
+{
+    TCHAR name[CAD_LAYER_NAME_LENGTH + 1];
+    CadLayerSheet sheet;
+    optr errorO = NullOptr;
+
+    if (nameH) {
+        strncpy(name, MemLock(nameH), CAD_LAYER_NAME_LENGTH);
+        name[CAD_LAYER_NAME_LENGTH] = 0;
+        MemFree(nameH);
+        if (!name[0]) {
+            return;
+        }
+    }
+
+    CadBodyGetSheet(oself, &sheet);
+    switch (command) {
+        case CLC_MAKE_CURRENT:
+        case CLC_MOVE_OBJECTS:
+            BodyUseLayer(oself, &sheet, style, command == CLC_MOVE_OBJECTS);
+            break;
+
+        case CLC_NEW:
+            if (CadLayerGetCount(&sheet) >= CAD_MAX_LAYERS) {
+                errorO = @TooManyLayersError;
+                break;
+            }
+            style = CadLayerCreate(&sheet, name);
+            if (style == CA_NULL_ELEMENT) {
+                errorO = @LayerExistsError;
+            } else {
+                BodyUseLayer(oself, &sheet, style, FALSE);
+            }
+            break;
+
+        case CLC_SET_LINE:
+            CadLayerSetLine(&sheet, style);
+            break;
+
+        case CLC_RENAME:
+            if (!CadLayerRename(&sheet, style, name)) {
+                errorO = @LayerExistsError;
+            }
+            break;
+
+        default:
+            /* New objects would not get the locks of the layer */
+            if (style == CadLayerGetCurrent(&sheet)) {
+                errorO = @CurrentLayerError;
+            } else if (command == CLC_DELETE) {
+                errorO = BodyDeleteLayer(oself, &sheet, style);
+            } else {
+                BodySetFlags(oself, &sheet, style,
+                             CadLayerGetFlags(&sheet, style) ^
+                             ((command == CLC_HIDE) ? CLF_HIDDEN :
+                                                      CLF_LOCKED));
+            }
+    }
+
+    if (errorO) {
+        CadToolShowMessage(errorO);
+    } else {
+        @call oself::MSG_CAD_BODY_NOTIFY_LAYERS();
+    }
+}
+
+/***********************************************************************
+ *              CadBodyGetRuler
+ ***********************************************************************
+ * SYNOPSIS:    Get the ruler of the body.
+ * PARAMETERS:  bodyO - body
+ * RETURN:      ruler
+ ***********************************************************************/
+optr _pascal
+CadBodyGetRuler(optr bodyO)
+{
+    GrObjBodyInstance *bodyP;
+    optr rulerO;
+
+    ObjLockObjBlock(OptrToHandle(bodyO));
+    bodyP = ObjDerefVis(bodyO);
+    rulerO = bodyP->GBI_ruler;
+    MemUnlock(OptrToHandle(bodyO));
+    return rulerO;
+}

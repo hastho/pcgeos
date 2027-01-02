@@ -1,0 +1,865 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Tools/draw.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Commands that make objects. All objects are of the library, thus each
+ *      GrObj program can use them.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/appui.goh"
+@include "UI/strings.goh"
+
+/* Layout of a text at a line, points */
+#define TEXT_GAP                2       /* between the line and the text */
+#define TEXT_MARGIN             4       /* more width, against a line break */
+
+/* The library has 16 bits for the width of an object */
+#define DRAW_MAX_RADIUS         MakeWWFixed(16000)
+
+/***********************************************************************
+ *              CadDrawStartObject
+ ***********************************************************************
+ * SYNOPSIS:    Make an object. It is not in the drawing yet.
+ * PARAMETERS:  classP - class of the library
+ *              dataP - position and size
+ * RETURN:      object, for DrawAddObject
+ * STRATEGY:    No undo actions for an object that is not in the drawing. They
+ *              would stay after the object itself is free, and the next
+ *              change after an undo would stop the system.
+ ***********************************************************************/
+optr _pascal
+CadDrawStartObject(ClassStruct *classP, GrObjInitializeData *dataP,
+                   Boolean isDefault)
+{
+    BasicInit init;
+    CadVector half;
+    optr objO;
+
+    /* FALSE: keep the actions that exist */
+    @call process::MSG_GEN_PROCESS_UNDO_IGNORE_ACTIONS(FALSE);
+    objO = @call global.body::MSG_GB_INSTANTIATE_GROBJ(classP);
+    if (isDefault) {
+        @call objO::MSG_GO_INITIALIZE(dataP);
+    } else {
+        /* The same without MSG_GO_INIT_TO_DEFAULT_ATTRS, which takes half of
+         * the time */
+        init.BI_width = dataP->GOID_width;
+        init.BI_height = dataP->GOID_height;
+        half.CV_x = (sdword) CadFixedToDWord(dataP->GOID_width) / 2;
+        half.CV_y = (sdword) CadFixedToDWord(dataP->GOID_height) / 2;
+        CadGeomAddVector(&dataP->GOID_position, &half, &init.BI_center);
+        CadFixedToDWord(init.BI_transform.GTM_e11) = MakeWWFixed(1);
+        CadFixedToDWord(init.BI_transform.GTM_e12) = 0;
+        CadFixedToDWord(init.BI_transform.GTM_e21) = 0;
+        CadFixedToDWord(init.BI_transform.GTM_e22) = MakeWWFixed(1);
+        @call objO::MSG_GO_INIT_BASIC_DATA(&init);
+    }
+    return objO;
+}
+
+/***********************************************************************
+ *              DrawAddObject
+ ***********************************************************************
+ * SYNOPSIS:    Put an object into the drawing and draw it.
+ * PARAMETERS:  objO - from CadDrawStartObject
+ *              likeO - the object gets the attributes and the layer of this
+ *                      one. NullOptr: current attributes.
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DrawAddObject(optr objO, optr likeO)
+{
+    word value;
+
+    if (likeO) {
+        value = @call likeO::MSG_GO_GET_GROBJ_LINE_TOKEN();
+        @call objO::MSG_GO_SET_GROBJ_LINE_TOKEN(value);
+        value = @call likeO::MSG_GO_GET_GROBJ_AREA_TOKEN();
+        @call objO::MSG_GO_SET_GROBJ_AREA_TOKEN(value);
+        value = @call likeO::MSG_GO_GET_GROBJ_ATTR_FLAGS();
+        @call objO::MSG_GO_SET_GROBJ_ATTR_FLAGS(value, 0);
+    }
+    @call process::MSG_GEN_PROCESS_UNDO_ACCEPT_ACTIONS();
+    @call objO::MSG_GO_NOTIFY_GROBJ_VALID();
+    @call global.body::MSG_GB_ADD_GROBJ_THEN_DRAW(objO,
+        GOBAGOR_LAST | GOBAGOF_DRAW_LIST_POSITION);
+}
+
+/***********************************************************************
+ *              CadDrawMakeCurve
+ ***********************************************************************
+ * SYNOPSIS:    Make a line, a circle or an arc.
+ * PARAMETERS:  curveP - curve
+ * RETURN:      object, for DrawAddObject
+ ***********************************************************************/
+optr _pascal
+CadDrawMakeCurve(CadCurve *curveP, Boolean isDefault)
+{
+    GrObjInitializeData data;
+    PointDWFixed end;
+    CadVector way;
+    sdword angle;
+    optr objO;
+
+    if (!curveP->CCV_isCircle) {
+        /* Width and height of a line have a sign, this is its direction */
+        CadCurveGetPoint(curveP, curveP->CCV_length, &end);
+        CadGeomGetVector(&curveP->CCV_point, &end, &way);
+        data.GOID_position = curveP->CCV_point;
+        CadFixedToDWord(data.GOID_width) = way.CV_x;
+        CadFixedToDWord(data.GOID_height) = way.CV_y;
+        return CadDrawStartObject((ClassStruct *) &LineClass, &data,
+                                  isDefault);
+    }
+
+    /* The library wants the bounds of the full circle */
+    way.CV_x = -curveP->CCV_radius;
+    way.CV_y = -curveP->CCV_radius;
+    CadGeomAddVector(&curveP->CCV_point, &way, &data.GOID_position);
+    CadFixedToDWord(data.GOID_width) = curveP->CCV_radius * 2;
+    CadFixedToDWord(data.GOID_height) = curveP->CCV_radius * 2;
+    if (curveP->CCV_length == CAD_FULL_TURN) {
+        return CadDrawStartObject((ClassStruct *) &EllipseClass, &data,
+                                  isDefault);
+    }
+    objO = CadDrawStartObject((ClassStruct *) &ArcClass, &data,
+                              isDefault);
+    angle = curveP->CCV_start;
+    @call objO::MSG_ARC_SET_START_ANGLE(
+        CadMulDiv(angle, MakeWWFixed(1), CAD_DEGREE));
+    angle += curveP->CCV_length;
+    if (angle >= CAD_FULL_TURN) {
+        angle -= CAD_FULL_TURN;
+    }
+    @call objO::MSG_ARC_SET_END_ANGLE(
+        CadMulDiv(angle, MakeWWFixed(1), CAD_DEGREE));
+    @call objO::MSG_ARC_SET_ARC_CLOSE_TYPE(ACT_OPEN);
+    return objO;
+}
+
+/***********************************************************************
+ *              CadDrawCurve
+ ***********************************************************************
+ * SYNOPSIS:    Draw a line, a circle or an arc.
+ * PARAMETERS:  see cadtool.goh
+ * RETURN:      object
+ ***********************************************************************/
+optr _pascal
+CadDrawCurve(CadCurve *curveP, optr likeO)
+{
+    optr objO = CadDrawMakeCurve(curveP, TRUE);
+
+    DrawAddObject(objO, likeO);
+    return objO;
+}
+
+/***********************************************************************
+ *              CadDrawArrow
+ ***********************************************************************
+ * SYNOPSIS:    Draw a line with arrowheads.
+ * PARAMETERS:  see cadtool.goh
+ * RETURN:      object
+ ***********************************************************************/
+optr _pascal
+CadDrawArrow(PointDWFixed *startP, PointDWFixed *endP, Boolean both)
+{
+    CadCurve line;
+    word length;
+    optr objO;
+
+    length = @call CadDimArrowSizeValue::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    CadCurveSetLine(&line, startP, endP);
+    objO = CadDrawMakeCurve(&line, TRUE);
+    @call objO::MSG_GO_SET_ARROWHEAD_LENGTH(length);
+    @call objO::MSG_GO_SET_ARROWHEAD_ANGLE(CAD_ARROW_ANGLE);
+    if (@call CadDimArrowList::MSG_GEN_ITEM_GROUP_GET_SELECTION() !=
+        CAD_ARROW_OPEN) {
+        @call objO::MSG_GO_SET_ARROWHEAD_FILLED(TRUE, FALSE);
+    }
+    @call objO::MSG_GO_SET_ARROWHEAD_ON_END(TRUE);
+    if (both) {
+        @call objO::MSG_GO_SET_ARROWHEAD_ON_START(TRUE);
+    }
+    DrawAddObject(objO, NullOptr);
+    return objO;
+}
+
+/***********************************************************************
+ *              DrawMakeText
+ ***********************************************************************
+ * SYNOPSIS:    Make a text object that is not in the drawing yet.
+ * PARAMETERS:  textP - text, one line
+ *              size - height of a capital letter, WWFixed, or 0 for the
+ *                     current font size
+ *              widthP, heightP - result, size of the text, WWFixed
+ *              factorP - result, scale factor for the object, WWFixed
+ * RETURN:      object, for DrawPlaceText
+ ***********************************************************************/
+static optr _pascal
+DrawMakeText(TCHAR *textP, sdword size, sdword *widthP, sdword *heightP,
+             sdword *factorP)
+{
+    GrObjInitializeData data;
+    WWFixed pointSize;
+    sdword points;
+    word width;
+    word height;
+    optr objO;
+    optr textO;
+
+    memset(&data, 0, sizeof(data));
+    CadFixedToDWord(data.GOID_width) = MakeWWFixed(300);
+    CadFixedToDWord(data.GOID_height) = MakeWWFixed(30);
+    objO = CadDrawStartObject((ClassStruct *) &MultTextGuardianClass, &data,
+                              TRUE);
+    textO = @call objO::MSG_GOVG_GET_VIS_WARD_OD();
+    @call textO::MSG_VIS_TEXT_REPLACE_ALL_PTR(textP, 0);
+    *factorP = MakeWWFixed(1);
+    if (size) {
+        /* Whole font sizes, the object is scaled for the rest */
+        size = CadMulDiv(size, 100, CAD_CAPITAL_HEIGHT);
+        points = (size + 0x8000) >> 16;
+        points = max(points, MIN_POINT_SIZE);
+        points = min(points, MAX_POINT_SIZE);
+        CadFixedToDWord(pointSize) = points << 16;
+        @call textO::MSG_VIS_TEXT_SET_POINT_SIZE(pointSize,
+                                                 TEXT_ADDRESS_PAST_END, 0);
+        *factorP = size / points;
+    }
+    width = @call textO::MSG_VIS_TEXT_GET_ONE_LINE_WIDTH(strlen(textP)) +
+            TEXT_MARGIN;
+    height = @call textO::MSG_VIS_TEXT_CALC_HEIGHT(width, FALSE);
+    *widthP = (sdword) width << 16;
+    *heightP = (sdword) height << 16;
+    return objO;
+}
+
+/***********************************************************************
+ *              DrawPlaceText
+ ***********************************************************************
+ * SYNOPSIS:    Set the position of a text object.
+ * PARAMETERS:  objO, width, height, factor - see DrawMakeText
+ *              centerP - center
+ *              unitP - direction of the text
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DrawPlaceText(optr objO, sdword width, sdword height, sdword factor,
+              PointDWFixed *centerP, CadVector *unitP)
+{
+    BasicInit init;
+    sdword x = CadMulDiv(unitP->CV_x, factor, CAD_UNIT_ONE);
+    sdword y = CadMulDiv(unitP->CV_y, factor, CAD_UNIT_ONE);
+
+    init.BI_center = *centerP;
+    CadFixedToDWord(init.BI_width) = width;
+    CadFixedToDWord(init.BI_height) = height;
+    CadFixedToDWord(init.BI_transform.GTM_e11) = x;
+    CadFixedToDWord(init.BI_transform.GTM_e12) = y;
+    CadFixedToDWord(init.BI_transform.GTM_e21) = -y;
+    CadFixedToDWord(init.BI_transform.GTM_e22) = x;
+    @call objO::MSG_GO_INIT_BASIC_DATA(&init);
+    @call objO::MSG_GOVG_VIS_BOUNDS_SETUP();
+}
+
+/***********************************************************************
+ *              CadDrawMakeText
+ ***********************************************************************
+ * SYNOPSIS:    Make a text with a height and an alignment. It is not in the
+ *              drawing yet.
+ * PARAMETERS:  see cadtool.goh
+ * RETURN:      object
+ ***********************************************************************/
+optr _pascal
+CadDrawMakeText(TCHAR *textP, sdword size, PointDWFixed *pointP,
+                CadVector *unitP, word across, word along)
+{
+    PointDWFixed center;
+    CadVector up;
+    sdword width;
+    sdword height;
+    sdword factor;
+    sdword distance;
+    VisTextCharAttrDiffs diffs;
+    VisTextCharAttr attr;
+    optr objO = DrawMakeText(textP, size, &width, &height, &factor);
+    optr textO;
+
+    if (!size) {
+        textO = @call objO::MSG_GOVG_GET_VIS_WARD_OD();
+        @call textO::MSG_VIS_TEXT_GET_CHAR_ATTR(0, &diffs, &attr, 0, 0);
+        size = ((sdword) attr.VTCA_pointSize.WBF_int << 16) |
+               ((word) attr.VTCA_pointSize.WBF_frac << 8);
+        size = CadMulDiv(size, CAD_CAPITAL_HEIGHT, 100);
+    }
+
+    /* From the point to the center of the object. The text is at the left side
+     * of the object, and the margin is at the right side. */
+    distance = width / 2;
+    if (across) {
+        distance = MakeWWFixed(TEXT_MARGIN) / 2;
+        if (across == 2) {
+            distance = MakeWWFixed(TEXT_MARGIN) - width / 2;
+        }
+    }
+    CadGeomGoAlong(pointP, unitP,
+                   CadMulDiv(distance, factor, MakeWWFixed(1)), &center);
+    up.CV_x = unitP->CV_y;
+    up.CV_y = -unitP->CV_x;
+    distance = CadMulDiv(height, factor, MakeWWFixed(2));
+    if (along != 1) {
+        /* The base line is above the bottom of the object */
+        distance -= CadMulDiv(size, CAD_DESCENT, CAD_CAPITAL_HEIGHT);
+    }
+    if (along >= 2) {
+        distance -= (along == 2) ? size / 2 : size;
+    }
+    CadGeomGoAlong(&center, &up, distance, &center);
+    DrawPlaceText(objO, width, height, factor, &center, unitP);
+    return objO;
+}
+
+/***********************************************************************
+ *              CadDrawText
+ ***********************************************************************
+ * SYNOPSIS:    Draw a text at a line, with the current font and size.
+ * PARAMETERS:  see cadtool.goh
+ * RETURN:      object
+ ***********************************************************************/
+optr _pascal
+CadDrawText(TCHAR *textP, PointDWFixed *pointP, CadVector *unitP,
+            Boolean horizontal)
+{
+    PointDWFixed center;
+    CadVector unit = *unitP;
+    CadVector up;
+    sdword width;
+    sdword height;
+    sdword factor;
+    sdword distance;
+    optr objO;
+
+    /* Nobody wants to read from the top or from the left side */
+    if (unit.CV_x < -CAD_UNIT_ONE / 1000 ||
+        (unit.CV_x < CAD_UNIT_ONE / 1000 && unit.CV_y > 0)) {
+        unit.CV_x = -unit.CV_x;
+        unit.CV_y = -unit.CV_y;
+    }
+
+    /* The text is above the line */
+    objO = DrawMakeText(textP, 0, &width, &height, &factor);
+    up.CV_x = unit.CV_y;
+    up.CV_y = -unit.CV_x;
+    distance = height / 2;
+    if (horizontal) {
+        /* The corner of the text must not touch the line */
+        distance = CadMulDiv(CadAbs(up.CV_x), width / 2, CAD_UNIT_ONE) +
+                   CadMulDiv(CadAbs(up.CV_y), height / 2, CAD_UNIT_ONE);
+        unit.CV_x = CAD_UNIT_ONE;
+        unit.CV_y = 0;
+    }
+    CadGeomGoAlong(pointP, &up, MakeWWFixed(TEXT_GAP) + distance, &center);
+    DrawPlaceText(objO, width, height, factor, &center, &unit);
+    DrawAddObject(objO, NullOptr);
+    return objO;
+}
+
+/***********************************************************************
+ *              CadDrawInsertText
+ ***********************************************************************
+ * SYNOPSIS:    Draw the text of the dialog Insert Text.
+ * PARAMETERS:  pointP - position on the base line
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadDrawInsertText(PointDWFixed *pointP)
+{
+    TCHAR text[CAD_TEXT_LENGTH];
+    CadVector unit;
+    sdword angle;
+    word place;
+    optr objO;
+
+    if (!@call CadTextField::MSG_VIS_TEXT_GET_TEXT_SIZE()) {
+        CadToolShowMessage(@TextEmptyError);
+        return;
+    }
+    @call CadTextField::MSG_VIS_TEXT_GET_ALL_PTR(text);
+    place = @call CadTextPlaceList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    angle = @call CadTextAngleValue::MSG_GEN_VALUE_GET_VALUE();
+    angle = CadMulDiv(angle, CAD_DEGREE, MakeWWFixed(1)) % CAD_FULL_TURN;
+    CadPointGetDirection(angle, &unit);
+
+    CadToolStartChange(CTC_TEXT);
+    objO = CadDrawMakeText(text, 0, pointP, &unit, place, 0);
+    DrawAddObject(objO, NullOptr);
+    CadToolEndChange();
+    @call global.body::MSG_GB_ADD_GROBJ_TO_SELECTION_LIST(objO, HUM_NOW);
+}
+
+/***********************************************************************
+ *              CadDrawGroup
+ ***********************************************************************
+ * SYNOPSIS:    Make a group of new objects.
+ * PARAMETERS:  objectsP - objects, count - number of objects
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadDrawGroup(optr *objectsP, word count)
+{
+    /* The handles would flicker, thus HUM_MANUAL */
+    while (count--) {
+        @call global.body::MSG_GB_ADD_GROBJ_TO_SELECTION_LIST(objectsP[count],
+                                                              HUM_MANUAL);
+    }
+    @call global.body::MSG_GB_GROUP_SELECTED_GROBJS();
+}
+
+/***********************************************************************
+ *              CadDrawMakeGroup
+ ***********************************************************************
+ * SYNOPSIS:    Make a group of objects that are not in the drawing. The same
+ *              steps as MSG_GB_GROUP_SELECTED_GROBJS, but that one needs the
+ *              parts in the body and in the selection, and removes them again.
+ * PARAMETERS:  objectsP - valid objects, count - number of objects
+ * RETURN:      group, for MSG_GB_ADD_GROBJ
+ ***********************************************************************/
+optr _pascal
+CadDrawMakeGroup(optr *objectsP, word count)
+{
+    optr groupO;
+
+    @call process::MSG_GEN_PROCESS_UNDO_IGNORE_ACTIONS(FALSE);
+    groupO = @call global.body::MSG_GB_INSTANTIATE_GROBJ(
+        (ClassStruct *) &GroupClass);
+    @call groupO::MSG_GROUP_INITIALIZE();
+
+    /* From the last to the first: to add a part as the first one is faster */
+    while (count--) {
+        @call groupO::MSG_GROUP_ADD_GROBJ(objectsP[count],
+                                          GAGOF_FIRST | GAGOF_RELATIVE);
+    }
+    @call groupO::MSG_GROUP_EXPAND();
+    @call process::MSG_GEN_PROCESS_UNDO_ACCEPT_ACTIONS();
+    @call groupO::MSG_GO_NOTIFY_GROBJ_VALID();
+    return groupO;
+}
+
+/***********************************************************************
+ *              CadDrawGetArc
+ ***********************************************************************
+ * SYNOPSIS:    Get the arc through three points.
+ * PARAMETERS:  pointsP - start, a point of the arc, end
+ *              arcP - result
+ * RETURN:      FALSE if the points are on a line
+ ***********************************************************************/
+Boolean _pascal
+CadDrawGetArc(PointDWFixed *pointsP, CadCurve *arcP)
+{
+    PointDWFixed middles[2];
+    PointDWFixed center;
+    CadVector units[2];
+    CadVector way;
+    sdword distance;
+    sdword angles[3];
+    sdword turn;
+    word i;
+
+    /* The center has the same distance from all points */
+    for (i = 0; i < 2; i++) {
+        CadGeomGetVector(&pointsP[i], &pointsP[i + 1], &way);
+        distance = CadGeomGetUnit(&way, &units[i]);
+        CadGeomGoAlong(&pointsP[i], &units[i], distance / 2, &middles[i]);
+        distance = units[i].CV_x;
+        units[i].CV_x = units[i].CV_y;
+        units[i].CV_y = -distance;
+    }
+    if (!CadGeomIntersect(&middles[0], &units[0], &middles[1], &units[1],
+                          &distance)) {
+        return FALSE;
+    }
+    CadGeomGoAlong(&middles[0], &units[0], distance, &center);
+    CadGeomGetVector(&center, &pointsP[0], &way);
+    if (CadGeomGetLength(&way) > DRAW_MAX_RADIUS) {
+        return FALSE;                   /* nearly a line */
+    }
+    for (i = 0; i < 3; i++) {
+        CadGeomGetVector(&center, &pointsP[i], &way);
+        angles[i] = CadGeomGetAngle(&way);
+    }
+
+    turn = angles[2] - angles[0];
+    if (turn < 0) {
+        turn += CAD_FULL_TURN;
+    }
+    CadCurveSetCircle(arcP, &center, CadGeomGetLength(&way), angles[0], turn);
+    if (CadCurveGetPosition(arcP, &pointsP[1]) > turn) {
+        arcP->CCV_start = angles[2];
+        arcP->CCV_length = CAD_FULL_TURN - turn;
+    }
+    return TRUE;
+}
+
+/***********************************************************************
+ *              DrawGetPolygon
+ ***********************************************************************
+ * SYNOPSIS:    Get the circle through the corners of a regular polygon.
+ * PARAMETERS:  dataP - state of the command. CTC_POLYGON: center, and a corner
+ *                      or the center of a side. CTC_POLYGON_SIDE: both ends of
+ *                      a side, the polygon is at the left of it.
+ *              circleP - result, its start is a corner
+ * RETURN:      number of sides
+ ***********************************************************************/
+static word _pascal
+DrawGetPolygon(CadToolData *dataP, CadCurve *circleP)
+{
+    PointDWFixed *pointsP = dataP->CTD_points;
+    PointDWFixed center = pointsP[0];
+    word count = @call CadSidesValue::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    sdword half = CAD_FULL_TURN / 2 / count;
+    sdword radius;
+    sdword start;
+    CadVector way;
+    CadVector unit;
+    CadVector turn;                     /* cosine and -sine of half */
+
+    CadPointGetDirection(half, &turn);
+    CadGeomGetVector(&pointsP[0], &pointsP[1], &way);
+    radius = CadGeomGetUnit(&way, &unit);
+    start = CadGeomGetAngle(&way);
+    if (dataP->CTD_command == CTC_POLYGON_SIDE) {
+        CadGeomGoAlong(&pointsP[0], &unit, radius / 2, &center);
+        way.CV_x = unit.CV_y;
+        way.CV_y = -unit.CV_x;
+        CadGeomGoAlong(&center, &way,
+                       CadMulDiv(radius / 2, turn.CV_x, -turn.CV_y), &center);
+        radius = CadMulDiv(radius / 2, CAD_UNIT_ONE, -turn.CV_y);
+        CadGeomGetVector(&center, &pointsP[0], &way);
+        start = CadGeomGetAngle(&way);
+    } else if (@call CadPolygonList::MSG_GEN_ITEM_GROUP_GET_SELECTION() ==
+               CAD_POLYGON_SIDES) {
+        radius = CadMulDiv(radius, CAD_UNIT_ONE, turn.CV_x);
+        start += half;
+        if (start >= CAD_FULL_TURN) {
+            start -= CAD_FULL_TURN;
+        }
+    }
+    CadCurveSetCircle(circleP, &center, radius, start, CAD_FULL_TURN);
+    return count;
+}
+
+/***********************************************************************
+ *              DrawPolygon
+ ***********************************************************************
+ * SYNOPSIS:    Draw a regular polygon as a group of lines.
+ * PARAMETERS:  dataP - see DrawGetPolygon
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DrawPolygon(CadToolData *dataP)
+{
+    optr objects[CAD_MAX_SIDES];
+    PointDWFixed first;
+    PointDWFixed second;
+    CadCurve circle;
+    CadCurve side;
+    word count = DrawGetPolygon(dataP, &circle);
+    word i;
+
+    CadCurveGetPoint(&circle, 0, &first);
+    for (i = 0; i < count; i++) {
+        /* The end of the last side is exactly the start of the first */
+        CadCurveGetPoint(&circle, (i + 1 == count) ? 0 :
+                         CadMulDiv(CAD_FULL_TURN, i + 1, count), &second);
+        CadCurveSetLine(&side, &first, &second);
+        objects[i] = CadDrawCurve(&side, NullOptr);
+        first = second;
+    }
+    CadDrawGroup(objects, count);
+}
+
+/***********************************************************************
+ *              DrawPolygonOutline
+ ***********************************************************************
+ * SYNOPSIS:    Draw the outline of a polygon for the rubber band.
+ * PARAMETERS:  gstateH - gstate with the attributes of the band
+ *              dataP - see DrawGetPolygon
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DrawPolygonOutline(GStateHandle gstateH, CadToolData *dataP)
+{
+    Point corners[CAD_MAX_SIDES];
+    PointDWFixed point;
+    CadCurve circle;
+    CadVector way;
+    word count = DrawGetPolygon(dataP, &circle);
+    word i;
+
+    for (i = 0; i < count; i++) {
+        CadCurveGetPoint(&circle, CadMulDiv(CAD_FULL_TURN, i, count), &point);
+        CadGeomGetVector(&circle.CCV_point, &point, &way);
+        corners[i].P_x = (sword) (way.CV_x >> 16);
+        corners[i].P_y = (sword) (way.CV_y >> 16);
+    }
+    GrSaveState(gstateH);
+    GrApplyTranslationDWord(gstateH, circle.CCV_point.PDF_x.DWF_int,
+                            circle.CCV_point.PDF_y.DWF_int);
+    GrDrawPolygon(gstateH, corners, count);
+    GrRestoreState(gstateH);
+}
+
+/***********************************************************************
+ *              DrawGetCurve
+ ***********************************************************************
+ * SYNOPSIS:    Get the circle or the arc of a command.
+ * PARAMETERS:  dataP - state of the command, with all points
+ *              curveP - result
+ * RETURN:      FALSE if it is not possible with these points
+ ***********************************************************************/
+static Boolean _pascal
+DrawGetCurve(CadToolData *dataP, CadCurve *curveP)
+{
+    PointDWFixed *pointsP = dataP->CTD_points;
+    PointDWFixed center = pointsP[0];
+    CadVector way;
+    CadVector unit;
+    sdword radius;
+    sdword turn;
+
+    CadGeomGetVector(&pointsP[0], &pointsP[1], &way);
+    switch (dataP->CTD_command) {
+        case CTC_ARC:
+            return CadDrawGetArc(pointsP, curveP);
+
+        case CTC_CIRCLE_THREE:
+            if (!CadDrawGetArc(pointsP, curveP)) {
+                return FALSE;
+            }
+            curveP->CCV_start = 0;
+            curveP->CCV_length = CAD_FULL_TURN;
+            return TRUE;
+
+        case CTC_ARC_CENTER:
+            /* The last point gives only the angle */
+            radius = CadGeomGetLength(&way);
+            CadCurveSetCircle(curveP, &center, radius, CadGeomGetAngle(&way),
+                              CAD_FULL_TURN);
+            turn = CadCurveGetPosition(curveP, &pointsP[2]);
+            curveP->CCV_length = turn;
+            return turn > 0;
+
+        case CTC_CIRCLE_TWO:
+            radius = CadGeomGetUnit(&way, &unit) / 2;
+            CadGeomGoAlong(&pointsP[0], &unit, radius, &center);
+            break;
+
+        default:
+            radius = CadGeomGetLength(&way);
+    }
+    CadCurveSetCircle(curveP, &center, radius, 0, CAD_FULL_TURN);
+    return TRUE;
+}
+
+/***********************************************************************
+ *              DrawGetEllipse
+ ***********************************************************************
+ * SYNOPSIS:    Get the axes of an ellipse.
+ * PARAMETERS:  pointsP - center, end of the first axis, and a point with the
+ *                        distance of the other axis from the first
+ *              unitP - result, direction of the first axis
+ *              halfP - result, half of the width and of the height
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DrawGetEllipse(PointDWFixed *pointsP, CadVector *unitP, CadVector *halfP)
+{
+    CadVector way;
+
+    CadGeomGetVector(&pointsP[0], &pointsP[1], &way);
+    halfP->CV_x = CadGeomGetUnit(&way, unitP);
+    CadGeomGetVector(&pointsP[0], &pointsP[2], &way);
+    halfP->CV_y = CadGeomGetCross(&way, unitP);
+    halfP->CV_y = CadAbs(halfP->CV_y);
+}
+
+/***********************************************************************
+ *              DrawEllipse
+ ***********************************************************************
+ * SYNOPSIS:    Draw an ellipse in any direction.
+ * PARAMETERS:  centerP - center
+ *              unitP, halfP - see DrawGetEllipse
+ * RETURN:      object
+ ***********************************************************************/
+static optr _pascal
+DrawEllipse(PointDWFixed *centerP, CadVector *unitP, CadVector *halfP)
+{
+    GrObjInitializeData data;
+    BasicInit init;
+    sdword x = CadMulDiv(unitP->CV_x, MakeWWFixed(1), CAD_UNIT_ONE);
+    sdword y = CadMulDiv(unitP->CV_y, MakeWWFixed(1), CAD_UNIT_ONE);
+    optr objO;
+
+    data.GOID_position = *centerP;
+    CadFixedToDWord(data.GOID_width) = halfP->CV_x * 2;
+    CadFixedToDWord(data.GOID_height) = halfP->CV_y * 2;
+    objO = CadDrawStartObject((ClassStruct *) &EllipseClass, &data, TRUE);
+
+    /* This has a direction, MSG_GO_INITIALIZE does not */
+    init.BI_center = *centerP;
+    init.BI_width = data.GOID_width;
+    init.BI_height = data.GOID_height;
+    CadFixedToDWord(init.BI_transform.GTM_e11) = x;
+    CadFixedToDWord(init.BI_transform.GTM_e12) = y;
+    CadFixedToDWord(init.BI_transform.GTM_e21) = -y;
+    CadFixedToDWord(init.BI_transform.GTM_e22) = x;
+    @call objO::MSG_GO_INIT_BASIC_DATA(&init);
+    DrawAddObject(objO, NullOptr);
+    return objO;
+}
+
+/***********************************************************************
+ *              CadDrawOutline
+ ***********************************************************************
+ * SYNOPSIS:    Draw the outline of the new object for the rubber band.
+ * PARAMETERS:  gstateH - gstate with the attributes of the band
+ *              dataP - state of the command
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadDrawOutline(GStateHandle gstateH, CadToolData *dataP)
+{
+    CadToolData data = *dataP;
+    CadCommandInfo info;
+    ThreePointArcParams arc;
+    PointWWFixed *pointP = &arc.TPAP_point1;
+    PointDWFixed *centerP = &data.CTD_points[0];
+    PointDWFixed point;
+    CadCurve curve;
+    CadVector unit;
+    CadVector half;
+    word i;
+
+    CadToolGetInfo(data.CTD_command, &info);
+    data.CTD_points[data.CTD_count++] = data.CTD_end;
+    if (data.CTD_count < info.CCI_points) {
+        return;
+    }
+    if (data.CTD_command == CTC_POLYGON ||
+        data.CTD_command == CTC_POLYGON_SIDE) {
+        DrawPolygonOutline(gstateH, &data);
+        return;
+    }
+    if (data.CTD_command == CTC_ELLIPSE) {
+        DrawGetEllipse(data.CTD_points, &unit, &half);
+    } else {
+        if (!DrawGetCurve(&data, &curve)) {
+            return;
+        }
+        centerP = &curve.CCV_point;
+        half.CV_x = half.CV_y = curve.CCV_radius;
+    }
+
+    GrSaveState(gstateH);
+    GrApplyTranslationDWord(gstateH, centerP->PDF_x.DWF_int,
+                            centerP->PDF_y.DWF_int);
+    if (data.CTD_command == CTC_ELLIPSE) {
+        GrApplyRotation(gstateH, CadMulDiv(CadGeomGetAngle(&unit),
+                                           MakeWWFixed(1), CAD_DEGREE));
+    }
+    if (data.CTD_command == CTC_ARC || data.CTD_command == CTC_ARC_CENTER) {
+        arc.TPAP_close = ACT_OPEN;
+        for (i = 0; i < 3; i++) {
+            CadCurveGetPoint(&curve, curve.CCV_length / 2 * i, &point);
+            CadGeomGetVector(centerP, &point, &half);
+            CadFixedToDWord(pointP->PF_x) = half.CV_x;
+            CadFixedToDWord(pointP->PF_y) = half.CV_y;
+            pointP++;
+        }
+        GrDrawArc3Point(gstateH, &arc);
+    } else {
+        GrDrawEllipse(gstateH, (sword) (-half.CV_x >> 16),
+                      (sword) (-half.CV_y >> 16), (sword) (half.CV_x >> 16),
+                      (sword) (half.CV_y >> 16));
+    }
+    GrRestoreState(gstateH);
+}
+
+/***********************************************************************
+ *              CadDrawComplete
+ ***********************************************************************
+ * SYNOPSIS:    All points are known. Draw the object.
+ * PARAMETERS:  dataP - state of the command
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadDrawComplete(CadToolData *dataP)
+{
+    PointDWFixed *pointsP = dataP->CTD_points;
+    GrObjInitializeData data;
+    CadCurve curve;
+    CadVector way;
+    CadVector unit;
+    CadVector half;
+    optr objO = NullOptr;
+
+    CadGeomGetVector(&pointsP[0], &pointsP[1], &way);
+    if (dataP->CTD_command == CTC_RECTANGLE && (!way.CV_x || !way.CV_y)) {
+        return;
+    }
+    if (dataP->CTD_command == CTC_ELLIPSE) {
+        DrawGetEllipse(pointsP, &unit, &half);
+        if (!half.CV_y) {
+            return;
+        }
+    } else if (!DrawGetCurve(dataP, &curve)) {
+        CadToolShowMessage(@ArcPointsError);
+        return;
+    }
+
+    CadToolStartChange(dataP->CTD_command);
+    switch (dataP->CTD_command) {
+        case CTC_RECTANGLE:
+            data.GOID_position = pointsP[0];
+            if (way.CV_x < 0) {
+                data.GOID_position.PDF_x = pointsP[1].PDF_x;
+            }
+            if (way.CV_y < 0) {
+                data.GOID_position.PDF_y = pointsP[1].PDF_y;
+            }
+            CadFixedToDWord(data.GOID_width) = CadAbs(way.CV_x);
+            CadFixedToDWord(data.GOID_height) = CadAbs(way.CV_y);
+            objO = CadDrawStartObject((ClassStruct *) &RectClass, &data,
+                                      TRUE);
+            DrawAddObject(objO, NullOptr);
+            break;
+
+        case CTC_ELLIPSE:
+            objO = DrawEllipse(&pointsP[0], &unit, &half);
+            break;
+
+        case CTC_POLYGON:
+        case CTC_POLYGON_SIDE:
+            DrawPolygon(dataP);
+            break;
+
+        case CTC_LINE:
+        case CTC_LINES:
+            CadCurveSetLine(&curve, &pointsP[0], &pointsP[1]);
+            /* fall through */
+        default:
+            objO = CadDrawCurve(&curve, NullOptr);
+    }
+    CadToolEndChange();
+    if (objO) {
+        @call global.body::MSG_GB_ADD_GROBJ_TO_SELECTION_LIST(objO, HUM_NOW);
+    }
+}

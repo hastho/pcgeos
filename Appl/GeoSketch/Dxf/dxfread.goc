@@ -1,0 +1,479 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Dxf/dxfread.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      See dxfread.goh.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+
+/* A line type with this text in its name has this style. The first one that
+ * matches is used. */
+typedef struct {
+    char    DLN_name[9];
+    byte    DLN_style;
+} DxfLineName;
+
+static const DxfLineName _far dxfLineNames[] = {
+    { "DIVIDE", LS_DASHDDOT }, { "PHANTOM", LS_DASHDDOT },
+    { "ISO05", LS_DASHDDOT }, { "ISO12", LS_DASHDDOT },
+    { "DASHDOT", LS_DASHDOT }, { "CENTER", LS_DASHDOT },
+    { "BORDER", LS_DASHDOT }, { "ISO04", LS_DASHDOT },
+    { "ISO08", LS_DASHDOT }, { "ISO10", LS_DASHDOT },
+    { "DASH", LS_DASHED }, { "HIDDEN", LS_DASHED },
+    { "ISO02", LS_DASHED }, { "ISO03", LS_DASHED },
+    { "DOT", LS_DOTTED }, { "ISO07", LS_DOTTED }
+};
+
+#define ReadIsDigit(c)          ((c) >= '0' && (c) <= '9')
+
+/***********************************************************************
+ *              ReadUpper
+ ***********************************************************************
+ * SYNOPSIS:    Get a letter in upper case.
+ * PARAMETERS:  c - character
+ * RETURN:      character
+ ***********************************************************************/
+static char _pascal
+ReadUpper(char c)
+{
+    return (c >= 'a' && c <= 'z') ? c - ('a' - 'A') : c;
+}
+
+/***********************************************************************
+ *              DxfReadNumber
+ ***********************************************************************
+ * SYNOPSIS:    Read a number.
+ * PARAMETERS:  textP - number, for example -12.5 or 1.25E+01
+ *              decimals - decimals of the result
+ * RETURN:      number * 10^decimals
+ * STRATEGY:    The first 9 digits and a power of 10 are enough for 32 bits.
+ ***********************************************************************/
+sdword _pascal
+DxfReadNumber(const char *textP, word decimals)
+{
+    dword value = 0;
+    sword power = decimals;
+    sword exponent = 0;
+    Boolean negative;
+    Boolean isFraction = FALSE;
+    Boolean isNegativePower;
+
+    while (*textP == ' ' || *textP == '\t') {
+        textP++;
+    }
+    negative = (*textP == '-');
+    if (*textP == '-' || *textP == '+') {
+        textP++;
+    }
+    for (; ReadIsDigit(*textP) || (*textP == '.' && !isFraction); textP++) {
+        if (*textP == '.') {
+            isFraction = TRUE;
+        } else if (value < 100000000L) {
+            value = value * 10 + (*textP - '0');
+            power -= (isFraction != FALSE);
+        } else {
+            power += (isFraction == FALSE);
+        }
+    }
+    if (*textP == 'e' || *textP == 'E') {
+        textP++;
+        isNegativePower = (*textP == '-');
+        if (*textP == '-' || *textP == '+') {
+            textP++;
+        }
+        for (; ReadIsDigit(*textP) && exponent < 1000; textP++) {
+            exponent = exponent * 10 + (*textP - '0');
+        }
+        power += isNegativePower ? -exponent : exponent;
+    }
+
+    for (; power > 0 && value; power--) {
+        if (value > 0x7fffffffL / 10) {
+            value = 0x7fffffffL;
+            break;
+        }
+        value *= 10;
+    }
+    if (power < 0) {
+        /* Round only once, with the last digit that goes away */
+        for (; power < -1 && value; power++) {
+            value /= 10;
+        }
+        value = (value + 5) / 10;
+    }
+    return negative ? -(sdword) value : (sdword) value;
+}
+
+/***********************************************************************
+ *              DxfGetHash
+ ***********************************************************************
+ * SYNOPSIS:    Get a number for a name. Names can have 255 characters, thus
+ *              the tables have only these numbers.
+ * PARAMETERS:  nameP - name of a layer or a block
+ * RETURN:      number
+ ***********************************************************************/
+dword _pascal
+DxfGetHash(const char *nameP)
+{
+    dword hash = 5381;
+
+    for (; *nameP; nameP++) {
+        hash = ((hash << 5) + hash) ^ (byte) ReadUpper(*nameP);
+    }
+    return hash;
+}
+
+/***********************************************************************
+ *              DxfFindLineStyle
+ ***********************************************************************
+ * SYNOPSIS:    Get the line style for the name of a line type.
+ * PARAMETERS:  nameP - name, for example DASHED2
+ * RETURN:      LineStyle
+ ***********************************************************************/
+word _pascal
+DxfFindLineStyle(const char *nameP)
+{
+    const char *partP;
+    word i;
+    word j;
+
+    for (i = 0; i < sizeof(dxfLineNames) / sizeof(DxfLineName); i++) {
+        for (partP = nameP; *partP; partP++) {
+            for (j = 0; dxfLineNames[i].DLN_name[j] &&
+                 ReadUpper(partP[j]) == dxfLineNames[i].DLN_name[j]; j++) {
+                ;
+            }
+            if (!dxfLineNames[i].DLN_name[j]) {
+                return dxfLineNames[i].DLN_style;
+            }
+        }
+    }
+    return LS_SOLID;
+}
+
+/***********************************************************************
+ *              DxfFixAngle
+ ***********************************************************************
+ * SYNOPSIS:    Put an angle between 0 and 3599999.
+ * PARAMETERS:  angle - 1/10000 degree
+ * RETURN:      angle
+ ***********************************************************************/
+sdword _pascal
+DxfFixAngle(sdword angle)
+{
+    angle %= CAD_FULL_TURN;
+    return (angle < 0) ? angle + CAD_FULL_TURN : angle;
+}
+
+/***********************************************************************
+ *              DxfSetMatrix
+ ***********************************************************************
+ * SYNOPSIS:    Set a matrix that changes nothing.
+ * PARAMETERS:  matrixP - result
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+DxfSetMatrix(DxfMatrix *matrixP)
+{
+    matrixP->DM_e11 = matrixP->DM_e22 = DXF_MATRIX_ONE;
+    matrixP->DM_e12 = matrixP->DM_e21 = 0;
+    matrixP->DM_x = matrixP->DM_y = 0;
+}
+
+/***********************************************************************
+ *              ReadAddProducts
+ ***********************************************************************
+ * SYNOPSIS:    Get (a * x + b * y) / divisor + c.
+ * PARAMETERS:  a, x, b, y, divisor, c
+ *              resultP - result
+ * RETURN:      FALSE if the result is too large
+ ***********************************************************************/
+static Boolean _pascal
+ReadAddProducts(sdword a, sdword x, sdword b, sdword y, sdword divisor,
+                sdword c, sdword *resultP)
+{
+    sdword first = CadMulDiv(a, x, divisor);
+    sdword second = CadMulDiv(b, y, divisor);
+
+    if (CadAbs(first) > DXF_LARGEST || CadAbs(second) > DXF_LARGEST ||
+        CadAbs(c) > DXF_LARGEST) {
+        return FALSE;
+    }
+    *resultP = first + second + c;
+    return CadAbs(*resultP) <= DXF_LARGEST;
+}
+
+/***********************************************************************
+ *              DxfMovePoint
+ ***********************************************************************
+ * SYNOPSIS:    Move a point with a matrix.
+ * PARAMETERS:  see dxfread.goh. resultP can be pointP.
+ * RETURN:      FALSE if it is too large
+ ***********************************************************************/
+Boolean _pascal
+DxfMovePoint(DxfMatrix *matrixP, CadVector *pointP, CadVector *resultP)
+{
+    CadVector point = *pointP;
+
+    return ReadAddProducts(matrixP->DM_e11, point.CV_x, matrixP->DM_e12,
+                           point.CV_y, DXF_MATRIX_ONE, matrixP->DM_x,
+                           &resultP->CV_x) &&
+           ReadAddProducts(matrixP->DM_e21, point.CV_x, matrixP->DM_e22,
+                           point.CV_y, DXF_MATRIX_ONE, matrixP->DM_y,
+                           &resultP->CV_y);
+}
+
+/***********************************************************************
+ *              DxfAddMatrix
+ ***********************************************************************
+ * SYNOPSIS:    Put a block into a matrix.
+ * PARAMETERS:  see dxfread.goh
+ * RETURN:      FALSE if it is too large
+ ***********************************************************************/
+Boolean _pascal
+DxfAddMatrix(DxfMatrix *matrixP, CadVector *baseP, CadVector *factorP,
+             sdword angle, CadVector *positionP)
+{
+    DxfMatrix block;
+    DxfMatrix result;
+    CadVector unit;
+    CadVector point;
+    sdword x;
+    sdword y;
+
+    CadPointGetDirection(DxfFixAngle(angle), &unit);
+    unit.CV_y = -unit.CV_y;             /* here Y goes up */
+    x = CadMulDiv(factorP->CV_x, DXF_MATRIX_ONE, DXF_FACTOR_ONE);
+    y = CadMulDiv(factorP->CV_y, DXF_MATRIX_ONE, DXF_FACTOR_ONE);
+    block.DM_e11 = CadMulDiv(unit.CV_x, x, CAD_UNIT_ONE);
+    block.DM_e12 = -CadMulDiv(unit.CV_y, y, CAD_UNIT_ONE);
+    block.DM_e21 = CadMulDiv(unit.CV_y, x, CAD_UNIT_ONE);
+    block.DM_e22 = CadMulDiv(unit.CV_x, y, CAD_UNIT_ONE);
+    block.DM_x = positionP->CV_x;
+    block.DM_y = positionP->CV_y;
+
+    point.CV_x = -baseP->CV_x;
+    point.CV_y = -baseP->CV_y;
+    if (!DxfMovePoint(&block, &point, &point) ||
+        !DxfMovePoint(matrixP, &point, &point)) {
+        return FALSE;
+    }
+    result.DM_x = point.CV_x;
+    result.DM_y = point.CV_y;
+    if (!ReadAddProducts(matrixP->DM_e11, block.DM_e11, matrixP->DM_e12,
+                         block.DM_e21, DXF_MATRIX_ONE, 0, &result.DM_e11) ||
+        !ReadAddProducts(matrixP->DM_e11, block.DM_e12, matrixP->DM_e12,
+                         block.DM_e22, DXF_MATRIX_ONE, 0, &result.DM_e12) ||
+        !ReadAddProducts(matrixP->DM_e21, block.DM_e11, matrixP->DM_e22,
+                         block.DM_e21, DXF_MATRIX_ONE, 0, &result.DM_e21) ||
+        !ReadAddProducts(matrixP->DM_e21, block.DM_e12, matrixP->DM_e22,
+                         block.DM_e22, DXF_MATRIX_ONE, 0, &result.DM_e22)) {
+        return FALSE;
+    }
+    *matrixP = result;
+    return TRUE;
+}
+
+/***********************************************************************
+ *              DxfGetScale
+ ***********************************************************************
+ * SYNOPSIS:    Get scale, turn and mirror of a matrix.
+ * PARAMETERS:  see dxfread.goh
+ * RETURN:      scale, or 0 if circles become ellipses
+ ***********************************************************************/
+sdword _pascal
+DxfGetScale(DxfMatrix *matrixP, sdword *angleP, Boolean *mirroredP)
+{
+    sdword sign;
+    sdword limit;
+    CadVector axis;
+
+    for (sign = 1; sign >= -1; sign -= 2) {
+        limit = ((CadAbs(matrixP->DM_e11) + CadAbs(matrixP->DM_e21)) >> 12) +
+                4;
+        axis.CV_x = matrixP->DM_e11 - sign * matrixP->DM_e22;
+        axis.CV_y = matrixP->DM_e21 + sign * matrixP->DM_e12;
+        if (CadAbs(axis.CV_x) <= limit && CadAbs(axis.CV_y) <= limit) {
+            axis.CV_x = matrixP->DM_e11;
+            axis.CV_y = -matrixP->DM_e21;   /* CadGeom: Y goes down */
+            *angleP = CadGeomGetAngle(&axis);
+            *mirroredP = (sign < 0);
+            return CadGeomGetLength(&axis);
+        }
+    }
+    return 0;
+}
+
+/***********************************************************************
+ *              DxfGetBulge
+ ***********************************************************************
+ * SYNOPSIS:    Get the point in the middle of an arc.
+ * PARAMETERS:  see dxfread.goh
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+DxfGetBulge(CadVector *startP, CadVector *endP, sdword bulge,
+            CadVector *middleP)
+{
+    sdword x = endP->CV_x - startP->CV_x;
+    sdword y = endP->CV_y - startP->CV_y;
+
+    /* A positive arc goes counterclockwise, thus it is on the right side */
+    middleP->CV_x = startP->CV_x + x / 2 +
+                    CadMulDiv(y, bulge, DXF_FACTOR_ONE * 2);
+    middleP->CV_y = startP->CV_y + y / 2 -
+                    CadMulDiv(x, bulge, DXF_FACTOR_ONE * 2);
+}
+
+/***********************************************************************
+ *              ReadHexadecimal
+ ***********************************************************************
+ * SYNOPSIS:    Read the four digits of \U+00B0.
+ * PARAMETERS:  textP - digits
+ * RETURN:      character, '_' if it is not in Latin 1, 0 if the digits are
+ *              wrong
+ ***********************************************************************/
+static byte _pascal
+ReadHexadecimal(const char *textP)
+{
+    word value = 0;
+    word i;
+    char c;
+
+    for (i = 0; i < 4; i++) {
+        c = ReadUpper(textP[i]);
+        if (ReadIsDigit(c)) {
+            value = (value << 4) + (c - '0');
+        } else if (c >= 'A' && c <= 'F') {
+            value = (value << 4) + (c - 'A' + 10);
+        } else {
+            return 0;
+        }
+    }
+    return (value < 0x100) ? (byte) value :
+           (value == 0x2205 || value == 0x2300) ? 0xd8 : '_';
+}
+
+/***********************************************************************
+ *              ReadGetPercent
+ ***********************************************************************
+ * SYNOPSIS:    Get the character of a code such as %%c.
+ * PARAMETERS:  textP - the characters after %%
+ *              usedP - result, number of characters
+ * RETURN:      character, or 0 if the code is only a format
+ ***********************************************************************/
+static byte _pascal
+ReadGetPercent(const char *textP, word *usedP)
+{
+    word value = 0;
+    word i;
+
+    *usedP = 1;
+    switch (ReadUpper(*textP)) {
+        case 'D': return 0xb0;
+        case 'P': return 0xb1;
+        case 'C': return 0xd8;
+        case '%': return '%';
+        case 'U':
+        case 'O':
+        case 'K': return 0;
+    }
+    for (i = 0; i < 3 && ReadIsDigit(textP[i]); i++) {
+        value = value * 10 + (textP[i] - '0');
+    }
+    *usedP = i;
+    return (value >= ' ' && value < 0x100) ? (byte) value : 0;
+}
+
+/***********************************************************************
+ *              ReadSkipFormat
+ ***********************************************************************
+ * SYNOPSIS:    Get the length of a format code of MTEXT, for example
+ *              \H2.5; or \L.
+ * PARAMETERS:  textP - the character after the backslash
+ * RETURN:      number of characters
+ ***********************************************************************/
+static word _pascal
+ReadSkipFormat(const char *textP)
+{
+    word i = 1;
+
+    switch (*textP) {
+        case 'L': case 'l': case 'O': case 'o': case 'K': case 'k':
+            break;
+        default:
+            while (textP[i - 1] && textP[i - 1] != ';') {
+                i++;
+            }
+            if (!textP[i - 1]) {
+                i--;
+            }
+    }
+    return i;
+}
+
+/***********************************************************************
+ *              DxfFixText
+ ***********************************************************************
+ * SYNOPSIS:    Replace the codes in a text.
+ * PARAMETERS:  see dxfread.goh
+ * RETURN:      void
+ * STRATEGY:    The result is never longer, thus it uses the same buffer.
+ ***********************************************************************/
+void _pascal
+DxfFixText(char *textP, Boolean utf8, Boolean multi)
+{
+    char *resultP = textP;
+    word used;
+    byte c;
+
+    while (*textP) {
+        c = *textP++;
+        if (utf8 && c >= 0xc0) {
+            /* 110000xx and one more byte are the characters 80 to FF */
+            used = (c < 0xc4);
+            c = used ? (byte) ((c << 6) | (*textP & 0x3f)) : '_';
+            while ((*textP & 0xc0) == 0x80) {
+                textP++;
+            }
+        } else if (c == '%' && *textP == '%') {
+            c = ReadGetPercent(textP + 1, &used);
+            textP += used + 1;
+        } else if (c == '\\' && textP[0] == 'U' && textP[1] == '+') {
+            c = ReadHexadecimal(textP + 2);
+            textP += c ? 6 : 2;
+        } else if (multi && (c == '{' || c == '}')) {
+            c = 0;
+        } else if (multi && c == '\\' && *textP) {
+            switch (*textP) {
+                case 'P':
+                    c = '\r';
+                    textP++;
+                    break;
+                case '~':
+                    c = ' ';
+                    textP++;
+                    break;
+                case '\\': case '{': case '}':
+                    c = *textP++;
+                    break;
+                default:
+                    textP += ReadSkipFormat(textP);
+                    c = 0;
+            }
+        } else if (c < ' ') {
+            c = ' ';
+        }
+        if (c) {
+            *resultP++ = c;
+        }
+    }
+    *resultP = 0;
+}

@@ -1,0 +1,274 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Tools/cadtool.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      The CAD tools. All of them are one class: a class uses memory in dgroup
+ *      all the time, a command does not. The data word of the tool item or
+ *      of MSG_GH_SET_CURRENT_TOOL is the command.
+ *
+ *      To add a command:
+ *      1. Add it to CadCommand and, in the same order, to CadCommandTable in
+ *         UI/strings.goc.
+ *      2. Write its function and call it in MSG_CAD_TOOL_COMPLETE.
+ *      3. Add a trigger to a menu, or a tool item.
+ *
+ ***********************************************************************/
+
+#ifndef _CADTOOL_GOH_
+#define _CADTOOL_GOH_
+
+/* ATTENTION: CadCommandTable has the same order */
+typedef enum {
+    /* Draw */
+    CTC_LINE, CTC_LINES, CTC_RECTANGLE, CTC_CIRCLE, CTC_ARC, CTC_POLYGON,
+    CTC_CIRCLE_TWO, CTC_CIRCLE_THREE, CTC_ARC_CENTER, CTC_ELLIPSE,
+    CTC_POLYGON_SIDE,
+    /* Change the selected objects */
+    CTC_MOVE, CTC_COPY, CTC_ROTATE, CTC_MIRROR, CTC_SCALE,
+    CTC_BOX_ARRAY, CTC_RING_ARRAY,
+    /* Commands for the objects that the user clicks */
+    CTC_SELECT, CTC_MATCH, CTC_TRIM, CTC_EXTEND, CTC_BREAK, CTC_FILLET, CTC_CHAMFER, CTC_OFFSET,
+    CTC_STRETCH,
+    /* Show sizes */
+    CTC_DISTANCE, CTC_ANGLE, CTC_AREA, CTC_POINT, CTC_PROPERTIES,
+    /* Draw dimensions */
+    CTC_DIM_HORIZONTAL, CTC_DIM_VERTICAL, CTC_DIM_ALIGNED, CTC_DIM_ANGLE,
+    CTC_DIM_RADIUS, CTC_DIM_DIAMETER, CTC_LEADER, CTC_CENTER_MARK,
+    /* Others */
+    CTC_PASTE, CTC_PART, CTC_TEXT, CTC_ZOOM_BOX, CTC_ORIGIN,
+
+    /* Not tools: MSG_CAD_PROCESS_START_COMMAND does these at once */
+    CTC_EXPLODE, CTC_MAKE_AREA, CTC_ZOOM_LAST, CTC_ZOOM_DRAWING, CTC_EXPORT_DXF,
+    CTC_IMPORT_DXF
+} CadCommand;
+
+typedef WordFlags CadCommandFlags;
+#define CADF_SELECTION           0x0001  /* needs selected objects */
+#define CADF_ORTHO               0x0002  /* the ortho switch has an effect */
+#define CADF_PICK_FIRST          0x0004  /* no snap: this point only ... */
+#define CADF_PICK_SECOND         0x0008  /* ... shows an object */
+#define CADF_WINDOW              0x0010  /* two points are a window */
+#define CADF_CIRCLE              0x0020  /* rubber band with a circle */
+#define CADF_CHAIN               0x0040  /* the last point starts the next */
+#define CADF_OUTLINE             0x0080  /* rubber band with the new object */
+/* A number without a second coordinate is ... If a command has CADF_LENGTH and
+ * CADF_ANGLE, only the last point has the angle. */
+#define CADF_LENGTH              0x0100  /* a length to the pointer */
+#define CADF_ANGLE               0x0200  /* a direction */
+#define CADF_FACTOR              0x0400  /* a scale factor */
+#define CADF_SIZE                0x0800  /* a setting, not a point */
+#define CADF_NUMBERS             0x0f00
+
+#define CTC_FIRST_NO_TOOL       CTC_EXPLODE
+
+#define CAD_TOOL_POINTS         4       /* largest number of points */
+
+typedef struct {
+    word            CCI_points;         /* the command needs so many */
+    CadCommandFlags CCI_flags;
+    optr            CCI_name;           /* for the user, also in Undo */
+    optr            CCI_prompts[CAD_TOOL_POINTS];
+} CadCommandInfo;
+
+/* Options of the ring array, in the dialog Array Settings */
+#define CAD_RING_TURN           0x0001  /* the copies also turn */
+
+/* State of a command */
+typedef struct {
+    CadCommand      CTD_command;
+    word            CTD_count;          /* number of points until now */
+    PointDWFixed    CTD_points[CAD_TOOL_POINTS];
+    PointDWFixed    CTD_end;            /* pointer, the next point */
+    RectDWord       CTD_frame;          /* of the selected objects */
+
+    /* Only CTC_AREA: sums of the corners until now. The points are the first
+     * and the last corner. See Tools/measure.goc. */
+    sdword          CTD_area;
+    sdword          CTD_length;
+} CadToolData;
+
+/* A click sets a point, and a rubber band goes to the pointer. Points also
+ * come from the numeric input. */
+@class CadToolClass, PointerClass;
+
+/* Use the next point. It does not snap any more. */
+@message void MSG_CAD_TOOL_USE_POINT(PointDWFixed *pointP = cx:dx);
+
+/* The kind of number that the tool can use now, one of CADF_NUMBERS or 0 */
+@message CadCommandFlags MSG_CAD_TOOL_GET_NUMBER_TYPE();
+
+/* Calculate the next point from a number and use it. CADF_LENGTH, CADF_SIZE and
+ * CADF_FACTOR: WWFixed, CADF_ANGLE: 1/10000 degree. FALSE: no direction yet. */
+@message Boolean MSG_CAD_TOOL_USE_NUMBER(sdword number = cx:dx);
+
+/* Stop and remove the rubber band */
+@message void MSG_CAD_TOOL_CANCEL();
+
+/* The user pressed Esc. Stop, or without a point remove the selection. */
+@message void MSG_CAD_TOOL_ESCAPE();
+
+/* Show the next step in the status line */
+@message void MSG_CAD_TOOL_SHOW_PROMPT();
+
+    @instance CadToolData   CTI_data = { 0 };
+
+    /* From a click to the button release: PointerClass selects objects */
+    @instance Boolean       CTI_selecting = FALSE;
+
+@endc
+
+/* Copy the description of a command */
+extern void _pascal CadToolGetInfo(CadCommand command, CadCommandInfo *infoP);
+
+/* Show a message */
+extern void _pascal CadToolShowMessage(optr textO);
+
+/* Stop the command of the current tool. Necessary before the body goes away or
+ * loses the target. */
+extern void _pascal CadToolCancelCurrent(void);
+
+/* Change a position to the point that a click uses now. toolO - current tool,
+ * global.toolOn must be TRUE. */
+extern void _pascal CadToolSnapPointer(optr toolO, PointDWFixed *pointP);
+
+/* Start and end a change of the drawing. This is one undo action. The end also
+ * removes the selection. */
+extern void _pascal CadToolStartChange(CadCommand command);
+extern void _pascal CadToolEndChange(void);
+
+/* Draw a line of a rubber band */
+extern void _pascal CadToolDrawLine(GStateHandle gstateH, PointDWFixed *startP,
+                                    PointDWFixed *endP);
+
+/* Tools/draw.goc: make objects. Only between CadToolStartChange and
+ * CadToolEndChange, except for CadDrawComplete. */
+#define CAD_MAX_SIDES           32      /* of a polygon */
+/* Identifiers in the dialog Polygon Settings: what is on the circle */
+#define CAD_POLYGON_CORNERS     0
+#define CAD_POLYGON_SIDES       1       /* the center of each side */
+
+#define CAD_ARROW_ANGLE         15      /* degrees */
+
+/* Identifiers in the dialog Dimension Settings */
+#define CAD_ARROW_FILLED        0
+#define CAD_ARROW_OPEN          1
+#define CAD_ARROW_SLASH         2       /* only for dimensions */
+#define CAD_DIM_HORIZONTAL_TEXT 0x0001
+#define CAD_DIM_SHOW_UNIT       0x0002
+
+extern void _pascal CadDrawComplete(CadToolData *dataP);
+
+/* Draw the outline of the new object, if there are enough points */
+extern void _pascal CadDrawOutline(GStateHandle gstateH, CadToolData *dataP);
+
+/* likeO - the new object gets the attributes and the layer of this one.
+ * NullOptr: current attributes. */
+extern optr _pascal CadDrawCurve(CadCurve *curveP, optr likeO);
+
+/* both - TRUE: also an arrowhead at the start. Size and shape are from the
+ * dialog Dimension Settings. */
+extern optr _pascal CadDrawArrow(PointDWFixed *startP, PointDWFixed *endP,
+                                 Boolean both);
+
+/* Draw a text above a point of a line. unitP is the direction of the line. The
+ * text turns by 180 degrees if it would be upside down.
+ * horizontal - TRUE: the text does not have the direction of the line */
+extern optr _pascal CadDrawText(TCHAR *textP, PointDWFixed *pointP,
+                                CadVector *unitP, Boolean horizontal);
+extern void _pascal CadDrawGroup(optr *objectsP, word count);
+
+/* Get the arc through three points. FALSE if they are on a line. */
+extern Boolean _pascal CadDrawGetArc(PointDWFixed *pointsP, CadCurve *arcP);
+
+/* For the import: make an object that is not in the drawing yet. The caller
+ * sends MSG_GEN_PROCESS_UNDO_ACCEPT_ACTIONS and adds it to the body.
+ * isDefault - FALSE: without attributes. The caller must set the area token and
+ *      the line token, and send MSG_GO_CALC_PARENT_DIMENSIONS. */
+extern optr _pascal CadDrawStartObject(ClassStruct *classP,
+                                       GrObjInitializeData *dataP,
+                                       Boolean isDefault);
+extern optr _pascal CadDrawMakeCurve(CadCurve *curveP, Boolean isDefault);
+
+/* The same for a group of objects that are not in the drawing yet */
+extern optr _pascal CadDrawMakeGroup(optr *objectsP, word count);
+
+/* Height of a capital letter and of a descender, 1/100 of the font size */
+#define CAD_CAPITAL_HEIGHT      70
+#define CAD_DESCENT             22
+
+/* size - height of a capital letter, or 0: current font size. across - 0 left, 1 center, 2 right.
+ * along - 0 base line, 1 bottom, 2 middle, 3 top of the letters */
+extern optr _pascal CadDrawMakeText(TCHAR *textP, sdword size,
+                                    PointDWFixed *pointP, CadVector *unitP,
+                                    word across, word along);
+
+/* Draw the text of the dialog Insert Text */
+#define CAD_TEXT_LENGTH         128     /* with the null */
+extern void _pascal CadDrawInsertText(PointDWFixed *pointP);
+
+/* Tools/modify.goc: change the selected objects */
+extern Boolean _pascal CadModifyGetFrame(RectDWord *frameP);
+extern void _pascal CadModifyDrawFrame(GStateHandle gstateH,
+                                       CadToolData *dataP);
+extern void _pascal CadModifyComplete(CadToolData *dataP);
+/* command - CTC_PASTE: from the clipboard, CTC_PART: from a scrapbook */
+extern void _pascal CadModifyPaste(CadCommand command, PointDWFixed *pointP);
+
+/* Get a copy of the selection list: a block with the optrs and their number.
+ * NullHandle: no selection or no memory. */
+extern MemHandle _pascal CadModifyGetSelection(word *countP);
+
+/* Tools/measure.goc: show sizes */
+extern void _pascal CadMeasureComplete(CadToolData *dataP);
+extern void _pascal CadMeasureAddCorner(CadToolData *dataP,
+                                        PointDWFixed *pointP);
+
+/* Write a real size. textP - CAD_NUMBER_LENGTH characters. length - WWFixed on
+ * the paper, angle - 1/10000 degree */
+extern void _pascal CadMeasureFormatLength(TCHAR *textP, sdword length);
+extern void _pascal CadMeasureFormatAngle(TCHAR *textP, sdword angle);
+
+/* Add a space and the name of the unit, 15 characters or less. Nothing for a
+ * size in fractions, it has a sign. square - TRUE for an area */
+extern void _pascal CadMeasureAddUnit(TCHAR *textP, word unit,
+                                      Boolean square);
+
+/* Units of the active drawing. Returns the decimal separator. */
+extern word _pascal CadMeasureGetUnits(CadUnits *unitsP);
+
+/* Tools/dimens.goc: draw dimensions */
+extern void _pascal CadDimensionComplete(CadToolData *dataP);
+
+/* Tools/edit.goc: cut and join objects */
+
+/* Object that the user clicked */
+typedef struct {
+    PointDWFixed    CP_point;           /* the click */
+    sdword          CP_distance;        /* of the best curve until now */
+    optr            CP_object;
+    Boolean         CP_inGroup;
+    Boolean         CP_isPart;          /* only a side of a rectangle */
+    sdword          CP_width;           /* of the rectangle */
+    sdword          CP_height;
+    CadCurve        CP_curve;
+} CadPick;
+
+/* Find it. FALSE: there is none, and a message was shown. part - TRUE: a side
+ * of a rectangle and an object in a group are also good. */
+extern Boolean _pascal CadEditPickObject(PointDWFixed *pointP, CadPick *pickP,
+                                         Boolean part);
+extern void _pascal CadEditComplete(CadToolData *dataP);
+extern void _pascal CadEditExplode(void);
+extern Boolean _pascal CadEditGetOffsetPoint(CadToolData *dataP,
+                                             sdword distance,
+                                             PointDWFixed *pointP);
+
+/* Tools/area.goc: make an area from the selected lines and arcs */
+extern void _pascal CadAreaMake(void);
+
+#endif

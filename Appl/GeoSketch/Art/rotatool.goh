@@ -1,0 +1,40 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Art/rotatool.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Icon of the Rotate tool: a turn around a center, 15 x 15.
+ *
+ ***********************************************************************/
+
+@visMoniker CadRotateToolMoniker = {
+    size = tiny;
+    style = tool;
+    aspectRatio = normal;
+    color = gray1;
+    cachedSize = 15, 15;
+    gstring {
+        GSFillBitmapAtCP(36),
+        Bitmap (15,15,0,BMF_MONO),
+        0x07, 0xc0,
+        0x18, 0x30,
+        0x20, 0x08,
+        0x40, 0x04,
+        0x40, 0x04,
+        0x80, 0x00,
+        0x81, 0x00,
+        0x83, 0x80,
+        0x81, 0x00,
+        0x80, 0x00,
+        0x40, 0x10,
+        0x40, 0x18,
+        0x20, 0xfc,
+        0x18, 0x18,
+        0x07, 0x10,
+        GSEndString()
+    }
+}

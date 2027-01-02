@@ -1,0 +1,404 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Tools/measure.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Commands that show sizes of the drawing. They change nothing. All
+ *      results are real sizes, with the unit and the scale of the drawing.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/strings.goh"
+
+#define RESULT_LENGTH           240     /* text in the dialog */
+#define LABEL_LENGTH            24      /* see UI/strings.goc */
+
+/* Areas are in 1/128 square point, thus the largest page fits. This number
+ * makes a side of a square (WWFixed) from it: sqrt(area * AREA_FACTOR). */
+#define AREA_FACTOR             0x2000000L
+
+/* For an angle: 2 decimals are more than a drawing has */
+#define ANGLE_DECIMALS          2
+
+/***********************************************************************
+ *              CadMeasureGetUnits
+ ***********************************************************************
+ * SYNOPSIS:    Get the units of the active drawing.
+ * PARAMETERS:  unitsP - result
+ * RETURN:      decimal separator
+ ***********************************************************************/
+word _pascal
+CadMeasureGetUnits(CadUnits *unitsP)
+{
+    LocalNumericFormat format;
+    CadMapBlock map;
+
+    CadDocGetMapBlock(MemGetInfo(OptrToHandle(global.body),
+                                 MGIT_OWNER_OR_VM_FILE_HANDLE), &map);
+    *unitsP = map.CMB_units;
+    LocalGetNumericFormat(&format);
+    return format.decimalSeparator;
+}
+
+/***********************************************************************
+ *              CadMeasureFormatLength
+ ***********************************************************************
+ * SYNOPSIS:    Write a real length, without the unit.
+ * PARAMETERS:  textP - result, CAD_NUMBER_LENGTH characters
+ *              length - on the paper, WWFixed
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadMeasureFormatLength(TCHAR *textP, sdword length)
+{
+    CadUnits units;
+    DWFixed paper;
+    word separator = CadMeasureGetUnits(&units);
+    word decimals = CadUnitsGetFormat(&units);
+
+    paper.DWF_int = length >> 16;
+    paper.DWF_frac = (word) length;
+    CadUnitsFormat(textP, CadUnitsToReal(&units, &paper, decimals), decimals,
+                   separator);
+}
+
+/***********************************************************************
+ *              CadMeasureFormatAngle
+ ***********************************************************************
+ * SYNOPSIS:    Write an angle with the degree sign.
+ * PARAMETERS:  textP - result, CAD_NUMBER_LENGTH characters
+ *              angle - 1/10000 degree
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadMeasureFormatAngle(TCHAR *textP, sdword angle)
+{
+    CadUnits units;
+    word separator = CadMeasureGetUnits(&units);
+
+    CadUnitsFormat(textP, (angle + 50) / 100, ANGLE_DECIMALS, separator);
+    textP += strlen(textP);
+    *textP++ = C_DEGREE;
+    *textP = 0;
+}
+
+/***********************************************************************
+ *              MeasureAddLabel
+ ***********************************************************************
+ * SYNOPSIS:    Add a line with a name to the text of the dialog.
+ * PARAMETERS:  textP - text
+ *              labelO - name of the value
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+MeasureAddLabel(TCHAR *textP, optr labelO)
+{
+    if (*textP) {
+        strcat(textP, "\r");
+    }
+    MemLock(OptrToHandle(labelO));
+    strncat(textP, LMemDeref(labelO), LABEL_LENGTH);
+    MemUnlock(OptrToHandle(labelO));
+    strcat(textP, " ");
+}
+
+/***********************************************************************
+ *              CadMeasureAddUnit
+ ***********************************************************************
+ * SYNOPSIS:    Add the name of the unit.
+ * PARAMETERS:  textP - text
+ *              unit - CadUnitType
+ *              square - TRUE for an area
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadMeasureAddUnit(TCHAR *textP, word unit, Boolean square)
+{
+    optr nameO = CadStatusGetUnitName(unit);
+
+    if (unit >= CUT_INCH_FRACTION && !square) {
+        return;                         /* the size has the sign for inches */
+    }
+    strcat(textP, " ");
+    MemLock(OptrToHandle(nameO));
+    strncat(textP, LMemDeref(nameO), LABEL_LENGTH);
+    MemUnlock(OptrToHandle(nameO));
+    if (square) {
+        strcat(textP, "^2");
+    }
+}
+
+/***********************************************************************
+ *              MeasureAddLength
+ ***********************************************************************
+ * SYNOPSIS:    Add a line with a length.
+ * PARAMETERS:  textP - text
+ *              labelO - name of the value
+ *              length - on the paper, WWFixed
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+MeasureAddLength(TCHAR *textP, optr labelO, sdword length)
+{
+    CadUnits units;
+
+    CadMeasureGetUnits(&units);
+    MeasureAddLabel(textP, labelO);
+    CadMeasureFormatLength(textP + strlen(textP), length);
+    CadMeasureAddUnit(textP, units.CU_unit, FALSE);
+}
+
+/***********************************************************************
+ *              MeasureAddAngle
+ ***********************************************************************
+ * SYNOPSIS:    Add a line with an angle.
+ * PARAMETERS:  textP - text
+ *              labelO - name of the value
+ *              angle - 1/10000 degree
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+MeasureAddAngle(TCHAR *textP, optr labelO, sdword angle)
+{
+    MeasureAddLabel(textP, labelO);
+    CadMeasureFormatAngle(textP + strlen(textP), angle);
+}
+
+/***********************************************************************
+ *              MeasureAddArea
+ ***********************************************************************
+ * SYNOPSIS:    Add a line with an area.
+ * PARAMETERS:  textP - text
+ *              side - side of a square with the same area, on the paper,
+ *                     WWFixed
+ * RETURN:      void
+ * STRATEGY:    Use as many digits of the side as possible, then calculate the
+ *              area with 64 bits between. Large areas are in square meters
+ *              or square feet.
+ ***********************************************************************/
+static void _pascal
+MeasureAddArea(TCHAR *textP, sdword side)
+{
+    CadUnits units;
+    DWFixed paper;
+    word separator = CadMeasureGetUnits(&units);
+    word decimals = units.CU_decimals;
+    word digits = CAD_MAX_DECIMALS + 1;
+    sdword real;
+    sdword divisor;
+    word i;
+
+    paper.DWF_int = side >> 16;
+    paper.DWF_frac = (word) side;
+    if (units.CU_unit <= CUT_CENTIMETER) {
+        i = units.CU_unit;
+        units.CU_unit = CUT_METER;
+        if (!CadUnitsToReal(&units, &paper, 0)) {
+            units.CU_unit = i;          /* less than half a meter */
+        } else {
+            decimals = CAD_MAX_DECIMALS;
+        }
+    } else if (units.CU_unit != CUT_METER && units.CU_unit != CUT_FOOT) {
+        units.CU_unit = CUT_INCH;       /* an area has no fraction */
+        if (CadUnitsToReal(&units, &paper, 0) >= 120) {
+            units.CU_unit = CUT_FOOT;
+        }
+    }
+
+    /* 30000 * 10000 is the largest number with 4 digits */
+    while (digits && CadUnitsToReal(&units, &paper, 0) >= 30000) {
+        digits--;
+        if (CadUnitsToReal(&units, &paper, digits) < 300000000L) {
+            break;
+        }
+    }
+    real = CadUnitsToReal(&units, &paper, digits);
+
+    for (;; decimals--) {
+        divisor = 1;
+        for (i = decimals; i < 2 * digits; i++) {
+            divisor *= 10;
+        }
+        if (!decimals || !real || real / divisor < 0x7fffffffL / real - 1) {
+            break;
+        }
+    }
+    MeasureAddLabel(textP, @AreaLabel);
+    CadUnitsFormat(textP + strlen(textP), CadMulDiv(real, real, divisor),
+                   decimals, separator);
+    CadMeasureAddUnit(textP, units.CU_unit, TRUE);
+}
+
+/***********************************************************************
+ *              MeasureAddPosition
+ ***********************************************************************
+ * SYNOPSIS:    Add two lines with the coordinates of a point.
+ * PARAMETERS:  textP - text
+ *              pointP - point
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+MeasureAddPosition(TCHAR *textP, PointDWFixed *pointP)
+{
+    CadUnits units;
+    word separator = CadMeasureGetUnits(&units);
+    sdword values[2];
+    word i;
+
+    CadUnitsGetPosition(&units, pointP, &values[0], &values[1]);
+    for (i = 0; i < 2; i++) {
+        MeasureAddLabel(textP, i ? @YLabel : @XLabel);
+        CadUnitsFormat(textP + strlen(textP), values[i],
+                       CadUnitsGetFormat(&units), separator);
+        CadMeasureAddUnit(textP, units.CU_unit, FALSE);
+    }
+}
+
+/***********************************************************************
+ *              MeasureAddWay
+ ***********************************************************************
+ * SYNOPSIS:    Add lines with the distance of two points and its parts.
+ * PARAMETERS:  textP - text
+ *              startP, endP - points
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+MeasureAddWay(TCHAR *textP, PointDWFixed *startP, PointDWFixed *endP)
+{
+    CadVector way;
+
+    CadGeomGetVector(startP, endP, &way);
+    MeasureAddLength(textP, @LengthLabel, CadGeomGetLength(&way));
+    MeasureAddAngle(textP, @AngleLabel, CadGeomGetAngle(&way));
+    MeasureAddLength(textP, @XLabel, way.CV_x);
+    MeasureAddLength(textP, @YLabel, -way.CV_y);
+}
+
+/***********************************************************************
+ *              MeasureObject
+ ***********************************************************************
+ * SYNOPSIS:    Add the sizes of the object at a point.
+ * PARAMETERS:  textP - text
+ *              pointP - click
+ * RETURN:      FALSE if there is none. A message was shown.
+ ***********************************************************************/
+static Boolean _pascal
+MeasureObject(TCHAR *textP, PointDWFixed *pointP)
+{
+    CadPick pick;
+    CadCurve *curveP = &pick.CP_curve;
+    PointDWFixed end;
+    sdword radius;
+
+    if (!CadEditPickObject(pointP, &pick, TRUE)) {
+        return FALSE;
+    }
+    radius = curveP->CCV_radius;
+    if (pick.CP_isPart) {
+        MeasureAddLength(textP, @WidthLabel, pick.CP_width);
+        MeasureAddLength(textP, @HeightLabel, pick.CP_height);
+        MeasureAddLength(textP, @PerimeterLabel,
+                         2 * (pick.CP_width + pick.CP_height));
+        MeasureAddArea(textP, CadGeomGetMean(pick.CP_width, pick.CP_height));
+    } else if (!curveP->CCV_isCircle) {
+        CadCurveGetPoint(curveP, curveP->CCV_length, &end);
+        MeasureAddWay(textP, &curveP->CCV_point, &end);
+    } else {
+        MeasureAddLength(textP, @RadiusLabel, radius);
+        MeasureAddLength(textP, @LengthLabel,
+                         CadMulDiv(radius, curveP->CCV_length, CAD_RADIAN));
+        if (curveP->CCV_length == CAD_FULL_TURN) {
+            /* The square root of pi */
+            MeasureAddArea(textP, CadMulDiv(radius, 1772454L, 1000000L));
+        } else {
+            MeasureAddAngle(textP, @AngleLabel, curveP->CCV_length);
+        }
+        MeasureAddPosition(textP, &curveP->CCV_point);
+    }
+    return TRUE;
+}
+
+/***********************************************************************
+ *              CadMeasureAddCorner
+ ***********************************************************************
+ * SYNOPSIS:    Use the next corner for the command Area.
+ * PARAMETERS:  dataP - state of the command, count is the number of corners
+ *                      until now, 2 if more
+ *              pointP - corner
+ * RETURN:      void
+ * STRATEGY:    Each corner adds a triangle with the first and the last corner.
+ ***********************************************************************/
+void _pascal
+CadMeasureAddCorner(CadToolData *dataP, PointDWFixed *pointP)
+{
+    CadVector last;
+    CadVector next;
+
+    if (!dataP->CTD_count) {
+        dataP->CTD_area = 0;
+        dataP->CTD_length = 0;
+        return;
+    }
+    CadGeomGetVector(&dataP->CTD_points[dataP->CTD_count - 1], pointP, &next);
+    dataP->CTD_length += CadGeomGetLength(&next);
+    CadGeomGetVector(&dataP->CTD_points[0],
+                     &dataP->CTD_points[dataP->CTD_count - 1], &last);
+    CadGeomGetVector(&dataP->CTD_points[0], pointP, &next);
+    dataP->CTD_area += CadMulDiv(last.CV_x, next.CV_y, 2 * AREA_FACTOR) -
+                       CadMulDiv(last.CV_y, next.CV_x, 2 * AREA_FACTOR);
+}
+
+/***********************************************************************
+ *              CadMeasureComplete
+ ***********************************************************************
+ * SYNOPSIS:    All points are known. Show the result.
+ * PARAMETERS:  dataP - state of the command
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadMeasureComplete(CadToolData *dataP)
+{
+    PointDWFixed *pointsP = dataP->CTD_points;
+    TCHAR text[RESULT_LENGTH];
+    CadVector ways[2];
+    sdword angle;
+
+    text[0] = 0;
+    switch (dataP->CTD_command) {
+        case CTC_DISTANCE:
+            MeasureAddWay(text, &pointsP[0], &pointsP[1]);
+            break;
+
+        case CTC_ANGLE:
+            CadGeomGetVector(&pointsP[0], &pointsP[1], &ways[0]);
+            CadGeomGetVector(&pointsP[0], &pointsP[2], &ways[1]);
+            angle = CadGeomGetAngle(&ways[1]) - CadGeomGetAngle(&ways[0]);
+            MeasureAddAngle(text, @AngleLabel,
+                            (angle < 0) ? angle + CAD_FULL_TURN : angle);
+            break;
+
+        case CTC_AREA:
+            MeasureAddArea(text, CadGeomGetMean(CadAbs(dataP->CTD_area),
+                                                AREA_FACTOR));
+            MeasureAddLength(text, @PerimeterLabel, dataP->CTD_length);
+            break;
+
+        case CTC_POINT:
+            MeasureAddPosition(text, &pointsP[0]);
+            break;
+
+        default:
+            if (!MeasureObject(text, &pointsP[0])) {
+                return;
+            }
+    }
+    UserStandardDialog((void*)0, (void*)0, (void*)0, (void*)0, text,
+        (CDT_NOTIFICATION << CDBF_DIALOG_TYPE_OFFSET) |
+        (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
+}

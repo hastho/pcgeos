@@ -1,0 +1,159 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        UI/doctempl.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Templates that are duplicated for each document: document object with
+ *      the ruler contents, display with the views, and the body block. The body
+ *      block goes into the document file.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+/* Width of a ruler in pixels */
+#define RULER_SIZE              VIS_RULER_HEIGHT
+
+/* 1. Application thread, not in the file */
+@start DocumentTemplate, notDetachable;
+
+@object CadDocumentClass CadDocument = {
+    GI_states = @default & ~GS_USABLE;
+}
+
+@object RulerContentClass CadHorizContent = {
+    VI_bounds = { 0, 0, CAD_DEFAULT_WIDTH, RULER_SIZE };
+    VI_attrs = @default & ~VA_MANAGED;
+    VI_optFlags = @default & ~(VOF_GEOMETRY_INVALID | VOF_GEO_UPDATE_PATH);
+    VCI_geoAttrs = @default | VCGA_CUSTOM_MANAGE_CHILDREN;
+    VCNI_attrs = VCNA_SAME_HEIGHT_AS_VIEW | VCNA_LARGE_DOCUMENT_MODEL |
+                 VCNA_WINDOW_COORDINATE_MOUSE_EVENTS;
+}
+
+@object RulerContentClass CadVertContent = {
+    VI_bounds = { 0, 0, RULER_SIZE, CAD_DEFAULT_HEIGHT };
+    VI_attrs = @default & ~VA_MANAGED;
+    VI_optFlags = @default & ~(VOF_GEOMETRY_INVALID | VOF_GEO_UPDATE_PATH);
+    VCI_geoAttrs = @default | VCGA_CUSTOM_MANAGE_CHILDREN;
+    VCNI_attrs = VCNA_SAME_WIDTH_AS_VIEW | VCNA_LARGE_DOCUMENT_MODEL |
+                 VCNA_WINDOW_COORDINATE_MOUSE_EVENTS;
+}
+
+@end DocumentTemplate;
+
+/* 2. UI thread, not in the file */
+@start DisplayTemplate, notDetachable;
+
+@object GenDisplayClass CadDisplay = {
+    GI_states = @default & ~GS_USABLE;
+    GI_comp = @CadViewGroup;
+    ATTR_GEN_DISPLAY_NOT_MINIMIZABLE;
+    HINT_SIZE_WINDOW_AS_RATIO_OF_PARENT = { SWSS_RATIO | PCT_80,
+                                            SWSS_RATIO | PCT_80 };
+}
+
+@object GenInteractionClass CadViewGroup = {
+    GI_comp = @CadTopViewGroup, @CadBottomViewGroup;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_MINIMIZE_CHILD_SPACING;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
+}
+
+@object GenInteractionClass CadTopViewGroup = {
+    GI_comp = @CadCornerView, @CadHorizView;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_MINIMIZE_CHILD_SPACING;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+}
+
+@object GenInteractionClass CadBottomViewGroup = {
+    GI_comp = @CadVertView, @CadMainView;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_MINIMIZE_CHILD_SPACING;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
+}
+
+/* Empty corner between the rulers */
+@object GenViewClass CadCornerView = {
+    GI_attrs = @default & ~GA_TARGETABLE;
+    GVI_attrs = @default | GVA_SAME_COLOR_AS_PARENT_WIN;
+    GVI_horizAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT;
+    GVI_vertAttrs = @default | GVDA_NO_LARGER_THAN_CONTENT;
+    GVI_docBounds = { 0, 0, RULER_SIZE, RULER_SIZE };
+    HINT_FIXED_SIZE = { SST_PIXELS | RULER_SIZE, SST_PIXELS | RULER_SIZE, 0 };
+}
+
+@object RulerViewClass CadHorizView = {
+    GVI_docBounds = { 0, 0, CAD_DEFAULT_WIDTH, RULER_SIZE };
+    GVI_vertLink = @CadMainView;
+    HINT_FIXED_SIZE = { 0, SST_PIXELS | RULER_SIZE, 0 };
+}
+
+@object RulerViewClass CadVertView = {
+    GVI_docBounds = { 0, 0, RULER_SIZE, CAD_DEFAULT_HEIGHT };
+    GVI_horizLink = @CadMainView;
+    RVI_attrs = @default & ~RVA_HORIZONTAL;
+    HINT_FIXED_SIZE = { SST_PIXELS | RULER_SIZE, 0, 0 };
+}
+
+@object CadViewClass CadMainView = {
+    GI_attrs = @default | GA_TARGETABLE;
+    GVI_attrs = @default | GVA_CONTROLLED | GVA_DRAG_SCROLLING |
+                GVA_WINDOW_COORDINATE_MOUSE_EVENTS | GVA_DONT_SEND_KBD_RELEASES;
+    GVI_horizAttrs = @default | GVDA_SCROLLABLE | GVDA_NO_LARGER_THAN_CONTENT;
+    GVI_vertAttrs = @default | GVDA_SCROLLABLE | GVDA_NO_LARGER_THAN_CONTENT;
+    GVI_docBounds = { 0, 0, CAD_DEFAULT_WIDTH, CAD_DEFAULT_HEIGHT };
+    GVI_horizLink = @CadVertView;
+    GVI_vertLink = @CadHorizView;
+    HINT_DEFAULT_FOCUS;
+    HINT_DEFAULT_TARGET;
+}
+
+@end DisplayTemplate;
+
+/* 3. Application thread, in the document file */
+@start BodyTemplate, notDetachable;
+
+@object CadBodyClass CadBodyTemplate = {
+    GBI_bounds = { 0, 0, CAD_DEFAULT_WIDTH, CAD_DEFAULT_HEIGHT };
+    GBI_goam = @CadGoamTemplate;
+    GBI_ruler = @CadHorizRuler;
+}
+
+@object GrObjAttributeManagerClass CadGoamTemplate = {
+    GOAMI_bodyList = @CadBodyList;
+}
+@chunkArray optr CadBodyList = { @CadBodyTemplate };
+
+/* The horizontal ruler is the master: grid, guidelines and snap */
+@object CadRulerClass CadHorizRuler = {
+    VI_bounds = { 0, 0, CAD_DEFAULT_WIDTH, RULER_SIZE };
+    VI_attrs = @default & ~VA_MANAGED;
+    VI_optFlags = @default & ~(VOF_GEOMETRY_INVALID | VOF_GEO_UPDATE_PATH);
+    VRI_rulerAttrs = VRA_HORIZONTAL | VRA_MASTER | VRA_SHOW_MOUSE |
+                     VRA_SHOW_GUIDES | VRA_SHOW_GRID;
+    VRI_constrainStrategy = VRCS_SNAP_TO_GUIDES | VRCS_SNAP_TO_GRID_ABSOLUTE |
+                            VRCS_SNAP_TO_GRID_RELATIVE;
+    /* 5 mm = 14.1732 points. The fraction is first: 0.1732 * 65536. */
+    VRI_grid = { { 11353, 14 }, { 11353, 14 } };
+    VRI_type = VRT_CUSTOM;
+    VRI_slave = @CadVertRuler;
+    CRI_body = @CadBodyTemplate;
+}
+
+@object CadUnitsRulerClass CadVertRuler = {
+    VI_bounds = { 0, 0, RULER_SIZE, CAD_DEFAULT_HEIGHT };
+    VI_attrs = @default & ~VA_MANAGED;
+    VI_optFlags = @default & ~(VOF_GEOMETRY_INVALID | VOF_GEO_UPDATE_PATH);
+    VRI_type = VRT_CUSTOM;
+    VRI_rulerAttrs = VRA_SHOW_MOUSE | VRA_SHOW_GUIDES;
+    VRI_constrainStrategy = VRCS_SNAP_TO_GUIDES_Y;
+}
+
+@end BodyTemplate;

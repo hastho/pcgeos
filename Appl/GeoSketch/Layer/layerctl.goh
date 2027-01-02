@@ -1,0 +1,41 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Layer/layerctl.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Layer controller: layer dialog and toolbar list.
+ *
+ ***********************************************************************/
+
+#ifndef _LAYERCTL_GOH_
+#define _LAYERCTL_GOH_
+
+@class CadLayerControlClass, GenControlClass;
+
+/* From the objects of the controller */
+@message (GEN_DYNAMIC_LIST_QUERY_MSG) MSG_CLC_QUERY_LAYER;
+@message (GEN_ITEM_GROUP_APPLY_MSG) MSG_CLC_TOOL_SET_LAYER;
+@message void MSG_CLC_COMMAND(word command = cx);     /* CadLayerCommand */
+
+    /* Last CadLayerNotify block. The lists read their text from it. The name
+     * starts with TEMP_, thus it is not written to the state file. */
+    @vardata MemHandle TEMP_CAD_LAYER_CONTROL_DATA;
+
+    @default GCI_output = (TO_APP_TARGET);
+
+/* Features of the dialog */
+#define CLCF_LAYERS             0x0002
+#define CLCF_NEW                0x0001
+#define CLC_DEFAULT_FEATURES    (CLCF_LAYERS | CLCF_NEW)
+
+/* Features of the toolbar */
+#define CLCTF_LIST              0x0001
+#define CLC_DEFAULT_TOOLBOX_FEATURES    CLCTF_LIST
+
+@endc
+
+#endif

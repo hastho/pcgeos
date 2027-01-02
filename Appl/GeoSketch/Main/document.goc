@@ -1,0 +1,872 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Main/document.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Document: create the file, connect and disconnect the objects of the
+ *      file, draw the grid and the margins.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/strings.goh"
+@include "UI/appui.goh"
+@include "UI/doctempl.goh"
+
+@extern object CadSpeed;
+
+@classdecl CadDocumentClass;
+
+/***********************************************************************
+ *              CadDocGetMapBlock
+ ***********************************************************************
+ * SYNOPSIS:    Read the map block.
+ * PARAMETERS:  fileH - document file
+ *              mapP - buffer for the copy
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadDocGetMapBlock(VMFileHandle fileH, CadMapBlock *mapP)
+{
+    MemHandle memH;
+    CadMapBlock *sourceP;
+
+    sourceP = VMLock(fileH, VMGetMapBlock(fileH), &memH);
+    *mapP = *sourceP;
+    VMUnlock(memH);
+}
+
+/***********************************************************************
+ *              DocGetObject
+ ***********************************************************************
+ * SYNOPSIS:    Get an object that is in the body block of the document file.
+ * PARAMETERS:  fileH - document file
+ *              templateO - the same object in BodyTemplate
+ * RETURN:      optr of the object
+ ***********************************************************************/
+static optr _pascal
+DocGetObject(VMFileHandle fileH, optr templateO)
+{
+    CadMapBlock map;
+
+    CadDocGetMapBlock(fileH, &map);
+
+    /* ObjDuplicateResource keeps the chunk handles of the template */
+    return ConstructOptr(VMVMBlockToMemBlock(fileH, map.CMB_bodyBlock),
+                         OptrToChunk(templateO));
+}
+
+/***********************************************************************
+ *              DocUpdateUnits
+ ***********************************************************************
+ * SYNOPSIS:    Give the units of the map block to the rulers.
+ * PARAMETERS:  fileH - document file
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DocUpdateUnits(VMFileHandle fileH)
+{
+    CadMapBlock map;
+    optr rulerO;
+
+    CadDocGetMapBlock(fileH, &map);
+    rulerO = DocGetObject(fileH, @CadHorizRuler);
+    @call rulerO::MSG_CAD_UNITS_RULER_UPDATE(&map);
+    @call rulerO::MSG_VIS_RULER_UPDATE_GRID_CONTROLLER();
+    rulerO = DocGetObject(fileH, @CadVertRuler);
+    @call rulerO::MSG_CAD_UNITS_RULER_UPDATE(&map);
+}
+
+/***********************************************************************
+ *              CadDocSetUnits
+ ***********************************************************************
+ * SYNOPSIS:    Store and show the units of the active document.
+ * PARAMETERS:  fileH - document file
+ *              unitsP - units
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadDocSetUnits(VMFileHandle fileH, CadUnits *unitsP)
+{
+    CadMapBlock *mapP;
+    MemHandle memH;
+
+    mapP = VMLock(fileH, VMGetMapBlock(fileH), &memH);
+    if (memcmp(unitsP, &mapP->CMB_units, sizeof(*unitsP))) {
+        mapP->CMB_units = *unitsP;
+        VMDirty(memH);
+        VMUnlock(memH);
+        DocUpdateUnits(fileH);
+        CadStatusShowUnits(unitsP);
+    } else {
+        VMUnlock(memH);
+    }
+}
+
+/***********************************************************************
+ *              CadDocSetOrigin
+ ***********************************************************************
+ * SYNOPSIS:    Make a point the zero point of the active document. All
+ *              coordinates change, the objects stay where they are.
+ * PARAMETERS:  pointP - point on paper
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadDocSetOrigin(PointDWFixed *pointP)
+{
+    optr documentO = @call global.body::MSG_VIS_FIND_PARENT();
+    CadLayerSheet sheet;
+    CadMapBlock map;
+
+    CadBodyGetSheet(global.body, &sheet);
+    CadDocGetMapBlock(sheet.CLS_fileH, &map);
+    map.CMB_units.CU_origin = *pointP;
+    CadDocSetUnits(sheet.CLS_fileH, &map.CMB_units);
+
+    /* The grid starts at the origin */
+    @call documentO::MSG_CAD_DOCUMENT_REDRAW();
+}
+
+/***********************************************************************
+ *              MSG_GEN_DOCUMENT_INITIALIZE_DOCUMENT_FILE for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    Fill a new document file: body block, layer table, map block.
+ * PARAMETERS:  void
+ * RETURN:      TRUE if there was an error
+ ***********************************************************************/
+@method CadDocumentClass, MSG_GEN_DOCUMENT_INITIALIZE_DOCUMENT_FILE
+{
+    VMFileHandle fileH;
+    VMBlockHandle mapBlockH;
+    MemHandle dupH;
+    MemHandle memH;
+    CadMapBlock map;
+    CadMapBlock *mapP;
+    RectDWord bounds;
+    optr objO;
+    word areaToken;
+    word lineToken;
+
+    if (@callsuper()) {
+        return TRUE;
+    }
+    pself = ObjDerefGen(oself);
+    fileH = pself->GDI_fileHandle;
+
+    memset(&map, 0, sizeof(map));
+    map.CMB_size = sizeof(map);
+
+    /* The handle of the block must not change while the file is open,
+     * because other objects keep optrs to the objects in it. */
+    dupH = ObjDuplicateResource(OptrToHandle(@CadBodyTemplate), 0, 0);
+    map.CMB_bodyBlock = VMAttach(fileH, 0, dupH);
+    VMPreserveBlocksHandle(fileH, map.CMB_bodyBlock);
+
+    CadLayerCreateTable(fileH, &map);
+    SpoolGetDefaultPageSizeInfo(&map.CMB_page);
+
+    /* Zero is the lower left corner of the page */
+    map.CMB_units.CU_unit = (LocalGetMeasurementType() == MEASURE_US) ?
+                            CUT_INCH : CUT_MILLIMETER;
+    map.CMB_units.CU_paper = 1;
+    map.CMB_units.CU_real = 1;
+    map.CMB_units.CU_decimals = 2;
+    map.CMB_units.CU_origin.PDF_y.DWF_int = map.CMB_page.PSR_height;
+
+    mapBlockH = VMAlloc(fileH, sizeof(CadMapBlock), 0);
+    VMSetMapBlock(fileH, mapBlockH);
+    mapP = VMLock(fileH, mapBlockH, &memH);
+    *mapP = map;
+    VMDirty(memH);
+    VMUnlock(memH);
+
+    bounds.RD_left = 0;
+    bounds.RD_top = 0;
+    bounds.RD_right = map.CMB_page.PSR_width;
+    bounds.RD_bottom = map.CMB_page.PSR_height;
+    objO = ConstructOptr(dupH, OptrToChunk(@CadBodyTemplate));
+    @call objO::MSG_GB_SET_BOUNDS(&bounds);
+
+    objO = ConstructOptr(dupH, OptrToChunk(@CadGoamTemplate));
+    @call objO::MSG_GOAM_CREATE_ALL_ARRAYS();
+
+    /* A new shape is only an outline. The default of the library is black.
+     * Change the first layer too, else shapes are black again when the user
+     * comes back to this layer. */
+    @call objO::MSG_GO_SET_AREA_MASK(SDM_0);
+    areaToken = @call objO::MSG_GO_GET_GROBJ_AREA_TOKEN();
+    lineToken = @call objO::MSG_GO_GET_GROBJ_LINE_TOKEN();
+    CadLayerRedefine(objO, 0, areaToken, lineToken);    /* 0 is "Normal" */
+
+    /* The template has a grid of 5 mm. In inches it would not match the
+     * ruler, thus use 1/4 inch. */
+    if (map.CMB_units.CU_unit == CUT_INCH) {
+        objO = ConstructOptr(dupH, OptrToChunk(@CadHorizRuler));
+        @call objO::MSG_VIS_RULER_SET_GRID_SPACING(MakeWWFixed(18));
+    }
+
+    return FALSE;
+}
+
+/***********************************************************************
+ *              MSG_GEN_DOCUMENT_UPDATE_EARLIER_INCOMPATIBLE_DOCUMENT
+ *              for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    A file with an earlier major version. There is no conversion
+ *              yet, thus refuse it. The library then shows a message.
+ *              ATTENTION: without this handler the library opens the file,
+ *              although its documentation says the opposite.
+ * PARAMETERS:  void
+ * RETURN:      TRUE: error
+ ***********************************************************************/
+@method CadDocumentClass, MSG_GEN_DOCUMENT_UPDATE_EARLIER_INCOMPATIBLE_DOCUMENT
+{
+    return TRUE;
+}
+
+/***********************************************************************
+ *              MSG_GEN_DOCUMENT_ATTACH_UI_TO_DOCUMENT for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    The file is open and the display exists. Connect rulers and
+ *              body.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_GEN_DOCUMENT_ATTACH_UI_TO_DOCUMENT
+{
+    VisContentInstance *visP;
+    VMFileHandle fileH;
+    MemHandle displayH;
+    MemHandle docH;
+    CadMapBlock map;
+    optr objO;
+    optr bodyO;
+
+    /* 32-bit coordinates. The document does not arrange its children. */
+    ObjInitializePart(oself, word_offsetof(VisBase, Vis_offset));
+    visP = ObjDerefVis(oself);
+    visP->VCNI_attrs |= VCNA_LARGE_DOCUMENT_MODEL |
+                        VCNA_WINDOW_COORDINATE_MOUSE_EVENTS;
+    visP->VI_attrs &= ~VA_MANAGED;
+    visP->VI_optFlags &= ~(VOF_GEOMETRY_INVALID | VOF_GEO_UPDATE_PATH);
+    visP->VCI_geoAttrs |= VCGA_CUSTOM_MANAGE_CHILDREN;
+
+    @callsuper();
+    pself = ObjDerefGen(oself);
+    fileH = pself->GDI_fileHandle;
+    displayH = pself->GDI_display;
+    docH = OptrToHandle(oself);
+
+    CadDocGetMapBlock(fileH, &map);
+    objO = ConstructOptr(displayH, OptrToChunk(@CadMainView));
+    @call objO::MSG_GEN_VIEW_SET_DOC_BOUNDS(map.CMB_page.PSR_height,
+                                            map.CMB_page.PSR_width, 0, 0);
+
+    pself = ObjDerefGen(oself);
+    pself->CDI_lastPoint = map.CMB_units.CU_origin;
+    DocUpdateUnits(fileH);
+
+    /* Ruler views show the ruler contents, the contents have the rulers */
+    objO = ConstructOptr(displayH, OptrToChunk(@CadHorizView));
+    @send objO::MSG_GEN_VIEW_SET_CONTENT(
+        ConstructOptr(docH, OptrToChunk(@CadHorizContent)));
+    objO = ConstructOptr(displayH, OptrToChunk(@CadVertView));
+    @send objO::MSG_GEN_VIEW_SET_CONTENT(
+        ConstructOptr(docH, OptrToChunk(@CadVertContent)));
+    objO = ConstructOptr(docH, OptrToChunk(@CadHorizContent));
+    @call objO::MSG_VIS_ADD_CHILD(DocGetObject(fileH, @CadHorizRuler),
+                                  CCO_FIRST);
+    objO = ConstructOptr(docH, OptrToChunk(@CadVertContent));
+    @call objO::MSG_VIS_ADD_CHILD(DocGetObject(fileH, @CadVertRuler),
+                                  CCO_FIRST);
+
+    /* No CCF_MARK_DIRTY: a document that is only opened is not changed */
+    bodyO = DocGetObject(fileH, @CadBodyTemplate);
+    @call oself::MSG_VIS_ADD_NON_DISCARDABLE_VM_CHILD(bodyO, CCO_FIRST);
+    @call bodyO::MSG_GB_ATTACH_UI(@CadHead);
+}
+
+/***********************************************************************
+ *              MSG_GEN_DOCUMENT_DETACH_UI_FROM_DOCUMENT for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    The document closes. Disconnect in the opposite order.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_GEN_DOCUMENT_DETACH_UI_FROM_DOCUMENT
+{
+    VMFileHandle fileH = pself->GDI_fileHandle;
+    MemHandle displayH = pself->GDI_display;
+    optr objO;
+    optr bodyO;
+
+    bodyO = DocGetObject(fileH, @CadBodyTemplate);
+    if (global.body == bodyO) {
+        CadToolCancelCurrent();
+        global.body = NullOptr;
+        CadPointUpdateField();
+        CadBodySendNotify(NullHandle);
+        CadStatusShowUnits(NULL);
+    }
+    @call bodyO::MSG_GB_DETACH_UI();
+    @call bodyO::MSG_VIS_REMOVE_NON_DISCARDABLE(VUM_MANUAL);
+
+    objO = ConstructOptr(displayH, OptrToChunk(@CadHorizView));
+    @send objO::MSG_GEN_VIEW_SET_CONTENT(NullOptr);
+    objO = ConstructOptr(displayH, OptrToChunk(@CadVertView));
+    @send objO::MSG_GEN_VIEW_SET_CONTENT(NullOptr);
+    objO = DocGetObject(fileH, @CadHorizRuler);
+    @call objO::MSG_VIS_REMOVE(VUM_MANUAL);
+    objO = DocGetObject(fileH, @CadVertRuler);
+    @call objO::MSG_VIS_REMOVE(VUM_MANUAL);
+
+    @callsuper();
+}
+
+/***********************************************************************
+ *              MSG_META_GAINED_TARGET_EXCL for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    This document is now the active document.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_META_GAINED_TARGET_EXCL
+{
+    VMFileHandle fileH;
+    CadMapBlock map;
+    optr rulerO;
+
+    @callsuper();
+    pself = ObjDerefGen(oself);
+    fileH = pself->GDI_fileHandle;
+    CadDocGetMapBlock(fileH, &map);
+    CadStatusShowUnits(&map.CMB_units);
+    @call CadPageControl::MSG_PZC_SET_PAGE_SIZE(&map.CMB_page);
+
+    /* The ruler updates the grid controller and tells us when to redraw */
+    rulerO = DocGetObject(fileH, @CadHorizRuler);
+    @call rulerO::MSG_VIS_RULER_GAINED_SELECTION(oself);
+
+    global.body = DocGetObject(fileH, @CadBodyTemplate);
+    CadPointUpdateField();
+    @call global.body::MSG_CAD_BODY_NOTIFY_LAYERS();
+}
+
+/***********************************************************************
+ *              MSG_META_LOST_TARGET_EXCL for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    Another document or window is active.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_META_LOST_TARGET_EXCL
+{
+    VMFileHandle fileH = pself->GDI_fileHandle;
+    optr rulerO;
+
+    if (global.body == DocGetObject(fileH, @CadBodyTemplate)) {
+        CadToolCancelCurrent();
+        global.body = NullOptr;
+        CadPointUpdateField();
+        CadBodySendNotify(NullHandle);
+        CadStatusShowUnits(NULL);
+    }
+    rulerO = DocGetObject(fileH, @CadHorizRuler);
+    @call rulerO::MSG_VIS_RULER_LOST_SELECTION();
+
+    @callsuper();
+}
+
+/***********************************************************************
+ *              MSG_META_SEND_CLASSED_EVENT for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    Controllers send their commands to the target. Commands for the
+ *              tool head and for the ruler go there directly, because both are
+ *              not in the target path.
+ * PARAMETERS:  event - classed event
+ *              whereTo - travel option
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_META_SEND_CLASSED_EVENT
+{
+    VMFileHandle fileH = pself->GDI_fileHandle;
+    optr classO;
+    optr rulerO;
+
+    ObjGetMessageInfo(event, &classO);
+    if (classO == (optr) &GrObjHeadClass) {
+        @send CadHead::MSG_META_SEND_CLASSED_EVENT(event, whereTo);
+    } else if (classO == (optr) &VisRulerClass) {
+        rulerO = DocGetObject(fileH, @CadHorizRuler);
+        @send rulerO::MSG_META_SEND_CLASSED_EVENT(event, whereTo);
+    } else {
+        @callsuper();
+    }
+}
+
+/***********************************************************************
+ *              MSG_VIS_DRAW for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    Draw grid, guidelines and margins below the objects, not in
+ *              print.
+ * PARAMETERS:  drawFlags, gstate
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_VIS_DRAW
+{
+    GenDocumentInstance *genP;
+    VMFileHandle fileH;
+    CadMapBlock map;
+    RectDWord margins;
+    optr rulerO;
+    CadDocumentInstance *docP;
+    CadCrossHair cross;
+
+    if (!(drawFlags & DF_PRINT)) {
+        genP = ObjDerefGen(oself);
+        fileH = genP->GDI_fileHandle;
+        rulerO = DocGetObject(fileH, @CadHorizRuler);
+
+        GrSetLineWidth(gstate, 0);
+        GrSetLineColor(gstate, CF_INDEX, C_LIGHT_GRAY, 0, 0);
+        CadRulerDrawGrid(rulerO, gstate);
+        GrSetLineColor(gstate, CF_INDEX, C_LIGHT_BLUE, 0, 0);
+        @call rulerO::MSG_VIS_RULER_DRAW_GUIDES(gstate);
+
+        CadDocGetMapBlock(fileH, &map);
+        margins.RD_left = map.CMB_page.PSR_margins.PCMP_left;
+        margins.RD_top = map.CMB_page.PSR_margins.PCMP_top;
+        margins.RD_right = map.CMB_page.PSR_width -
+                           map.CMB_page.PSR_margins.PCMP_right;
+        margins.RD_bottom = map.CMB_page.PSR_height -
+                            map.CMB_page.PSR_margins.PCMP_bottom;
+        GrObjDraw32BitRect(&margins, gstate);
+        GrSetLineColor(gstate, CF_INDEX, C_BLACK, 0, 0);
+    }
+    if (global.speedList) {
+        CadSpeedDrawList(gstate);
+    } else {
+        @callsuper();
+    }
+
+    /* The lines must be on top of everything, they invert it */
+    if (!(drawFlags & DF_PRINT)) {
+        docP = ObjDerefGen(oself);
+        cross = docP->CDI_cross;
+        CadCrossRedraw(gstate, &cross);
+    }
+}
+
+/***********************************************************************
+ *              MSG_META_EXPOSED for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    Tell the speed test when a redraw is complete.
+ * PARAMETERS:  win
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_META_EXPOSED
+{
+    @callsuper();
+    if (global.speedRuns) {
+        @call CadSpeed::MSG_CAD_SPEED_DRAWN();
+    }
+}
+
+/***********************************************************************
+ *              MSG_CAD_DOCUMENT_GET_VIEW for CadDocumentClass
+ ***********************************************************************/
+@method CadDocumentClass, MSG_CAD_DOCUMENT_GET_VIEW
+{
+    return ConstructOptr(pself->GDI_display, OptrToChunk(@CadMainView));
+}
+
+/***********************************************************************
+ *              MSG_CAD_DOCUMENT_REDRAW for CadDocumentClass
+ ***********************************************************************/
+@method CadDocumentClass, MSG_CAD_DOCUMENT_REDRAW
+{
+    optr viewO;
+
+    if (pself->GDI_display) {
+        viewO = ConstructOptr(pself->GDI_display, OptrToChunk(@CadMainView));
+        @send viewO::MSG_GEN_VIEW_REDRAW_CONTENT();
+    }
+}
+
+/***********************************************************************
+ *              MSG_CAD_DOCUMENT_CHANGE_UNITS for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    Open the dialog Units and Scale, or store and show the units
+ *              after a click on OK.
+ * PARAMETERS:  use - TRUE after OK
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_CAD_DOCUMENT_CHANGE_UNITS
+{
+    CadMapBlock map;
+
+    CadDocGetMapBlock(pself->GDI_fileHandle, &map);
+    if (use) {
+        CadUnitsReadDialog(&map.CMB_units);
+        CadDocSetUnits(pself->GDI_fileHandle, &map.CMB_units);
+    } else {
+        CadUnitsOpenDialog(&map.CMB_units);
+    }
+}
+
+/***********************************************************************
+ *              MSG_CAD_DOCUMENT_USE_GRID for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    The user clicked Apply in the Grid dialog, and changed the
+ *              distance.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_CAD_DOCUMENT_USE_GRID
+{
+    LocalNumericFormat format;
+    TCHAR text[CAD_NUMBER_LENGTH];
+    CadMapBlock map;
+    sdword spacing;
+    optr rulerO = DocGetObject(pself->GDI_fileHandle, @CadHorizRuler);
+
+    CadDocGetMapBlock(pself->GDI_fileHandle, &map);
+    LocalGetNumericFormat(&format);
+    @call CadGridField::MSG_VIS_TEXT_GET_ALL_PTR(text);
+    if (CadPointReadNumber(&map.CMB_units, text, format.decimalSeparator,
+                           CADF_LENGTH, &spacing) &&
+        spacing >= CAD_MIN_GRID) {
+        @call rulerO::MSG_VIS_RULER_SET_GRID_SPACING(spacing);
+        return;
+    }
+
+    /* Show the old distance again */
+    @call rulerO::MSG_VIS_RULER_UPDATE_GRID_CONTROLLER();
+    UserStandardDialogOptr((void*)0, (void*)0, NullOptr, NullOptr,
+        @GridFormatError, (CDT_ERROR << CDBF_DIALOG_TYPE_OFFSET) |
+        (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
+}
+
+/***********************************************************************
+ *              MSG_CAD_DOCUMENT_SET_GRID_OPTIONS for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    The same for the two options of the dialog.
+ * PARAMETERS:  selectedBooleans - GridOptions
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_CAD_DOCUMENT_SET_GRID_OPTIONS
+{
+    optr rulerO = DocGetObject(pself->GDI_fileHandle, @CadHorizRuler);
+
+    if (selectedBooleans & GO_SNAP_TO_GRID) {
+        @call rulerO::MSG_VIS_RULER_TURN_GRID_SNAPPING_ON();
+    } else {
+        @call rulerO::MSG_VIS_RULER_TURN_GRID_SNAPPING_OFF();
+    }
+    if (selectedBooleans & GO_SHOW_GRID) {
+        @call rulerO::MSG_VIS_RULER_SHOW_GRID();
+    } else {
+        @call rulerO::MSG_VIS_RULER_HIDE_GRID();
+    }
+}
+
+/***********************************************************************
+ *              DocHideCross
+ ***********************************************************************
+ * SYNOPSIS:    Remove the cross-hair.
+ * PARAMETERS:  documentO - document
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DocHideCross(optr documentO)
+{
+    CadDocumentInstance *docP = ObjDerefGen(documentO);
+    CadCrossHair cross = docP->CDI_cross;
+    GStateHandle gstateH;
+
+    if (cross.CCH_visible) {
+        gstateH = @call documentO::MSG_VIS_VUP_CREATE_GSTATE();
+        CadCrossHide(gstateH, &cross);
+        GrDestroyState(gstateH);
+
+        docP = ObjDerefGen(documentO);
+        docP->CDI_cross = cross;
+    }
+}
+
+/***********************************************************************
+ *              MSG_PRINT_REPORT_PAGE_SIZE for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    The user clicked Apply in the dialog Page Setup. The objects
+ *              keep their distance from the upper left corner, and zero stays
+ *              in the lower left corner.
+ * PARAMETERS:  psr - page size
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_PRINT_REPORT_PAGE_SIZE
+{
+    VMFileHandle fileH = pself->GDI_fileHandle;
+    PageSizeReport page = *psr;
+    CadMapBlock *mapP;
+    MemHandle memH;
+    RectDWord bounds;
+    sdword difference;
+    optr objO;
+
+    CadToolCancelCurrent();
+    DocHideCross(oself);
+
+    mapP = VMLock(fileH, VMGetMapBlock(fileH), &memH);
+    difference = page.PSR_height - mapP->CMB_page.PSR_height;
+    mapP->CMB_page = page;
+    mapP->CMB_units.CU_origin.PDF_y.DWF_int += difference;
+    VMDirty(memH);
+    VMUnlock(memH);
+    pself = ObjDerefGen(oself);
+    pself->CDI_lastPoint.PDF_y.DWF_int += difference;
+
+    bounds.RD_left = 0;
+    bounds.RD_top = 0;
+    bounds.RD_right = page.PSR_width;
+    bounds.RD_bottom = page.PSR_height;
+    objO = DocGetObject(fileH, @CadBodyTemplate);
+    @call objO::MSG_GB_SET_BOUNDS(&bounds);
+    objO = ConstructOptr(pself->GDI_display, OptrToChunk(@CadMainView));
+    @call objO::MSG_GEN_VIEW_SET_DOC_BOUNDS(page.PSR_height, page.PSR_width,
+                                            0, 0);
+    DocUpdateUnits(fileH);
+    @call oself::MSG_CAD_DOCUMENT_REDRAW();
+}
+
+/***********************************************************************
+ *              MSG_PRINT_START_PRINTING for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    Draw the page for the printer.
+ * PARAMETERS:  printCtrlOD - print control
+ *              gstate - draw here
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_PRINT_START_PRINTING
+{
+    CadMapBlock map;
+
+    CadDocGetMapBlock(pself->GDI_fileHandle, &map);
+    @call printCtrlOD::MSG_PRINT_CONTROL_SET_DOC_SIZE_INFO(&map.CMB_page);
+    @call oself::MSG_VIS_DRAW(DF_PRINT, gstate);
+    GrNewPage(gstate, PEC_FORM_FEED);
+    @call printCtrlOD::MSG_PRINT_CONTROL_PRINTING_COMPLETED();
+}
+
+/***********************************************************************
+ *              DocIsOnPage
+ ***********************************************************************
+ * SYNOPSIS:    Test if a point is on the page. Allow 1 point more, because the
+ *              page size is an integer: A4 is 595.28 points wide.
+ * PARAMETERS:  mapP - map block
+ *              pointP - point
+ * RETURN:      TRUE if yes
+ ***********************************************************************/
+static Boolean _pascal
+DocIsOnPage(CadMapBlock *mapP, PointDWFixed *pointP)
+{
+    return pointP->PDF_x.DWF_int >= -1 && pointP->PDF_y.DWF_int >= -1 &&
+           pointP->PDF_x.DWF_int <= (sdword) mapP->CMB_page.PSR_width &&
+           pointP->PDF_y.DWF_int <= (sdword) mapP->CMB_page.PSR_height;
+}
+
+/***********************************************************************
+ *              DocGetTool
+ ***********************************************************************
+ * SYNOPSIS:    Get the current tool. It runs in this thread.
+ * RETURN:      tool, CadToolClass if global.toolOn is TRUE
+ ***********************************************************************/
+static optr _pascal
+DocGetTool(void)
+{
+    optr toolO;
+
+    ObjLockObjBlock(OptrToHandle(@CadHead));
+    toolO = ((GrObjHeadInstance *) LMemDeref(@CadHead))->GH_floater;
+    MemUnlock(OptrToHandle(@CadHead));
+    return toolO;
+}
+
+/***********************************************************************
+ *              MSG_CAD_DOCUMENT_ENTER_POINT for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    Use the text of a point in the same way as a click, but without
+ *              snap.
+ * PARAMETERS:  textH
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_CAD_DOCUMENT_ENTER_POINT
+{
+    LocalNumericFormat format;
+    PointDWFixed point;
+    PointDWFixed lastPoint;
+    CadMapBlock map;
+    CadCommandFlags type;
+    Boolean isNumber;
+    sdword number;
+    TCHAR *textP;
+    optr toolO;
+    optr errorO = NullOptr;
+
+    /* The field is enabled only for a CAD tool, but the user can be fast */
+    if (!global.toolOn) {
+        MemFree(textH);
+        return;
+    }
+
+    CadDocGetMapBlock(pself->GDI_fileHandle, &map);
+    LocalGetNumericFormat(&format);
+    textP = MemLock(textH);
+    lastPoint = pself->CDI_lastPoint;
+    toolO = DocGetTool();
+    type = @call toolO::MSG_CAD_TOOL_GET_NUMBER_TYPE();
+    isNumber = type && CadPointReadNumber(&map.CMB_units, textP,
+                                          format.decimalSeparator, type,
+                                          &number);
+    if (isNumber) {
+        if (!@call toolO::MSG_CAD_TOOL_USE_NUMBER(number)) {
+            errorO = @NoDirectionError;
+        }
+    } else if (!CadPointRead(&map.CMB_units, textP, format.decimalSeparator,
+                             &lastPoint, &point)) {
+        errorO = @PointFormatError;
+    } else if (!DocIsOnPage(&map, &point)) {
+        errorO = @PointOutsideError;
+    }
+    MemUnlock(textH);
+
+    if (errorO) {
+        @send CadPointField::MSG_CAD_POINT_FIELD_RETRY(textH);
+        UserStandardDialogOptr((void*)0, (void*)0, NullOptr, NullOptr, errorO,
+            (CDT_ERROR << CDBF_DIALOG_TYPE_OFFSET) |
+            (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
+        return;
+    }
+    MemFree(textH);
+
+    if (!isNumber) {
+        pself = ObjDerefGen(oself);
+        pself->CDI_lastPoint = point;
+        @call toolO::MSG_CAD_TOOL_USE_POINT(&point);
+    }
+}
+
+/***********************************************************************
+ *              MSG_CAD_DOCUMENT_SET_LAST_POINT for CadDocumentClass
+ ***********************************************************************/
+@method CadDocumentClass, MSG_CAD_DOCUMENT_SET_LAST_POINT
+{
+    pself->CDI_lastPoint = *pointP;
+}
+
+/***********************************************************************
+ *              DocUpdatePointer
+ ***********************************************************************
+ * SYNOPSIS:    The pointer has a new position in the drawing. Move the
+ *              cross-hair and show the coordinates. With a CAD tool both show
+ *              the snapped point.
+ * PARAMETERS:  documentO - document
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DocUpdatePointer(optr documentO)
+{
+    CadDocumentInstance *docP = ObjDerefGen(documentO);
+    CadCrossHair cross = docP->CDI_cross;
+    sword xPos = docP->CDI_pointerX;
+    sword yPos = docP->CDI_pointerY;
+    VMFileHandle fileH = docP->GDI_fileHandle;
+    GStateHandle gstateH;
+    PointDWFixed point;
+    CadMapBlock map;
+    Boolean isActive = (global.body == DocGetObject(fileH, @CadBodyTemplate));
+
+    gstateH = @call documentO::MSG_VIS_VUP_CREATE_GSTATE();
+    CadCrossGetPoint(gstateH, xPos, yPos, &point);
+    if (global.toolOn && isActive) {
+        CadToolSnapPointer(DocGetTool(), &point);
+    }
+    if ((global.viewOptions & CAD_VO_CROSS_HAIR) &&
+        !CadBodyIsEditing(global.body)) {
+        CadCrossMove(gstateH, &cross, &point);
+    } else {
+        CadCrossHide(gstateH, &cross);
+    }
+    GrDestroyState(gstateH);
+
+    docP = ObjDerefGen(documentO);
+    docP->CDI_cross = cross;
+
+    /* The status line belongs to the active drawing. A command that waits for
+     * its next point shows the distance to this point, see Tools/cadtool. */
+    if (isActive &&
+        !(global.toolStarted && (global.viewOptions & CAD_VO_POLAR))) {
+        CadDocGetMapBlock(fileH, &map);
+        CadStatusShowPosition(&map.CMB_units, &point);
+    }
+}
+
+/***********************************************************************
+ *              MSG_META_PTR for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    The pointer moved. Move the cross-hair first, because the tools
+ *              and the snap can need more time.
+ * PARAMETERS:  xPosition, yPosition - position in the window
+ *              inputState
+ * RETURN:      retVal
+ ***********************************************************************/
+@method CadDocumentClass, MSG_META_PTR
+{
+    pself = ObjDerefGen(oself);
+    pself->CDI_pointerX = xPosition;
+    pself->CDI_pointerY = yPosition;
+    DocUpdatePointer(oself);
+    @callsuper();
+}
+
+/***********************************************************************
+ *              MSG_CAD_DOCUMENT_HIDE_CROSS for CadDocumentClass
+ ***********************************************************************/
+@method CadDocumentClass, MSG_CAD_DOCUMENT_HIDE_CROSS
+{
+    DocHideCross(oself);
+}
+
+/***********************************************************************
+ *              MSG_META_CONTENT_LEAVE for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    The pointer left the view. Remove the cross-hair.
+ * PARAMETERS:  view
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_META_CONTENT_LEAVE
+{
+    DocHideCross(oself);
+    @callsuper();
+}
+
+/***********************************************************************
+ *              MSG_META_CONTENT_VIEW_ORIGIN_CHANGED for CadDocumentClass
+ ***********************************************************************
+ * SYNOPSIS:    The view scrolled and the cross-hair went with the drawing.
+ *              Bring it back to the pointer.
+ * PARAMETERS:  viewWindow, yOrigin, xOrigin
+ * RETURN:      void
+ ***********************************************************************/
+@method CadDocumentClass, MSG_META_CONTENT_VIEW_ORIGIN_CHANGED
+{
+    @callsuper();
+    pself = ObjDerefGen(oself);
+    if (pself->CDI_cross.CCH_visible) {
+        DocUpdatePointer(oself);
+    }
+}

@@ -1,0 +1,132 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        UI/dialogs.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Dialogs.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "UI/appui.goh"
+
+/*
+ * Units and Scale. Units/unitsui fills it each time it opens. It is modal, so
+ * that the active document cannot change.
+ *
+ * ATTENTION: GOC cannot link a child of another source file to its parent.
+ * Thus the dialog only has an upward link and is no child of the application.
+ */
+@start DialogResource;
+
+@object GenInteractionClass CadUnitsDialog = {
+    GI_link = @CadPrimary;
+    GI_visMoniker = "Units and Scale";
+    GI_comp = @CadUnitList, @CadScaleGroup, @CadDecimalsValue,
+              @CadFractionNote, @CadScaleNote, @CadUnitsOKTrigger, @CadUnitsCancelTrigger;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_COMMAND;
+    GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
+}
+
+@object GenItemGroupClass CadUnitList = {
+    GI_visMoniker = 'U', "Unit:";
+    GI_comp = @CadMillimeterItem, @CadCentimeterItem, @CadMeterItem,
+              @CadInchItem, @CadFootItem, @CadInchFractionItem,
+              @CadFootInchItem;
+    GIGI_selection = CUT_MILLIMETER;
+    GIGI_numSelections = 1;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+    HINT_PLACE_MONIKER_TO_LEFT;
+}
+
+@object GenItemClass CadMillimeterItem = {
+    GI_visMoniker = "Millimeters (mm)";
+    GII_identifier = CUT_MILLIMETER;
+}
+
+@object GenItemClass CadCentimeterItem = {
+    GI_visMoniker = "Centimeters (cm)";
+    GII_identifier = CUT_CENTIMETER;
+}
+
+@object GenItemClass CadMeterItem = {
+    GI_visMoniker = "Meters (m)";
+    GII_identifier = CUT_METER;
+}
+
+@object GenItemClass CadInchItem = {
+    GI_visMoniker = "Inches (in)";
+    GII_identifier = CUT_INCH;
+}
+
+@object GenItemClass CadFootItem = {
+    GI_visMoniker = "Feet (ft)";
+    GII_identifier = CUT_FOOT;
+}
+
+@object GenItemClass CadInchFractionItem = {
+    GI_visMoniker = "Inches with fractions (3 1/2\")";
+    GII_identifier = CUT_INCH_FRACTION;
+}
+
+@object GenItemClass CadFootInchItem = {
+    GI_visMoniker = "Feet and inches (5'-3 1/2\")";
+    GII_identifier = CUT_FOOT_INCH;
+}
+
+@object GenInteractionClass CadScaleGroup = {
+    GI_visMoniker = "Scale (paper : real):";
+    GI_comp = @CadPaperValue, @CadRealValue;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_PLACE_MONIKER_TO_LEFT;
+}
+
+@object GenValueClass CadPaperValue = {
+    GVLI_value = MakeWWFixed(1);
+    GVLI_minimum = MakeWWFixed(1);
+    GVLI_maximum = MakeWWFixed(CAD_MAX_SCALE);
+}
+
+@object GenValueClass CadRealValue = {
+    GI_visMoniker = ":";
+    GVLI_value = MakeWWFixed(1);
+    GVLI_minimum = MakeWWFixed(1);
+    GVLI_maximum = MakeWWFixed(CAD_MAX_SCALE);
+}
+
+@object GenValueClass CadDecimalsValue = {
+    GI_visMoniker = 'D', "Decimal places:";
+    GVLI_maximum = MakeWWFixed(CAD_MAX_DECIMALS);
+}
+
+/* See unitFractions in Units/cadunits */
+@object GenGlyphClass CadFractionNote = {
+    GI_visMoniker = "Smallest fraction for 1, 2, 3 places: 1/8, 1/16, 1/64.";
+}
+
+@object GenGlyphClass CadScaleNote = {
+    GI_visMoniker = "Existing objects keep their size on paper.";
+}
+
+@object GenTriggerClass CadUnitsOKTrigger = {
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    GI_visMoniker = "OK";
+    GTI_destination = (TO_APP_MODEL);
+    GTI_actionMsg = MSG_CAD_DOCUMENT_CHANGE_UNITS;
+    ATTR_GEN_TRIGGER_ACTION_DATA = (TRUE);
+    ATTR_GEN_TRIGGER_INTERACTION_COMMAND = (IC_OK);
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+@object GenTriggerClass CadUnitsCancelTrigger = {
+    ATTR_GEN_TRIGGER_INTERACTION_COMMAND = (IC_DISMISS);
+    HINT_SEEK_REPLY_BAR;
+}
+
+@end DialogResource;

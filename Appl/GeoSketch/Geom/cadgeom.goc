@@ -1,0 +1,272 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        cadgeom.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Vectors on the paper, see cadgeom.goh. Tests/geomtest.c tests this
+ *      file on the host.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+
+/***********************************************************************
+ *              CadGeomGetVector
+ ***********************************************************************
+ * SYNOPSIS:    Get the way from one point to another one.
+ * PARAMETERS:  fromP, toP - points, less than 32768 points away
+ *              vectorP - result
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadGeomGetVector(PointDWFixed *fromP, PointDWFixed *toP, CadVector *vectorP)
+{
+    vectorP->CV_x = ((toP->PDF_x.DWF_int - fromP->PDF_x.DWF_int) << 16) +
+                    (dword) toP->PDF_x.DWF_frac -
+                    (dword) fromP->PDF_x.DWF_frac;
+    vectorP->CV_y = ((toP->PDF_y.DWF_int - fromP->PDF_y.DWF_int) << 16) +
+                    (dword) toP->PDF_y.DWF_frac -
+                    (dword) fromP->PDF_y.DWF_frac;
+}
+
+/***********************************************************************
+ *              CadGeomAddVector
+ ***********************************************************************
+ * SYNOPSIS:    Get the point at the end of a vector.
+ * PARAMETERS:  pointP - start
+ *              vectorP - way
+ *              resultP - result, can be pointP
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadGeomAddVector(PointDWFixed *pointP, CadVector *vectorP,
+                 PointDWFixed *resultP)
+{
+    dword x = (vectorP->CV_x & 0xffff) + pointP->PDF_x.DWF_frac;
+    dword y = (vectorP->CV_y & 0xffff) + pointP->PDF_y.DWF_frac;
+
+    resultP->PDF_x.DWF_int = pointP->PDF_x.DWF_int + (vectorP->CV_x >> 16) +
+                             (x >> 16);
+    resultP->PDF_x.DWF_frac = (word) x;
+    resultP->PDF_y.DWF_int = pointP->PDF_y.DWF_int + (vectorP->CV_y >> 16) +
+                             (y >> 16);
+    resultP->PDF_y.DWF_frac = (word) y;
+}
+
+/***********************************************************************
+ *              CadGeomGetLength
+ ***********************************************************************
+ * SYNOPSIS:    Get the length of a vector.
+ * PARAMETERS:  vectorP - vector
+ * RETURN:      length, WWFixed
+ * STRATEGY:    The square root of the kernel has an error of 1/50000. One step
+ *              of Newton makes it exact to the last bit: the new length is the
+ *              mean of l and (x * x + y * y) / l.
+ ***********************************************************************/
+sdword _pascal
+CadGeomGetLength(CadVector *vectorP)
+{
+    sdword x = (vectorP->CV_x < 0) ? -vectorP->CV_x : vectorP->CV_x;
+    sdword y = (vectorP->CV_y < 0) ? -vectorP->CV_y : vectorP->CV_y;
+    sdword size = max(x, y);
+    sdword length;
+    word down = 0;
+    word up = 0;
+
+    if (!x || !y) {
+        return size;
+    }
+
+    /* The sum of the squares must be a WWFixed with many valid bits */
+    for (; size >= (sdword) MakeWWFixed(64); size >>= 1) {
+        down++;
+    }
+    for (; size < (sdword) MakeWWFixed(32); size <<= 1) {
+        up++;
+    }
+    length = GrSqrRootWWFixed(
+        GrMulWWFixed((x >> down) << up, (x >> down) << up) +
+        GrMulWWFixed((y >> down) << up, (y >> down) << up));
+    length = (length << down) >> up;
+    if (!length) {
+        length = 1;
+    }
+    return length + ((CadMulDiv(x, x, length) + CadMulDiv(y, y, length) -
+                      length + 1) >> 1);
+}
+
+/***********************************************************************
+ *              CadGeomGetUnit
+ ***********************************************************************
+ * SYNOPSIS:    Get the direction of a vector.
+ * PARAMETERS:  vectorP - vector
+ *              unitP - result: vector with the length CAD_UNIT_ONE, or 0, 0 if
+ *                      there is no direction. Can be vectorP.
+ * RETURN:      length, WWFixed
+ * STRATEGY:    The length of a short vector has only a few valid bits. Thus
+ *              make the vector long first.
+ ***********************************************************************/
+sdword _pascal
+CadGeomGetUnit(CadVector *vectorP, CadVector *unitP)
+{
+    CadVector large = *vectorP;
+    word up = 0;
+    sdword length;
+
+    if (!large.CV_x && !large.CV_y) {
+        *unitP = large;
+        return 0;
+    }
+    while (max(CadAbs(large.CV_x), CadAbs(large.CV_y)) < CAD_UNIT_ONE / 2) {
+        large.CV_x <<= 1;
+        large.CV_y <<= 1;
+        up++;
+    }
+    length = CadGeomGetLength(&large);
+    unitP->CV_x = CadMulDiv(large.CV_x, CAD_UNIT_ONE, length);
+    unitP->CV_y = CadMulDiv(large.CV_y, CAD_UNIT_ONE, length);
+    return up ? ((length >> (up - 1)) + 1) >> 1 : length;
+}
+
+/***********************************************************************
+ *              CadGeomIntersect
+ ***********************************************************************
+ * SYNOPSIS:    Get the intersection of two lines without ends.
+ * PARAMETERS:  aP, aUnitP - point and unit vector of the first line
+ *              bP, bUnitP - the same of the second line
+ *              distP - result: way on the first line from aP, WWFixed
+ * RETURN:      FALSE if the lines are parallel (angle less than 0.01 degree)
+ ***********************************************************************/
+Boolean _pascal
+CadGeomIntersect(PointDWFixed *aP, CadVector *aUnitP, PointDWFixed *bP,
+                 CadVector *bUnitP, sdword *distP)
+{
+    CadVector way;
+    sdword sine = CadGeomGetCross(aUnitP, bUnitP);
+
+    if (sine < CAD_UNIT_ONE / 8192 && sine > -CAD_UNIT_ONE / 8192) {
+        return FALSE;
+    }
+    CadGeomGetVector(aP, bP, &way);
+    *distP = CadMulDiv(CadGeomGetCross(&way, bUnitP), CAD_UNIT_ONE, sine);
+    return TRUE;
+}
+
+/***********************************************************************
+ *              CadGeomGetCross, CadGeomGetDot
+ ***********************************************************************
+ * SYNOPSIS:    Get the cross or dot product of a vector with a unit vector.
+ * PARAMETERS:  vectorP - vector
+ *              unitP - unit vector
+ * RETURN:      product in the format of vectorP. For a point, cross is the
+ *              distance from the line, and dot is the way on the line.
+ ***********************************************************************/
+sdword _pascal
+CadGeomGetCross(CadVector *vectorP, CadVector *unitP)
+{
+    return CadMulDiv(vectorP->CV_x, unitP->CV_y, CAD_UNIT_ONE) -
+           CadMulDiv(vectorP->CV_y, unitP->CV_x, CAD_UNIT_ONE);
+}
+
+sdword _pascal
+CadGeomGetDot(CadVector *vectorP, CadVector *unitP)
+{
+    return CadMulDiv(vectorP->CV_x, unitP->CV_x, CAD_UNIT_ONE) +
+           CadMulDiv(vectorP->CV_y, unitP->CV_y, CAD_UNIT_ONE);
+}
+
+/***********************************************************************
+ *              CadGeomGoAlong
+ ***********************************************************************
+ * SYNOPSIS:    Get a point on a line.
+ * PARAMETERS:  pointP, unitP - point and unit vector of the line
+ *              distance - way from the point, WWFixed
+ *              resultP - result, can be pointP
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadGeomGoAlong(PointDWFixed *pointP, CadVector *unitP, sdword distance,
+               PointDWFixed *resultP)
+{
+    CadVector way;
+
+    way.CV_x = CadMulDiv(unitP->CV_x, distance, CAD_UNIT_ONE);
+    way.CV_y = CadMulDiv(unitP->CV_y, distance, CAD_UNIT_ONE);
+    CadGeomAddVector(pointP, &way, resultP);
+}
+
+/***********************************************************************
+ *              CadGeomGetAngle
+ ***********************************************************************
+ * SYNOPSIS:    Get the direction of a vector.
+ * PARAMETERS:  vectorP - vector, not 0, 0
+ * RETURN:      1/10000 degree, 0 to 3599999
+ * STRATEGY:    Start with an approximation (error 0.3 degree). Then the sine of
+ *              the remaining angle is almost the angle itself.
+ ***********************************************************************/
+sdword _pascal
+CadGeomGetAngle(CadVector *vectorP)
+{
+    CadVector unit;
+    CadVector check;
+    sdword x;
+    sdword y;
+    sdword slope;
+    sdword angle;
+
+    CadGeomGetUnit(vectorP, &unit);
+    x = CadAbs(unit.CV_x);
+    y = CadAbs(unit.CV_y);
+    slope = (x > y) ? CadMulDiv(y, MakeWWFixed(1), x) :
+                      CadMulDiv(x, MakeWWFixed(1), y);
+    angle = CadMulDiv(slope, 450000 +
+                      CadMulDiv((sdword) MakeWWFixed(1) - slope, 156400,
+                                MakeWWFixed(1)), MakeWWFixed(1));
+    if (y > x) {
+        angle = 900000 - angle;
+    }
+    if (unit.CV_x < 0) {
+        angle = 1800000 - angle;
+    }
+    if (unit.CV_y > 0) {                /* Y goes down */
+        angle = 3600000 - angle;
+    }
+    if (angle >= 3600000) {
+        angle -= 3600000;
+    }
+
+    CadPointGetDirection(angle, &check);
+    angle -= CadMulDiv(CadGeomGetCross(&check, &unit), CAD_RADIAN,
+                       CAD_UNIT_ONE);
+    if (angle < 0) {
+        angle += 3600000;
+    }
+    return (angle >= 3600000) ? angle - 3600000 : angle;
+}
+
+/***********************************************************************
+ *              CadGeomGetMean
+ ***********************************************************************
+ * SYNOPSIS:    Get the square root of a product of 64 bits.
+ * PARAMETERS:  a, b - factors
+ * RETURN:      root, or 0 if a factor is not more than 0
+ * STRATEGY:    Newton. The value is always too large until it is correct.
+ ***********************************************************************/
+sdword _pascal
+CadGeomGetMean(sdword a, sdword b)
+{
+    sdword root = (a >> 1) + (b >> 1) + 1;
+    sdword difference;
+
+    if (a <= 0 || b <= 0) {
+        return 0;
+    }
+    while ((difference = root - CadMulDiv(a, b, root)) > 1) {
+        root -= difference >> 1;
+    }
+    return root;
+}

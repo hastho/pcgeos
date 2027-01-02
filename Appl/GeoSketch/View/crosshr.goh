@@ -1,0 +1,52 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        View/crosshr.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Cross-hair from ruler to ruler. This part does not know the document,
+ *      so that another program can use it.
+ *
+ ***********************************************************************/
+
+#ifndef _CROSSHR_GOH_
+#define _CROSSHR_GOH_
+
+typedef ByteFlags CadCrossParts;
+#define CCP_HORIZONTAL          0x01
+#define CCP_VERTICAL            0x02
+#define CCP_BOTH                (CCP_HORIZONTAL | CCP_VERTICAL)
+
+/*
+ * The cross-hair is two lines without end at a document position. It is not
+ * bound to the window, because then no scroll can leave pixels: the view
+ * copies the old lines with the drawing, and the new strip draws its part of
+ * the same lines. Each window needs one structure.
+ */
+typedef struct {
+    Boolean         CCH_visible;
+    PointDWFixed    CCH_point;          /* document coordinates */
+} CadCrossHair;
+
+/* Draw the lines in invert mode. A second call removes them. */
+extern void _pascal CadCrossDraw(GStateHandle gstateH, PointDWFixed *pointP,
+                                 CadCrossParts parts);
+
+/* Get the document position of a mouse event */
+extern void _pascal CadCrossGetPoint(GStateHandle gstateH, sword xPos,
+                                     sword yPos, PointDWFixed *pointP);
+
+/* Show the cross-hair, or move it. pointP - from CadCrossGetPoint */
+extern void _pascal CadCrossMove(GStateHandle gstateH, CadCrossHair *crossP,
+                                 PointDWFixed *pointP);
+
+extern void _pascal CadCrossHide(GStateHandle gstateH, CadCrossHair *crossP);
+
+/* Call this at the end of each redraw of the window */
+extern void _pascal CadCrossRedraw(GStateHandle gstateH,
+                                   CadCrossHair *crossP);
+
+#endif

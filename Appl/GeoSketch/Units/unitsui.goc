@@ -1,0 +1,261 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Units/unitsui.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Status line and dialog of the units. The functions run in the
+ *      application thread, CadCoordinateClass in the UI thread.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "UI/appui.goh"
+@include "UI/dialogs.goh"
+@include "UI/strings.goh"
+@classdecl CadCoordinateClass;
+
+/* Finest grid distance in the dialog: 1/10000, or 1/128 inch */
+#define GRID_LAST_DECIMALS      4
+#define GRID_LAST_POWER         7
+
+/* Space for a unit name and two numbers */
+#define STATUS_LENGTH           (16 + 2 * CAD_NUMBER_LENGTH)
+
+/***********************************************************************
+ *              MSG_CAD_COORDINATE_SET for CadCoordinateClass
+ ***********************************************************************
+ * SYNOPSIS:    Show a coordinate, or nothing for CAD_NO_COORDINATE.
+ * PARAMETERS:  value
+ *              decimals - with CAD_CT_...
+ * RETURN:      void
+ ***********************************************************************/
+@method CadCoordinateClass, MSG_CAD_COORDINATE_SET
+{
+    LocalNumericFormat format;
+    TCHAR text[CAD_NUMBER_LENGTH];
+    word changes = pself->CCI_decimals ^ decimals;
+    optr labelO;
+
+    if (pself->CCI_value == value && !changes) {
+        return;
+    }
+    pself->CCI_value = value;
+    pself->CCI_decimals = decimals;
+
+    if (changes & CAD_CT_MASK) {
+        if (OptrToChunk(oself) == OptrToChunk(@CadStatusX)) {
+            labelO = (decimals & CAD_CT_POLAR) ? @LengthMoniker :
+                     (decimals & CAD_CT_SIZE) ? @WidthMoniker : @XMoniker;
+        } else {
+            labelO = (decimals & CAD_CT_POLAR) ? @AngleMoniker :
+                     (decimals & CAD_CT_SIZE) ? @HeightMoniker : @YMoniker;
+        }
+        @call oself::MSG_GEN_REPLACE_VIS_MONIKER_OPTR(labelO, VUM_NOW);
+    }
+
+    text[0] = 0;
+    if (value != CAD_NO_COORDINATE) {
+        LocalGetNumericFormat(&format);
+        CadUnitsFormat(text, value, decimals & ~CAD_CT_MASK,
+                       format.decimalSeparator);
+    }
+    @call oself::MSG_VIS_TEXT_REPLACE_ALL_PTR(text, 0);
+}
+
+/***********************************************************************
+ *              StatusSend
+ ***********************************************************************
+ * SYNOPSIS:    Show a pair of numbers.
+ * PARAMETERS:  xValue, yValue
+ *              xDecimals, yDecimals - with CAD_CT_...
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+StatusSend(sdword xValue, word xDecimals, sdword yValue, word yDecimals)
+{
+    @send, forceQueue, checkDuplicate, replace
+        CadStatusX::MSG_CAD_COORDINATE_SET(xValue, xDecimals);
+    @send, forceQueue, checkDuplicate, replace
+        CadStatusY::MSG_CAD_COORDINATE_SET(yValue, yDecimals);
+}
+
+/***********************************************************************
+ *              CadStatusShowPosition
+ ***********************************************************************/
+void _pascal
+CadStatusShowPosition(CadUnits *unitsP, PointDWFixed *pointP)
+{
+    sdword xValue;
+    sdword yValue;
+
+    CadUnitsGetPosition(unitsP, pointP, &xValue, &yValue);
+    StatusSend(xValue, CadUnitsGetFormat(unitsP), yValue,
+               CadUnitsGetFormat(unitsP));
+}
+
+/***********************************************************************
+ *              CadStatusClearNumbers
+ ***********************************************************************/
+void _pascal
+CadStatusClearNumbers(void)
+{
+    StatusSend(CAD_NO_COORDINATE, 0, CAD_NO_COORDINATE, 0);
+}
+
+/***********************************************************************
+ *              CadStatusShowDistance
+ ***********************************************************************/
+void _pascal
+CadStatusShowDistance(CadUnits *unitsP, PointDWFixed *startP,
+                      PointDWFixed *endP, word type)
+{
+    word decimals = CadUnitsGetFormat(unitsP);
+    CadVector way;
+    DWFixed size;
+    sdword first;
+
+    CadGeomGetVector(startP, endP, &way);
+    if (type == CAD_CT_POLAR) {
+        first = CadGeomGetLength(&way);
+        size.DWF_int = first >> 16;
+        size.DWF_frac = (word) first;
+        StatusSend(CadUnitsToReal(unitsP, &size, decimals),
+                   decimals | CAD_CT_POLAR,
+                   (CadGeomGetAngle(&way) + CAD_DEGREE / 200) /
+                       (CAD_DEGREE / 100),
+                   2 | CAD_CT_POLAR);
+        return;
+    }
+    way.CV_x = CadAbs(way.CV_x);
+    way.CV_y = CadAbs(way.CV_y);
+    size.DWF_int = way.CV_x >> 16;
+    size.DWF_frac = (word) way.CV_x;
+    first = CadUnitsToReal(unitsP, &size, decimals);
+    size.DWF_int = way.CV_y >> 16;
+    size.DWF_frac = (word) way.CV_y;
+    StatusSend(first, decimals | CAD_CT_SIZE,
+               CadUnitsToReal(unitsP, &size, decimals),
+               decimals | CAD_CT_SIZE);
+}
+
+/***********************************************************************
+ *              CadStatusGetUnitName
+ ***********************************************************************
+ * SYNOPSIS:    Get the short name of a unit.
+ * PARAMETERS:  unit - CadUnitType
+ * RETURN:      optr of the text
+ ***********************************************************************/
+optr _pascal
+CadStatusGetUnitName(word unit)
+{
+    switch (unit) {
+        case CUT_MILLIMETER:
+            return @MillimeterName;
+        case CUT_CENTIMETER:
+            return @CentimeterName;
+        case CUT_METER:
+            return @MeterName;
+        case CUT_FOOT:
+            return @FootName;
+        default:
+            return @InchName;
+    }
+}
+
+/***********************************************************************
+ *              CadStatusShowUnits
+ ***********************************************************************/
+void _pascal
+CadStatusShowUnits(CadUnits *unitsP)
+{
+    TCHAR text[STATUS_LENGTH];
+    optr nameO;
+
+    text[0] = 0;
+    if (unitsP) {
+        nameO = CadStatusGetUnitName(unitsP->CU_unit);
+        MemLock(OptrToHandle(nameO));
+        strncat(text, LMemDeref(nameO), 15);
+        MemUnlock(OptrToHandle(nameO));
+        strcat(text, "  ");
+        CadUnitsFormat(text + strlen(text), unitsP->CU_paper, 0, 0);
+        strcat(text, ":");
+        CadUnitsFormat(text + strlen(text), unitsP->CU_real, 0, 0);
+    }
+    @call CadStatusUnits::MSG_VIS_TEXT_REPLACE_ALL_PTR(text, 0);
+
+    /* The next mouse event shows coordinates with the new units */
+    CadStatusClearNumbers();
+}
+
+/***********************************************************************
+ *              CadGridShow
+ ***********************************************************************
+ * STRATEGY:    A grid can be finer than the decimals of the drawing. Use more
+ *              decimals until the text has the exact distance.
+ ***********************************************************************/
+void _pascal
+CadGridShow(CadUnits *unitsP, sdword spacing, GridOptions options)
+{
+    LocalNumericFormat format;
+    TCHAR text[CAD_NUMBER_LENGTH];
+    DWFixed paper;
+    DWFixed rounded;
+    sdword real;
+    sdword difference;
+    word decimals = CadUnitsGetFormat(unitsP);
+    word last = (decimals & CUF_FRACTION) ? decimals | GRID_LAST_POWER :
+                                            GRID_LAST_DECIMALS;
+
+    paper.DWF_int = spacing >> 16;
+    paper.DWF_frac = (word) spacing;
+    while (TRUE) {
+        real = CadUnitsToReal(unitsP, &paper, decimals);
+        CadUnitsToPaper(unitsP, real, decimals, &rounded);
+        difference = (rounded.DWF_int << 16) + rounded.DWF_frac - spacing;
+        if (decimals >= last || CadAbs(difference) <= 1) {
+            break;
+        }
+        decimals++;
+    }
+    LocalGetNumericFormat(&format);
+    CadUnitsFormat(text, real, decimals, format.decimalSeparator);
+    @call CadGridField::MSG_VIS_TEXT_REPLACE_ALL_PTR(text, 0);
+    @call CadGridField::MSG_GEN_TEXT_SET_MODIFIED_STATE(FALSE);
+    @call CadGridOptions::MSG_GEN_BOOLEAN_GROUP_SET_GROUP_STATE(options, 0);
+}
+
+/***********************************************************************
+ *              CadUnitsOpenDialog
+ ***********************************************************************/
+void _pascal
+CadUnitsOpenDialog(CadUnits *unitsP)
+{
+    @call CadUnitList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
+        unitsP->CU_unit, FALSE);
+    @call CadPaperValue::MSG_GEN_VALUE_SET_INTEGER_VALUE(unitsP->CU_paper,
+                                                         FALSE);
+    @call CadRealValue::MSG_GEN_VALUE_SET_INTEGER_VALUE(unitsP->CU_real,
+                                                        FALSE);
+    @call CadDecimalsValue::MSG_GEN_VALUE_SET_INTEGER_VALUE(
+        unitsP->CU_decimals, FALSE);
+    @call CadUnitsDialog::MSG_GEN_INTERACTION_INITIATE();
+}
+
+/***********************************************************************
+ *              CadUnitsReadDialog
+ ***********************************************************************/
+void _pascal
+CadUnitsReadDialog(CadUnits *unitsP)
+{
+    /* The gadgets keep the limits */
+    unitsP->CU_unit = @call CadUnitList::MSG_GEN_ITEM_GROUP_GET_SELECTION();
+    unitsP->CU_paper = @call CadPaperValue::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    unitsP->CU_real = @call CadRealValue::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+    unitsP->CU_decimals =
+        @call CadDecimalsValue::MSG_GEN_VALUE_GET_INTEGER_VALUE();
+}

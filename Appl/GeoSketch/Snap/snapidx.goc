@@ -1,0 +1,443 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Snap/snapidx.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Index by area for snap points.
+ *
+ *      The drawing is divided into tiles of 32 x 32 points. 16 x 16 lists
+ *      hold the points of the tiles. The pattern of the lists repeats every
+ *      512 points, thus the drawing can have any size. The list of a tile can
+ *      also have points from far away, and the distance test removes them.
+ *
+ *      The points are in blocks of 7 KB. There is a block only when it is
+ *      needed.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+
+#define INDEX_TILE_SHIFT    5           /* tile = 32 points */
+#define INDEX_SIDE          16          /* lists in one direction, 2^n */
+#define INDEX_BLOCK_POINTS  512         /* 2^n */
+#define INDEX_MAX_BLOCKS    100
+#define INDEX_NO_POINT      0xffff
+#define INDEX_BLOCK_CURVES  170         /* curves in a block of 7 KB */
+#define INDEX_MAX_COORD     32000       /* limit of the bounds */
+
+typedef struct {
+    PointDWFixed    IP_point;
+    word            IP_next;            /* next point of the same list */
+} IndexPoint;
+
+/* Block of global.snapIndex */
+typedef struct {
+    optr            IH_body;
+    word            IH_count;
+    Boolean         IH_incomplete;      /* not all points are in the index */
+    word            IH_lists[INDEX_SIDE * INDEX_SIDE];  /* last point first */
+    MemHandle       IH_blocks[INDEX_MAX_BLOCKS];
+    word            IH_curveCount;
+    MemHandle       IH_curveBlocks[INDEX_MAX_BLOCKS];
+} IndexHeader;
+
+/***********************************************************************
+ *              IndexGetDistance
+ ***********************************************************************
+ * SYNOPSIS:    Get the absolute distance of two coordinates.
+ * PARAMETERS:  aP, bP - coordinates
+ * RETURN:      distance, or 0x7fffffff if it is too large for WWFixed
+ ***********************************************************************/
+static WWFixedAsDWord _pascal
+IndexGetDistance(DWFixed *aP, DWFixed *bP)
+{
+    sdword diff = aP->DWF_int - bP->DWF_int;
+
+    if (diff > 32000 || diff < -32000) {
+        return 0x7fffffff;
+    }
+    diff = (diff << 16) + (dword) aP->DWF_frac - (dword) bP->DWF_frac;
+    return (diff < 0) ? -diff : diff;
+}
+
+/***********************************************************************
+ *              CadSnapTestPoint
+ ***********************************************************************
+ * SYNOPSIS:    Keep a point if it is not farther away than the best one. Of
+ *              two points with the same distance the last one wins.
+ * PARAMETERS:  searchP - search
+ *              pointP - snap point
+ * RETURN:      TRUE if the point is the best one now
+ ***********************************************************************/
+Boolean _pascal
+CadSnapTestPoint(CadSnapSearch *searchP, PointDWFixed *pointP)
+{
+    WWFixedAsDWord distX;
+    WWFixedAsDWord distY;
+
+    /* A square around the pointer is sufficient and fast */
+    distX = IndexGetDistance(&searchP->CSR_point.PDF_x, &pointP->PDF_x);
+    if (distX > searchP->CSR_limit) {
+        return FALSE;
+    }
+    distY = IndexGetDistance(&searchP->CSR_point.PDF_y, &pointP->PDF_y);
+    if (distY > searchP->CSR_limit) {
+        return FALSE;
+    }
+    searchP->CSR_limit = max(distX, distY);
+    searchP->CSR_result = *pointP;
+    searchP->CSR_found = TRUE;
+    return TRUE;
+}
+
+/***********************************************************************
+ *              CadIndexFree
+ ***********************************************************************
+ * SYNOPSIS:    Remove the index, because an object changed or the drawing
+ *              closes. This is fast if there is no index.
+ * PARAMETERS:  bodyO - only if the index is for this body, NullOptr for any
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadIndexFree(optr bodyO)
+{
+    IndexHeader *headerP;
+    word blocks;
+    word i;
+
+    if (!global.snapIndex || (bodyO && !CadIndexIsValid(bodyO))) {
+        return;
+    }
+    headerP = MemLock(global.snapIndex);
+    blocks = (headerP->IH_count + INDEX_BLOCK_POINTS - 1) /
+             INDEX_BLOCK_POINTS;
+    for (i = 0; i < blocks; i++) {
+        MemFree(headerP->IH_blocks[i]);
+    }
+    blocks = (headerP->IH_curveCount + INDEX_BLOCK_CURVES - 1) /
+             INDEX_BLOCK_CURVES;
+    for (i = 0; i < blocks; i++) {
+        MemFree(headerP->IH_curveBlocks[i]);
+    }
+    MemFree(global.snapIndex);
+    global.snapIndex = NullHandle;
+}
+
+/***********************************************************************
+ *              CadIndexStart
+ ***********************************************************************
+ * SYNOPSIS:    Start a new and empty index. Without memory there is no index,
+ *              and CadIndexIsValid returns FALSE.
+ * PARAMETERS:  bodyO - body
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadIndexStart(optr bodyO)
+{
+    IndexHeader *headerP;
+
+    CadIndexFree(NullOptr);
+    global.snapIndex = MemAlloc(sizeof(IndexHeader), HF_SWAPABLE, 0);
+    if (!global.snapIndex) {
+        return;
+    }
+    headerP = MemLock(global.snapIndex);
+    headerP->IH_body = bodyO;
+    headerP->IH_count = 0;
+    headerP->IH_curveCount = 0;
+    headerP->IH_incomplete = FALSE;
+    memset(headerP->IH_lists, 0xff, sizeof(headerP->IH_lists));
+    MemUnlock(global.snapIndex);
+}
+
+/***********************************************************************
+ *              CadIndexAddPoint
+ ***********************************************************************
+ * SYNOPSIS:    Add a point to the index.
+ * PARAMETERS:  pointP - snap point
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadIndexAddPoint(PointDWFixed *pointP)
+{
+    IndexHeader *headerP;
+    IndexPoint *entryP;
+    MemHandle blockH;
+    word *listP;
+    word block;
+    word offset;
+
+    if (!global.snapIndex) {
+        return;
+    }
+    headerP = MemLock(global.snapIndex);
+    block = headerP->IH_count / INDEX_BLOCK_POINTS;
+    offset = headerP->IH_count % INDEX_BLOCK_POINTS;
+    if (!offset && !headerP->IH_incomplete) {
+        blockH = NullHandle;
+        if (block < INDEX_MAX_BLOCKS) {
+            blockH = MemAlloc(INDEX_BLOCK_POINTS * sizeof(IndexPoint),
+                              HF_SWAPABLE, 0);
+            headerP->IH_blocks[block] = blockH;
+        }
+        if (!blockH) {
+            headerP->IH_incomplete = TRUE;
+        }
+    }
+    if (!headerP->IH_incomplete) {
+        listP = &headerP->IH_lists[
+            ((word) (pointP->PDF_y.DWF_int >> INDEX_TILE_SHIFT) &
+             (INDEX_SIDE - 1)) * INDEX_SIDE +
+            ((word) (pointP->PDF_x.DWF_int >> INDEX_TILE_SHIFT) &
+             (INDEX_SIDE - 1))];
+        blockH = headerP->IH_blocks[block];
+        entryP = (IndexPoint *) MemLock(blockH) + offset;
+        entryP->IP_point = *pointP;
+        entryP->IP_next = *listP;
+        MemUnlock(blockH);
+        *listP = headerP->IH_count++;
+    }
+    MemUnlock(global.snapIndex);
+}
+
+/***********************************************************************
+ *              CadIndexIsValid
+ ***********************************************************************/
+Boolean _pascal
+CadIndexIsValid(optr bodyO)
+{
+    Boolean valid;
+
+    if (!global.snapIndex) {
+        return FALSE;
+    }
+    valid = (((IndexHeader *) MemLock(global.snapIndex))->IH_body == bodyO);
+    MemUnlock(global.snapIndex);
+    return valid;
+}
+
+/***********************************************************************
+ *              IndexSearchList
+ ***********************************************************************
+ * SYNOPSIS:    Test all points of one list.
+ * PARAMETERS:  headerP - locked header of the index
+ *              number - first point of the list
+ *              searchP - search
+ *              bestP - number of the best point until now
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+IndexSearchList(IndexHeader *headerP, word number, CadSnapSearch *searchP,
+                word *bestP)
+{
+    IndexPoint *entriesP = NULL;
+    IndexPoint *entryP;
+    CadSnapSearch test;
+    word locked = INDEX_NO_POINT;
+    word block;
+
+    while (number != INDEX_NO_POINT) {
+        block = number / INDEX_BLOCK_POINTS;
+        if (block != locked) {
+            if (locked != INDEX_NO_POINT) {
+                MemUnlock(headerP->IH_blocks[locked]);
+            }
+            entriesP = MemLock(headerP->IH_blocks[block]);
+            locked = block;
+        }
+        entryP = entriesP + number % INDEX_BLOCK_POINTS;
+
+        /* The lists are not in the draw order. With the same distance the
+         * object on top wins, this is the larger number. */
+        if (searchP->CSR_found && number < *bestP) {
+            test = *searchP;
+            if (CadSnapTestPoint(&test, &entryP->IP_point) &&
+                test.CSR_limit < searchP->CSR_limit) {
+                *searchP = test;
+                *bestP = number;
+            }
+        } else if (CadSnapTestPoint(searchP, &entryP->IP_point)) {
+            *bestP = number;
+        }
+        number = entryP->IP_next;
+    }
+    if (locked != INDEX_NO_POINT) {
+        MemUnlock(headerP->IH_blocks[locked]);
+    }
+}
+
+/***********************************************************************
+ *              CadIndexSearch
+ ***********************************************************************
+ * SYNOPSIS:    Find the nearest point. Look only at the tiles that the square
+ *              around the pointer touches.
+ * PARAMETERS:  searchP - search
+ * RETURN:      FALSE if the index is not complete
+ ***********************************************************************/
+Boolean _pascal
+CadIndexSearch(CadSnapSearch *searchP)
+{
+    IndexHeader *headerP;
+    sdword reach = (searchP->CSR_limit >> 16) + 1;
+    sdword left;
+    sdword top;
+    word columns;
+    word rows;
+    word column;
+    word row;
+    word best = 0;
+    Boolean complete;
+
+    headerP = MemLock(global.snapIndex);
+    complete = !headerP->IH_incomplete;
+    if (complete) {
+        left = (searchP->CSR_point.PDF_x.DWF_int - reach) >>
+               INDEX_TILE_SHIFT;
+        top = (searchP->CSR_point.PDF_y.DWF_int - reach) >>
+              INDEX_TILE_SHIFT;
+        columns = (word) (((searchP->CSR_point.PDF_x.DWF_int + reach) >>
+                           INDEX_TILE_SHIFT) - left) + 1;
+        rows = (word) (((searchP->CSR_point.PDF_y.DWF_int + reach) >>
+                        INDEX_TILE_SHIFT) - top) + 1;
+
+        /* The pattern repeats, thus look at each list only once */
+        columns = min(columns, INDEX_SIDE);
+        rows = min(rows, INDEX_SIDE);
+        for (row = 0; row < rows; row++) {
+            for (column = 0; column < columns; column++) {
+                IndexSearchList(headerP, headerP->IH_lists[
+                    (((word) top + row) & (INDEX_SIDE - 1)) * INDEX_SIDE +
+                    (((word) left + column) & (INDEX_SIDE - 1))],
+                    searchP, &best);
+            }
+        }
+    }
+    MemUnlock(global.snapIndex);
+    return complete;
+}
+
+/***********************************************************************
+ *              CadIndexAddCurve
+ ***********************************************************************
+ * SYNOPSIS:    Add a curve of an object to the index. Without space it is not
+ *              there, then only the snap points work.
+ * PARAMETERS:  curveP - line, circle or arc
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadIndexAddCurve(CadCurve *curveP)
+{
+    IndexHeader *headerP;
+    CadSnapCurve *entryP;
+    PointDWFixed end;
+    MemHandle blockH;
+    sdword x1 = curveP->CCV_point.PDF_x.DWF_int;
+    sdword y1 = curveP->CCV_point.PDF_y.DWF_int;
+    sdword x2;
+    sdword y2;
+    word block;
+    word offset;
+
+    if (!global.snapIndex) {
+        return;
+    }
+    if (curveP->CCV_isCircle) {         /* also the full circle of an arc */
+        x2 = (curveP->CCV_radius >> 16) + 1;
+        y2 = y1 + x2;
+        y1 -= x2;
+        x1 -= x2;
+        x2 += x2 + x1;
+    } else {
+        CadCurveGetPoint(curveP, curveP->CCV_length, &end);
+        x2 = end.PDF_x.DWF_int;
+        y2 = end.PDF_y.DWF_int;
+    }
+
+    headerP = MemLock(global.snapIndex);
+    block = headerP->IH_curveCount / INDEX_BLOCK_CURVES;
+    offset = headerP->IH_curveCount % INDEX_BLOCK_CURVES;
+    blockH = NullHandle;
+    if (offset) {
+        blockH = headerP->IH_curveBlocks[block];
+    } else if (block < INDEX_MAX_BLOCKS) {
+        blockH = MemAlloc(INDEX_BLOCK_CURVES * sizeof(CadSnapCurve),
+                          HF_SWAPABLE, 0);
+        headerP->IH_curveBlocks[block] = blockH;
+    }
+    if (blockH) {
+        entryP = (CadSnapCurve *) MemLock(blockH) + offset;
+        entryP->CSU_curve = *curveP;
+        entryP->CSU_bounds.R_left =
+            (sword) max(min(x1, x2), -INDEX_MAX_COORD);
+        entryP->CSU_bounds.R_top =
+            (sword) max(min(y1, y2), -INDEX_MAX_COORD);
+        entryP->CSU_bounds.R_right =
+            (sword) min(max(x1, x2), INDEX_MAX_COORD);
+        entryP->CSU_bounds.R_bottom =
+            (sword) min(max(y1, y2), INDEX_MAX_COORD);
+        MemUnlock(blockH);
+        headerP->IH_curveCount++;
+    }
+    MemUnlock(global.snapIndex);
+}
+
+/***********************************************************************
+ *              CadIndexGetCurves
+ ***********************************************************************
+ * SYNOPSIS:    Get the curves near the pointer. This looks at the bounds of
+ *              all curves. With the assembler loop this is fast enough, and
+ *              lists for each area need much more memory for long lines.
+ * PARAMETERS:  searchP - position, and the distance as limit
+ *              curvesP - result
+ *              maxCount - space in curvesP
+ * RETURN:      number of curves
+ ***********************************************************************/
+word _pascal
+CadIndexGetCurves(CadSnapSearch *searchP, CadCurve *curvesP, word maxCount)
+{
+    IndexHeader *headerP;
+    CadSnapCurve *blockP;
+    Rectangle rect;
+    sword reach = (sword) (searchP->CSR_limit >> 16) + 1;
+    sdword side;
+    word found = 0;
+    word start;
+    word count;
+    word pos;
+
+    rect.R_left = (sword) searchP->CSR_point.PDF_x.DWF_int - reach;
+    rect.R_top = (sword) searchP->CSR_point.PDF_y.DWF_int - reach;
+    rect.R_right = (sword) searchP->CSR_point.PDF_x.DWF_int + reach;
+    rect.R_bottom = (sword) searchP->CSR_point.PDF_y.DWF_int + reach;
+
+    headerP = MemLock(global.snapIndex);
+    for (start = 0; start < headerP->IH_curveCount && found < maxCount;
+         start += INDEX_BLOCK_CURVES) {
+        count = min(headerP->IH_curveCount - start, INDEX_BLOCK_CURVES);
+        blockP = MemLock(headerP->IH_curveBlocks[start / INDEX_BLOCK_CURVES]);
+        for (pos = 0; found < maxCount; pos++) {
+            pos += CadCurveScan(blockP + pos, count - pos, &rect);
+            if (pos >= count) {
+                break;
+            }
+
+            /* The pointer is often inside the bounds of a circle or a long
+             * line, but far from the curve. The limit is half of a square, and
+             * its corner is less than 1.5 times as far. */
+            side = CadCurveGetSide(&blockP[pos].CSU_curve,
+                                   &searchP->CSR_point);
+            if (CadAbs(side) <= (sdword) (searchP->CSR_limit +
+                                          searchP->CSR_limit / 2)) {
+                curvesP[found++] = blockP[pos].CSU_curve;
+            }
+        }
+        MemUnlock(headerP->IH_curveBlocks[start / INDEX_BLOCK_CURVES]);
+    }
+    MemUnlock(global.snapIndex);
+    return found;
+}

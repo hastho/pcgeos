@@ -1,0 +1,848 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Dxf/dxfout.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Write a drawing to a DXF file. Groups become single objects, because
+ *      R12 has only blocks with a name. Hidden layers are not written.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "UI/appui.goh"
+@include "UI/strings.goh"
+@include <Objects/vTextC.goh>
+
+#define DXF_CHORD               (5 * CAD_DEGREE)    /* of an ellipse */
+
+typedef struct {
+    FileHandle      DW_fileH;
+    MemHandle       DW_bufferH;         /* DXF_BUFFER_SIZE bytes */
+    word            DW_used;
+    Boolean         DW_failed;          /* disk full or another error */
+    CadUnits        DW_units;           /* CU_decimals: of the file */
+    CadLayerSheet   DW_sheet;
+    MemHandle       DW_layersH;         /* CadLayerNotify */
+    word            DW_skipped;         /* objects that were not written */
+
+    /* Attributes of the object, the same for all its entities */
+    word            DW_style;
+    word            DW_color;
+    LineStyle       DW_lineStyle;
+} DxfWriter;
+
+/* Entity names and line types. The order of the types is LineStyle. */
+static const TCHAR _far dxfLineTypes[LS_CUSTOM][11] = {
+    "CONTINUOUS", "DASHED", "DOT", "DASHDOT", "DIVIDE"
+};
+
+/* Dashes of the line types in the unit of the drawing * 10^4: positive is a
+ * line, negative is a space, 0 ends the list */
+#define DXF_DASHES              6
+static const sword _far dxfDashes[LS_CUSTOM][DXF_DASHES + 1] = {
+    { 0 },
+    { 5000, -2500, 0 },
+    { 1, -2500, 0 },
+    { 5000, -2500, 1, -2500, 0 },
+    { 5000, -2500, 1, -2500, 1, -2500, 0 }
+};
+
+/***********************************************************************
+ *              DxfFlush
+ ***********************************************************************
+ * SYNOPSIS:    Write the buffer to the file.
+ * PARAMETERS:  writerP - state
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfFlush(DxfWriter *writerP)
+{
+    if (writerP->DW_used && !writerP->DW_failed) {
+        writerP->DW_failed =
+            (FileWrite(writerP->DW_fileH, MemLock(writerP->DW_bufferH),
+                       writerP->DW_used, FALSE) != writerP->DW_used);
+        MemUnlock(writerP->DW_bufferH);
+    }
+    writerP->DW_used = 0;
+}
+
+/***********************************************************************
+ *              DxfWrite
+ ***********************************************************************
+ * SYNOPSIS:    Write a text and a line end.
+ * PARAMETERS:  writerP - state
+ *              textP - text, DXF_TEXT_LENGTH characters or less
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfWrite(DxfWriter *writerP, const TCHAR *textP)
+{
+    word length = strlen(textP);
+    char *bufferP;
+
+    if (writerP->DW_used + length + 2 > DXF_BUFFER_SIZE) {
+        DxfFlush(writerP);
+    }
+    bufferP = MemLock(writerP->DW_bufferH);
+    bufferP += writerP->DW_used;
+    memcpy(bufferP, textP, length);
+    bufferP[length] = C_CR;
+    bufferP[length + 1] = C_LF;
+    MemUnlock(writerP->DW_bufferH);
+    writerP->DW_used += length + 2;
+}
+
+/***********************************************************************
+ *              DxfPutNumber
+ ***********************************************************************
+ * SYNOPSIS:    Write a group with a number.
+ * PARAMETERS:  writerP - state
+ *              code - group code
+ *              value - number * 10^decimals
+ *              decimals - 0 to 4
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfPutNumber(DxfWriter *writerP, word code, sdword value, word decimals)
+{
+    TCHAR text[CAD_NUMBER_LENGTH];
+
+    CadUnitsFormat(text, code, 0, '.');
+    DxfWrite(writerP, text);
+    CadUnitsFormat(text, value, decimals, '.');
+    DxfWrite(writerP, text);
+}
+
+/***********************************************************************
+ *              DxfPutText
+ ***********************************************************************
+ * SYNOPSIS:    Write a group with a text.
+ * PARAMETERS:  writerP - state
+ *              code - group code
+ *              textP - text
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfPutText(DxfWriter *writerP, word code, const TCHAR *textP)
+{
+    TCHAR text[CAD_NUMBER_LENGTH];
+
+    CadUnitsFormat(text, code, 0, '.');
+    DxfWrite(writerP, text);
+    DxfWrite(writerP, textP);
+}
+
+/***********************************************************************
+ *              DxfPutPoint
+ ***********************************************************************
+ * SYNOPSIS:    Write the three groups of a point.
+ * PARAMETERS:  writerP - state
+ *              code - group code of x, for example 10 for 10, 20 and 30
+ *              pointP - position in the document
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfPutPoint(DxfWriter *writerP, word code, PointDWFixed *pointP)
+{
+    word decimals = writerP->DW_units.CU_decimals;
+    sdword x;
+    sdword y;
+
+    CadUnitsGetPosition(&writerP->DW_units, pointP, &x, &y);
+    DxfPutNumber(writerP, code, x, decimals);
+    DxfPutNumber(writerP, code + 10, y, decimals);
+    DxfPutNumber(writerP, code + 20, 0, 1);
+}
+
+/***********************************************************************
+ *              DxfPutLength
+ ***********************************************************************
+ * SYNOPSIS:    Write a group with a length.
+ * PARAMETERS:  writerP - state
+ *              code - group code
+ *              length - on the paper, WWFixed
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfPutLength(DxfWriter *writerP, word code, sdword length)
+{
+    DWFixed paper;
+    word decimals = writerP->DW_units.CU_decimals;
+
+    paper.DWF_int = length >> 16;
+    paper.DWF_frac = (word) length;
+    DxfPutNumber(writerP, code,
+                 CadUnitsToReal(&writerP->DW_units, &paper, decimals),
+                 decimals);
+}
+
+/***********************************************************************
+ *              DxfPutLayerName
+ ***********************************************************************
+ * SYNOPSIS:    Write a group with the name of a layer. R12 does not allow
+ *              spaces and most special characters.
+ * PARAMETERS:  writerP - state
+ *              code - group code
+ *              index - index of the layer in DW_layersH
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfPutLayerName(DxfWriter *writerP, word code, word index)
+{
+    TCHAR name[DXF_NAME_LENGTH];
+    CadLayerNotify *notifyP = MemLock(writerP->DW_layersH);
+    CadLayerNotifyItem *itemP = (CadLayerNotifyItem *) (notifyP + 1);
+    word i;
+    byte c;
+
+    strncpy(name, itemP[index].CLNI_name, DXF_NAME_LENGTH - 1);
+    name[DXF_NAME_LENGTH - 1] = 0;
+    MemUnlock(writerP->DW_layersH);
+
+    LocalGeosToCodePage(name, 0, CODE_PAGE_LATIN_1, '_');
+    for (i = 0; name[i]; i++) {
+        c = name[i];
+        if (!(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'Z') &&
+            !(c >= 'a' && c <= 'z') && c != '-' && c != '$' && c < 0x80) {
+            name[i] = '_';
+        }
+    }
+    DxfPutText(writerP, code, name);
+}
+
+/***********************************************************************
+ *              DxfFindLayer
+ ***********************************************************************
+ * SYNOPSIS:    Get the index of a layer.
+ * PARAMETERS:  writerP - state
+ *              style - style of the layer
+ * RETURN:      index in DW_layersH, 0 if it is not there
+ ***********************************************************************/
+static word _pascal
+DxfFindLayer(DxfWriter *writerP, word style)
+{
+    CadLayerNotify *notifyP = MemLock(writerP->DW_layersH);
+    CadLayerNotifyItem *itemP = (CadLayerNotifyItem *) (notifyP + 1);
+    word i = notifyP->CLN_count;
+
+    while (i && itemP[--i].CLNI_style != style) {
+        ;
+    }
+    MemUnlock(writerP->DW_layersH);
+    return i;
+}
+
+/***********************************************************************
+ *              DxfStartEntity
+ ***********************************************************************
+ * SYNOPSIS:    Write the name and the attributes of an entity.
+ * PARAMETERS:  writerP - state
+ *              nameP - name of the entity
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfStartEntity(DxfWriter *writerP, const TCHAR *nameP)
+{
+    DxfPutText(writerP, 0, nameP);
+    DxfPutLayerName(writerP, 8, DxfFindLayer(writerP, writerP->DW_style));
+    DxfPutText(writerP, 6, dxfLineTypes[writerP->DW_lineStyle]);
+    DxfPutNumber(writerP, 62, writerP->DW_color, 0);
+}
+
+/***********************************************************************
+ *              DxfPutCurve
+ ***********************************************************************
+ * SYNOPSIS:    Write a line, a circle or an arc.
+ * PARAMETERS:  writerP - state
+ *              curveP - curve
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfPutCurve(DxfWriter *writerP, CadCurve *curveP)
+{
+    PointDWFixed end;
+    sdword angle;
+
+    if (!curveP->CCV_isCircle) {
+        CadCurveGetPoint(curveP, curveP->CCV_length, &end);
+        DxfStartEntity(writerP, "LINE");
+        DxfPutPoint(writerP, 10, &curveP->CCV_point);
+        DxfPutPoint(writerP, 11, &end);
+        return;
+    }
+    DxfStartEntity(writerP, (curveP->CCV_length == CAD_FULL_TURN) ?
+                            "CIRCLE" : "ARC");
+    DxfPutPoint(writerP, 10, &curveP->CCV_point);
+    DxfPutLength(writerP, 40, curveP->CCV_radius);
+    if (curveP->CCV_length != CAD_FULL_TURN) {
+        /* Angles are in degrees, counterclockwise, as here */
+        DxfPutNumber(writerP, 50, curveP->CCV_start, 4);
+        angle = curveP->CCV_start + curveP->CCV_length;
+        if (angle >= CAD_FULL_TURN) {
+            angle -= CAD_FULL_TURN;
+        }
+        DxfPutNumber(writerP, 51, angle, 4);
+    }
+}
+
+/***********************************************************************
+ *              DxfPutArrow
+ ***********************************************************************
+ * SYNOPSIS:    Write the arrowhead at one end of a line. In GeoSketch it is an
+ *              attribute of the line, DXF does not have this.
+ * PARAMETERS:  writerP - state
+ *              curveP - line
+ *              atStart - FALSE: the end
+ *              lineP - line attributes
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfPutArrow(DxfWriter *writerP, CadCurve *curveP, Boolean atStart,
+            GrObjBaseLineAttrElement *lineP)
+{
+    CadCurve circle;
+    PointDWFixed tip;
+    PointDWFixed back[2];
+    CadVector way;
+    sdword angle;
+    word i;
+
+    CadCurveGetPoint(curveP, atStart ? 0 : curveP->CCV_length, &tip);
+    way = curveP->CCV_unit;
+    if (!atStart) {
+        way.CV_x = -way.CV_x;
+        way.CV_y = -way.CV_y;
+    }
+
+    /* The branches end on a circle around the tip */
+    CadCurveSetCircle(&circle, &tip,
+                      (sdword) lineP->GOBLAE_arrowheadLength << 16, 0,
+                      CAD_FULL_TURN);
+    for (i = 0; i < 2; i++) {
+        angle = lineP->GOBLAE_arrowheadAngle * CAD_DEGREE;
+        angle = CadGeomGetAngle(&way) + (i ? angle : CAD_FULL_TURN - angle);
+        CadCurveGetPoint(&circle, angle % CAD_FULL_TURN, &back[i]);
+    }
+
+    if (lineP->GOBLAE_lineInfo & GOLAIR_ARROWHEAD_FILLED) {
+        DxfStartEntity(writerP, "SOLID");
+        DxfPutPoint(writerP, 10, &tip);
+        DxfPutPoint(writerP, 11, &back[0]);
+        DxfPutPoint(writerP, 12, &back[1]);
+        DxfPutPoint(writerP, 13, &back[1]);     /* always four corners */
+    } else {
+        for (i = 0; i < 2; i++) {
+            DxfStartEntity(writerP, "LINE");
+            DxfPutPoint(writerP, 10, &tip);
+            DxfPutPoint(writerP, 11, &back[i]);
+        }
+    }
+}
+
+/***********************************************************************
+ *              DxfStartPolyline, DxfPutVertex, DxfEndPolyline
+ ***********************************************************************
+ * SYNOPSIS:    Write a polyline.
+ ***********************************************************************/
+static void _pascal
+DxfStartPolyline(DxfWriter *writerP, Boolean closed)
+{
+    DxfStartEntity(writerP, "POLYLINE");
+    DxfPutNumber(writerP, 66, 1, 0);            /* vertices follow */
+    DxfPutNumber(writerP, 70, closed ? 1 : 0, 0);
+}
+
+static void _pascal
+DxfPutVertex(DxfWriter *writerP, PointDWFixed *pointP)
+{
+    DxfStartEntity(writerP, "VERTEX");
+    DxfPutPoint(writerP, 10, pointP);
+}
+
+static void _pascal
+DxfEndPolyline(DxfWriter *writerP)
+{
+    DxfStartEntity(writerP, "SEQEND");
+}
+
+/***********************************************************************
+ *              DxfPutEllipse
+ ***********************************************************************
+ * SYNOPSIS:    Write an ellipse or a part of it as a polyline. R12 has no
+ *              entity for it.
+ * PARAMETERS:  writerP - state
+ *              objO - locked ellipse or arc
+ *              groupP - its group, or NULL
+ *              kind - COK_ELLIPSE or COK_ARC
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfPutEllipse(DxfWriter *writerP, optr objO, CadObjGroup *groupP,
+              CadObjectKind kind)
+{
+    ArcInstance *arcP;
+    PointDWFixed point;
+    CadVector center;
+    CadVector radius;
+    CadVector way;
+    sdword start = 0;
+    sdword length = CAD_FULL_TURN;
+    word count;
+    word i;
+
+    center.CV_x = center.CV_y = 0;
+    if (kind == COK_ARC) {
+        CadObjGetArcCenter(objO, &center);
+        arcP = ObjDerefGrObj(objO);
+        radius.CV_x = radius.CV_y = CadFixedToDWord(arcP->AI_radius);
+        start = CadMulDiv(CadFixedToDWord(arcP->AI_startAngle), CAD_DEGREE,
+                          MakeWWFixed(1));
+        length = CadMulDiv(CadFixedToDWord(arcP->AI_endAngle), CAD_DEGREE,
+                           MakeWWFixed(1)) - start;
+        if (length <= 0) {
+            length += CAD_FULL_TURN;
+        }
+    } else {
+        CadObjGetHalfSize(objO, &radius);
+    }
+
+    /* A closed polyline goes back to the first point itself */
+    count = (word) (length / DXF_CHORD) + 1;
+    DxfStartPolyline(writerP, kind == COK_ELLIPSE);
+    for (i = 0; i < count + (kind == COK_ARC); i++) {
+        CadPointGetDirection((start + CadMulDiv(length, i, count)) %
+                             CAD_FULL_TURN, &way);
+        CadObjGetPoint(objO, groupP,
+            center.CV_x + CadMulDiv(radius.CV_x, way.CV_x, CAD_UNIT_ONE),
+            center.CV_y + CadMulDiv(radius.CV_y, way.CV_y, CAD_UNIT_ONE),
+            &point);
+        DxfPutVertex(writerP, &point);
+    }
+    DxfEndPolyline(writerP);
+}
+
+/***********************************************************************
+ *              DxfConvertText
+ ***********************************************************************
+ * SYNOPSIS:    Convert one line of a text to the characters of DXF.
+ * PARAMETERS:  textP - text, ends with a null or C_CR
+ *              lineP - result, DXF_TEXT_LENGTH characters
+ * RETURN:      number of characters that were read
+ ***********************************************************************/
+static word _pascal
+DxfConvertText(const TCHAR *textP, TCHAR *lineP)
+{
+    TCHAR copy[DXF_TEXT_LENGTH];
+    word length = 0;
+    word used = 0;
+    word i;
+    byte c;
+
+    while (textP[length] && textP[length] != C_CR) {
+        length++;
+    }
+    i = min(length, DXF_TEXT_LENGTH - 1);
+    memcpy(copy, textP, i);
+    copy[i] = 0;
+    LocalGeosToCodePage(copy, 0, CODE_PAGE_LATIN_1, '_');
+
+    for (i = 0; copy[i] && used < DXF_TEXT_LENGTH - 4; i++) {
+        c = copy[i];
+        if (c == 0xb0 || c == 0xb1 || c == 0xd8) {
+            /* Degree, plus-minus and diameter have own codes */
+            lineP[used++] = '%';
+            lineP[used++] = '%';
+            c = (c == 0xb0) ? 'd' : (c == 0xb1) ? 'p' : 'c';
+        }
+        lineP[used++] = (c < ' ') ? ' ' : c;
+    }
+    lineP[used] = 0;
+    return length;
+}
+
+/***********************************************************************
+ *              DxfPutTextObject
+ ***********************************************************************
+ * SYNOPSIS:    Write a text object, one entity for each line.
+ * PARAMETERS:  writerP - state
+ *              objO - locked text guardian
+ *              groupP - its group, or NULL
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfPutTextObject(DxfWriter *writerP, optr objO, CadObjGroup *groupP)
+{
+    TCHAR line[DXF_TEXT_LENGTH];
+    VisTextCharAttr attr;
+    VisTextCharAttrDiffs diffs;
+    PointDWFixed start;
+    PointDWFixed end;
+    CadVector half;
+    CadVector way;
+    sdword size;
+    sdword height;
+    sdword y;
+    MemHandle textH;
+    TCHAR *textP;
+    optr textO = @call objO::MSG_GOVG_GET_VIS_WARD_OD();
+    word lines = 1;
+    word i;
+
+    textH = @call textO::MSG_VIS_TEXT_GET_ALL_BLOCK(0);
+    @call textO::MSG_VIS_TEXT_GET_CHAR_ATTR(0, &diffs, &attr, 0, 0);
+    size = ((sdword) attr.VTCA_pointSize.WBF_int << 16) |
+           ((word) attr.VTCA_pointSize.WBF_frac << 8);
+
+    textP = MemLock(textH);
+    for (i = 0; textP[i]; i++) {
+        lines += (textP[i] == C_CR);
+    }
+    CadObjGetHalfSize(objO, &half);
+    height = half.CV_y * 2 / lines;
+    for (i = 0; i < lines; i++) {
+        /* From the left end of the base line to the right end */
+        y = height * (i + 1) - half.CV_y - size / 100 * CAD_DESCENT;
+        CadObjGetPoint(objO, groupP, -half.CV_x, y, &start);
+        CadObjGetPoint(objO, groupP, half.CV_x, y, &end);
+        CadGeomGetVector(&start, &end, &way);
+
+        textP += DxfConvertText(textP, line) + 1;
+        if (line[0] && half.CV_x > 0) {
+            DxfStartEntity(writerP, "TEXT");
+            DxfPutPoint(writerP, 10, &start);
+            DxfPutLength(writerP, 40,
+                CadMulDiv(size / 100 * CAD_CAPITAL_HEIGHT,
+                          CadGeomGetLength(&way), half.CV_x * 2));
+            DxfPutText(writerP, 1, line);
+            DxfPutNumber(writerP, 50, CadGeomGetAngle(&way), 4);
+        }
+    }
+    MemFree(textH);
+}
+
+/***********************************************************************
+ *              DxfObjectCallback
+ ***********************************************************************
+ * SYNOPSIS:    Write one object.
+ * PARAMETERS:  objO - object
+ *              groupP - its group, or NULL
+ *              dataP - DxfWriter
+ * RETURN:      FALSE: continue
+ ***********************************************************************/
+Boolean _pascal
+DxfObjectCallback(optr objO, CadObjGroup *groupP, void *dataP)
+{
+    DxfWriter *writerP = dataP;
+    CadCurve curves[CAD_OBJECT_CURVES];
+    GrObjBaseLineAttrElement line;
+    GrObjInstance *objP;
+    CadObjectKind kind;
+    word token;
+    word count;
+    word i;
+
+    ObjLockObjBlock(OptrToHandle(objO));
+    objP = ObjDerefGrObj(objO);
+    if (objP->GOI_locks & GOL_DRAW) {
+        MemUnlock(OptrToHandle(objO));
+        return FALSE;
+    }
+
+    writerP->DW_color = DXF_COLOR_BLACK;
+    writerP->DW_lineStyle = LS_SOLID;
+    writerP->DW_style = CA_NULL_ELEMENT;
+    token = @call objO::MSG_GO_GET_GROBJ_LINE_TOKEN();
+    if (CadLayerGetLine(&writerP->DW_sheet, token, &line)) {
+        writerP->DW_style = line.GOBGOBLAE_styleElement.SSEH_style;
+        writerP->DW_color = DxfFindColor(line.GOBLAE_r, line.GOBLAE_g,
+                                         line.GOBLAE_b);
+        if (line.GOBLAE_style < LS_CUSTOM) {
+            writerP->DW_lineStyle = line.GOBLAE_style;
+        }
+    }
+
+    kind = CadObjGetKind(objO);
+    count = CadObjGetCurves(objO, groupP, curves);
+    if (count == 1) {
+        DxfPutCurve(writerP, curves);
+        if (!curves[0].CCV_isCircle && token != CA_NULL_ELEMENT) {
+            if (line.GOBLAE_lineInfo & GOLAIR_ARROWHEAD_ON_START) {
+                DxfPutArrow(writerP, curves, TRUE, &line);
+            }
+            if (line.GOBLAE_lineInfo & GOLAIR_ARROWHEAD_ON_END) {
+                DxfPutArrow(writerP, curves, FALSE, &line);
+            }
+        }
+    } else if (count) {
+        DxfStartPolyline(writerP, TRUE);
+        for (i = 0; i < count; i++) {
+            DxfPutVertex(writerP, &curves[i].CCV_point);
+        }
+        DxfEndPolyline(writerP);
+    } else if (kind == COK_ELLIPSE || kind == COK_ARC) {
+        DxfPutEllipse(writerP, objO, groupP, kind);
+    } else if (ObjIsObjectInClass(objO, (ClassStruct *) &TextGuardianClass)) {
+        writerP->DW_lineStyle = LS_SOLID;
+        DxfPutTextObject(writerP, objO, groupP);
+    } else {
+        writerP->DW_skipped++;
+    }
+    MemUnlock(OptrToHandle(objO));
+    return FALSE;
+}
+
+/***********************************************************************
+ *              DxfStartTable
+ ***********************************************************************
+ * SYNOPSIS:    Write the start of a table.
+ * PARAMETERS:  writerP - state
+ *              nameP - name
+ *              count - number of records
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfStartTable(DxfWriter *writerP, const TCHAR *nameP, word count)
+{
+    DxfPutText(writerP, 0, "TABLE");
+    DxfPutText(writerP, 2, nameP);
+    DxfPutNumber(writerP, 70, count, 0);
+}
+
+/***********************************************************************
+ *              DxfPutLineTypes
+ ***********************************************************************
+ * SYNOPSIS:    Write the table of the line types.
+ * PARAMETERS:  writerP - state
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfPutLineTypes(DxfWriter *writerP)
+{
+    const sword *dashP;
+    sdword total;
+    word count;
+    word i;
+
+    DxfStartTable(writerP, "LTYPE", LS_CUSTOM);
+    for (i = 0; i < LS_CUSTOM; i++) {
+        total = 0;
+        dashP = dxfDashes[i];
+        for (count = 0; dashP[count]; count++) {
+            total += CadAbs(dashP[count]);
+        }
+        DxfPutText(writerP, 0, "LTYPE");
+        DxfPutText(writerP, 2, dxfLineTypes[i]);
+        DxfPutNumber(writerP, 70, 64, 0);       /* used in the file */
+        DxfPutText(writerP, 3, dxfLineTypes[i]);
+        DxfPutNumber(writerP, 72, 65, 0);       /* always this value */
+        DxfPutNumber(writerP, 73, count, 0);
+        DxfPutNumber(writerP, 40, total, 4);
+        for (; *dashP; dashP++) {
+            /* A dot is a line with the length 0 */
+            DxfPutNumber(writerP, 49, (*dashP == 1) ? 0 : *dashP, 4);
+        }
+    }
+    DxfPutText(writerP, 0, "ENDTAB");
+}
+
+/***********************************************************************
+ *              DxfPutLayers
+ ***********************************************************************
+ * SYNOPSIS:    Write the table of the layers.
+ * PARAMETERS:  writerP - state
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfPutLayers(DxfWriter *writerP)
+{
+    CadLayerNotify *notifyP = MemLock(writerP->DW_layersH);
+    word count = notifyP->CLN_count;
+    word locked;
+    word i;
+
+    MemUnlock(writerP->DW_layersH);
+    DxfStartTable(writerP, "LAYER", count);
+    for (i = 0; i < count; i++) {
+        notifyP = MemLock(writerP->DW_layersH);
+        locked = ((CadLayerNotifyItem *) (notifyP + 1))[i].CLNI_flags &
+                 CLF_LOCKED;
+        MemUnlock(writerP->DW_layersH);
+        DxfPutText(writerP, 0, "LAYER");
+        DxfPutLayerName(writerP, 2, i);
+        DxfPutNumber(writerP, 70, 64 + (locked ? 4 : 0), 0);
+        DxfPutNumber(writerP, 62, DXF_COLOR_BLACK, 0);
+        DxfPutText(writerP, 6, dxfLineTypes[LS_SOLID]);
+    }
+    DxfPutText(writerP, 0, "ENDTAB");
+}
+
+/***********************************************************************
+ *              DxfPutSection
+ ***********************************************************************
+ * SYNOPSIS:    Write the start of a section.
+ * PARAMETERS:  writerP - state
+ *              nameP - name
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfPutSection(DxfWriter *writerP, const TCHAR *nameP)
+{
+    DxfPutText(writerP, 0, "SECTION");
+    DxfPutText(writerP, 2, nameP);
+}
+
+/***********************************************************************
+ *              DxfWriteDrawing
+ ***********************************************************************
+ * SYNOPSIS:    Write all sections of the file.
+ * PARAMETERS:  writerP - state
+ *              pageP - size of the page
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfWriteDrawing(DxfWriter *writerP, PageSizeReport *pageP)
+{
+    PointDWFixed corner;
+
+    memset(&corner, 0, sizeof(corner));
+    DxfPutSection(writerP, "HEADER");
+    DxfPutText(writerP, 9, "$ACADVER");
+    DxfPutText(writerP, 1, "AC1009");
+    DxfPutText(writerP, 9, "$DWGCODEPAGE");
+    DxfPutText(writerP, 3, "ANSI_1252");
+    corner.PDF_y.DWF_int = pageP->PSR_height;
+    DxfPutText(writerP, 9, "$EXTMIN");
+    DxfPutPoint(writerP, 10, &corner);
+    corner.PDF_x.DWF_int = pageP->PSR_width;
+    corner.PDF_y.DWF_int = 0;
+    DxfPutText(writerP, 9, "$EXTMAX");
+    DxfPutPoint(writerP, 10, &corner);
+    DxfPutText(writerP, 0, "ENDSEC");
+
+    DxfPutSection(writerP, "TABLES");
+    DxfPutLineTypes(writerP);
+    DxfPutLayers(writerP);
+    DxfPutText(writerP, 0, "ENDSEC");
+
+    DxfPutSection(writerP, "ENTITIES");
+    CadObjProcessAll(global.body, TRUE, writerP, DxfObjectCallback);
+    DxfPutText(writerP, 0, "ENDSEC");
+    DxfPutText(writerP, 0, "EOF");
+    DxfFlush(writerP);
+}
+
+/***********************************************************************
+ *              DxfCreateFile
+ ***********************************************************************
+ * SYNOPSIS:    Create the file of the dialog in the current folder. Ask before
+ *              an old file is replaced.
+ * PARAMETERS:  nameP - result, name of the file
+ *              errorOP - result, message if it was not possible, or NullOptr
+ * RETURN:      file, or NullHandle
+ ***********************************************************************/
+static FileHandle _pascal
+DxfCreateFile(FileLongName nameP, optr *errorOP)
+{
+    FileHandle fileH;
+    PathName path;
+    dword disk;
+
+    *errorOP = NullOptr;
+    disk = @call CadExportSelector::MSG_GEN_FILE_SELECTOR_GET_FULL_SELECTION_PATH(path);
+    @call CadExportName::MSG_VIS_TEXT_GET_ALL_PTR(nameP);
+    if (!nameP[0]) {
+        *errorOP = @ExportNameError;
+        return NullHandle;
+    }
+    strcat(nameP, ".DXF");
+    if (!FileSetCurrentPath(GFS_GET_FULL_SELECTION_PATH_DISK_HANDLE(disk),
+                            path)) {
+        *errorOP = @ExportFileError;
+        return NullHandle;
+    }
+    fileH = FileCreate(nameP, FCF_NATIVE | FILE_CREATE_ONLY | FILE_ACCESS_W |
+                              FILE_DENY_RW, 0);
+    if (!fileH && ThreadGetError() == ERROR_FILE_EXISTS) {
+        if (UserStandardDialogOptr((void*)0, (void*)0, NullOptr, NullOptr,
+                @ReplaceFileText,
+                (CDT_QUESTION << CDBF_DIALOG_TYPE_OFFSET) |
+                (GIT_AFFIRMATION << CDBF_INTERACTION_TYPE_OFFSET)) != IC_YES) {
+            return NullHandle;
+        }
+        fileH = FileCreate(nameP, FCF_NATIVE | FILE_CREATE_TRUNCATE |
+                                  FILE_ACCESS_W | FILE_DENY_RW, 0);
+    }
+    if (!fileH) {
+        *errorOP = @ExportFileError;
+    }
+    return fileH;
+}
+
+/***********************************************************************
+ *              CadDxfExport
+ ***********************************************************************
+ * SYNOPSIS:    Write the active drawing to the file of the dialog.
+ * PARAMETERS:  void
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+CadDxfExport(void)
+{
+    DxfWriter writer;
+    CadMapBlock map;
+    PointDWFixed *originP;
+    FileLongName name;
+    DWFixed size;
+    optr errorO;
+
+    FilePushDir();
+    memset(&writer, 0, sizeof(writer));
+    writer.DW_fileH = DxfCreateFile(name, &errorO);
+    if (writer.DW_fileH) {
+        @call CadApp::MSG_GEN_APPLICATION_MARK_BUSY();
+        CadBodyGetSheet(global.body, &writer.DW_sheet);
+        CadDocGetMapBlock(writer.DW_sheet.CLS_fileH, &map);
+        writer.DW_units = map.CMB_units;
+        writer.DW_layersH = CadLayerCreateNotify(&writer.DW_sheet);
+        writer.DW_bufferH = MemAlloc(DXF_BUFFER_SIZE, HF_DYNAMIC,
+                                     HAF_STANDARD_NO_ERR);
+
+        /* As many decimals as 32 bits allow for three times the page. The
+         * origin of a map can be far away from it. */
+        originP = &map.CMB_units.CU_origin;
+        size.DWF_int = 3 * max(map.CMB_page.PSR_width,
+                               map.CMB_page.PSR_height) +
+                       max(CadAbs(originP->PDF_x.DWF_int),
+                           CadAbs(originP->PDF_y.DWF_int));
+        size.DWF_frac = 0;
+        writer.DW_units.CU_decimals = DXF_MAX_DECIMALS;
+        while (CadUnitsToReal(&map.CMB_units, &size,
+                              writer.DW_units.CU_decimals) > 0x7fffff00L &&
+               writer.DW_units.CU_decimals) {
+            writer.DW_units.CU_decimals--;
+        }
+
+        DxfWriteDrawing(&writer, &map.CMB_page);
+        MemFree(writer.DW_bufferH);
+        MemFree(writer.DW_layersH);
+        if (FileClose(writer.DW_fileH, FALSE)) {
+            writer.DW_failed = TRUE;
+        }
+        @call CadApp::MSG_GEN_APPLICATION_MARK_NOT_BUSY();
+        if (writer.DW_failed) {
+            FileDelete(name);
+            errorO = @ExportFileError;
+        } else if (writer.DW_skipped) {
+            errorO = @ExportSkippedText;
+        }
+    }
+    FilePopDir();
+    if (errorO) {
+        CadToolShowMessage(errorO);
+    }
+}

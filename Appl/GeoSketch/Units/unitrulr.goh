@@ -1,0 +1,34 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Units/unitrulr.goh
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Ruler that shows real sizes: unit and scale of the drawing, zero at
+ *      the origin, Y upward. The ruler library knows only paper sizes, but it
+ *      leaves the type VRT_CUSTOM to a subclass.
+ *
+ ***********************************************************************/
+
+#ifndef _UNITRULR_GOH_
+#define _UNITRULR_GOH_
+
+@class CadUnitsRulerClass, VisRulerClass;
+
+    /* Use the units of the map block and draw the ruler again. Send this each
+     * time the document opens. It does not mark the document as changed. */
+    @message void MSG_CAD_UNITS_RULER_UPDATE(CadMapBlock *mapP = cx:dx);
+
+    /* Copies from the map block */
+    @instance CadUnits      URI_units = { 0 };
+    @instance sdword        URI_extent = 0;     /* page size, points */
+
+@endc
+
+/* ruler.goh declares MSG_VIS_RULER_DRAW_GUIDE_INDICATORS without the gstate */
+@prototype void CAD_RULER_GUIDES_PROTO(GStateHandle gstateH = bp);
+
+#endif

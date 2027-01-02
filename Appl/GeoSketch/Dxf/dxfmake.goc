@@ -1,0 +1,581 @@
+/***********************************************************************
+ *
+ * PROJECT:     GeoSketch
+ * FILE:        Dxf/dxfmake.goc
+ *
+ * AUTHOR:      OpenCode/Thomas Hass
+ * AI USE:      AI-generated (Claude), to be reviewed by the author
+ *
+ * DESCRIPTION:
+ *      Make objects from the entities of a DXF file. See dxfin.goh.
+ *
+ ***********************************************************************/
+
+@include "gsketch.goh"
+@include "globals.goh"
+@include "Dxf/dxfin.goh"
+@include <Objects/vTextC.goh>
+
+/* Parts of a curve that is not a circle */
+#define DXF_CHORD               (5 * CAD_DEGREE)
+
+/* Largest radius for an arc object, points */
+#define DXF_MAX_RADIUS          15000
+
+/* Lines of a text: 5/3 of the height of a capital letter */
+#define DXF_LINE_HEIGHT(size)   ((size) / 3 * 5)
+
+/***********************************************************************
+ *              DxfAddBounds
+ ***********************************************************************
+ * SYNOPSIS:    Add a point to the bounds of the drawing.
+ * PARAMETERS:  importP - state
+ *              pointP - point after the matrix
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfAddBounds(DxfImport *importP, CadVector *pointP)
+{
+    if (!importP->DI_hasBounds) {
+        importP->DI_hasBounds = TRUE;
+        importP->DI_least = importP->DI_most = *pointP;
+    }
+    importP->DI_least.CV_x = min(importP->DI_least.CV_x, pointP->CV_x);
+    importP->DI_least.CV_y = min(importP->DI_least.CV_y, pointP->CV_y);
+    importP->DI_most.CV_x = max(importP->DI_most.CV_x, pointP->CV_x);
+    importP->DI_most.CV_y = max(importP->DI_most.CV_y, pointP->CV_y);
+}
+
+/***********************************************************************
+ *              DxfGetPaper
+ ***********************************************************************
+ * SYNOPSIS:    Convert a position to document coordinates.
+ * PARAMETERS:  importP - state
+ *              pointP - point after the matrix
+ *              resultP - result
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfGetPaper(DxfImport *importP, CadVector *pointP, PointDWFixed *resultP)
+{
+    CadUnits *unitsP = &importP->DI_units;
+    DWFixed size;
+
+    CadUnitsToPaper(unitsP, -pointP->CV_x, importP->DI_decimals, &size);
+    CadUnitsSubtract(&unitsP->CU_origin.PDF_x, &size, &resultP->PDF_x);
+    CadUnitsToPaper(unitsP, pointP->CV_y, importP->DI_decimals, &size);
+    CadUnitsSubtract(&unitsP->CU_origin.PDF_y, &size, &resultP->PDF_y);
+}
+
+/***********************************************************************
+ *              DxfGetPaperSize
+ ***********************************************************************
+ * SYNOPSIS:    Convert a size to points.
+ * PARAMETERS:  importP - state
+ *              size - size
+ *              scale - of the matrix, DXF_MATRIX_ONE
+ * RETURN:      size, WWFixed, or 0 if it is larger than DXF_MAX_RADIUS
+ ***********************************************************************/
+static sdword _pascal
+DxfGetPaperSize(DxfImport *importP, sdword size, sdword scale)
+{
+    DWFixed paper;
+
+    CadUnitsToPaper(&importP->DI_units, CadMulDiv(size, scale, DXF_MATRIX_ONE),
+                    importP->DI_decimals, &paper);
+    if (paper.DWF_int < 0 || paper.DWF_int > DXF_MAX_RADIUS) {
+        return 0;
+    }
+    return (paper.DWF_int << 16) | paper.DWF_frac;
+}
+
+/***********************************************************************
+ *              DxfUseLayer
+ ***********************************************************************
+ * SYNOPSIS:    Get the layer of GeoSketch for a layer of the file. Make it if it
+ *              does not exist.
+ * PARAMETERS:  importP - state
+ *              layerP - layer of the table
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfUseLayer(DxfImport *importP, DxfLayer *layerP)
+{
+    CadLayerSheet *sheetP = &importP->DI_sheet;
+    TCHAR name[DXF_NAME_LENGTH];
+    word style;
+
+    /* Layer 0 exists in each file. This is the current layer. */
+    style = CadLayerGetCurrent(sheetP);
+    if (layerP->DL_hash != DxfGetHash("0")) {
+        strcpy(name, layerP->DL_name);
+        DxfFixText(name, importP->DI_utf8, FALSE);
+        LocalCodePageToGeos(name, 0, CODE_PAGE_LATIN_1, '_');
+        style = CadLayerFind(sheetP, name);
+        if (style == CA_NULL_ELEMENT &&
+            CadLayerGetCount(sheetP) < CAD_MAX_LAYERS) {
+            style = CadLayerCreate(sheetP, name);
+        }
+        if (style == CA_NULL_ELEMENT) {
+            style = CadLayerGetCurrent(sheetP);
+        }
+    }
+    layerP->DL_style = style;
+    CadLayerGetTokens(sheetP, style, &layerP->DL_lineToken,
+                      &layerP->DL_areaToken);
+}
+
+/***********************************************************************
+ *              DxfAddObject
+ ***********************************************************************
+ * SYNOPSIS:    Put an object with the current attributes into the drawing.
+ * PARAMETERS:  importP - state
+ *              objO - object from CadDrawMakeCurve or CadDrawStartObject
+ *              isText - TRUE: from CadDrawMakeText
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfAddObject(DxfImport *importP, optr objO, Boolean isText)
+{
+    DxfAttributes *attributesP = &importP->DI_attributes;
+    DxfLayer *layerP = DxfLockLayer(importP, attributesP->DA_layer);
+    ColorQuad color;
+    Boolean isByLayer;
+    optr textO;
+    word token;
+    byte rgb[3];
+
+    if (layerP->DL_style == CA_NULL_ELEMENT) {
+        DxfUseLayer(importP, layerP);
+
+        /* The objects are outlines, also if the layer has an area color */
+        @call objO::MSG_GO_SET_GROBJ_AREA_TOKEN(layerP->DL_areaToken);
+        @call objO::MSG_GO_SET_AREA_MASK(SDM_0);
+        layerP->DL_areaToken = @call objO::MSG_GO_GET_GROBJ_AREA_TOKEN();
+    } else {
+        @call objO::MSG_GO_SET_GROBJ_AREA_TOKEN(layerP->DL_areaToken);
+    }
+
+    /* Most objects have the color and the line style of the layer, or those of
+     * the object before. Then only the token is necessary. */
+    isByLayer = (attributesP->DA_color == layerP->DL_color &&
+                 attributesP->DA_lineStyle == layerP->DL_lineStyle);
+    if (!isByLayer && importP->DI_lastLine != CA_NULL_ELEMENT &&
+        !memcmp(attributesP, &importP->DI_lastAttributes,
+                sizeof(DxfAttributes))) {
+        @call objO::MSG_GO_SET_GROBJ_LINE_TOKEN(importP->DI_lastLine);
+    } else {
+        @call objO::MSG_GO_SET_GROBJ_LINE_TOKEN(layerP->DL_lineToken);
+        if (!isByLayer || !layerP->DL_isReady) {
+            DxfGetColor(attributesP->DA_color, rgb);
+            @call objO::MSG_GO_SET_LINE_COLOR(rgb[0], rgb[1], rgb[2]);
+            @call objO::MSG_GO_SET_LINE_STYLE(attributesP->DA_lineStyle);
+
+            /* ATTENTION: a text does not keep this token, see below. Without
+             * an object that uses it, the library deletes its element. */
+            if (!isText) {
+                token = @call objO::MSG_GO_GET_GROBJ_LINE_TOKEN();
+                if (isByLayer) {
+                    layerP->DL_lineToken = token;
+                    layerP->DL_isReady = TRUE;
+                } else {
+                    importP->DI_lastLine = token;
+                    importP->DI_lastAttributes = *attributesP;
+                }
+            }
+        }
+    }
+    MemUnlock(importP->DI_tablesH);
+    @call objO::MSG_GO_CALC_PARENT_DIMENSIONS();
+
+    if (isText) {
+        /* The line of a text is a frame. It keeps the color for the export. */
+        @call objO::MSG_GO_SET_LINE_MASK(SDM_0);
+        DxfGetColor(attributesP->DA_color, rgb);
+        color.CQ_redOrIndex = rgb[0];
+        color.CQ_info = CF_RGB;
+        color.CQ_green = rgb[1];
+        color.CQ_blue = rgb[2];
+        textO = @call objO::MSG_GOVG_GET_VIS_WARD_OD();
+        @call textO::MSG_VIS_TEXT_SET_COLOR(color, TEXT_ADDRESS_PAST_END, 0);
+    }
+
+    @call process::MSG_GEN_PROCESS_UNDO_ACCEPT_ACTIONS();
+    @call objO::MSG_GO_NOTIFY_GROBJ_VALID();
+    if (importP->DI_count == DXF_MAX_PARTS) {
+        DxfEndObject(importP);
+    }
+    importP->DI_parts[importP->DI_count++] = objO;
+}
+
+/***********************************************************************
+ *              DxfEndObject
+ ***********************************************************************
+ * SYNOPSIS:    All parts of one entity are made. More than one part becomes a
+ *              group.
+ * PARAMETERS:  importP - state
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+DxfEndObject(DxfImport *importP)
+{
+    if (importP->DI_count) {
+        CadBodyAddLast(global.body, (importP->DI_count == 1) ?
+                                    importP->DI_parts[0] :
+                                    CadDrawMakeGroup(importP->DI_parts,
+                                                     importP->DI_count));
+        importP->DI_count = 0;
+    }
+}
+
+/***********************************************************************
+ *              DxfAddLine
+ ***********************************************************************
+ * SYNOPSIS:    Draw a line.
+ * PARAMETERS:  importP - state
+ *              startP, endP - ends after the matrix
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfAddLine(DxfImport *importP, CadVector *startP, CadVector *endP)
+{
+    PointDWFixed start;
+    PointDWFixed end;
+    CadCurve line;
+
+    if (importP->DI_measure) {
+        DxfAddBounds(importP, startP);
+        DxfAddBounds(importP, endP);
+        return;
+    }
+    DxfGetPaper(importP, startP, &start);
+    DxfGetPaper(importP, endP, &end);
+    if (memcmp(&start, &end, sizeof(start))) {
+        CadCurveSetLine(&line, &start, &end);
+        DxfAddObject(importP, CadDrawMakeCurve(&line, FALSE), FALSE);
+    }
+}
+
+/***********************************************************************
+ *              DxfAddChords
+ ***********************************************************************
+ * SYNOPSIS:    Draw a part of an ellipse as lines.
+ * PARAMETERS:  importP - state
+ *              matrixP - matrix
+ *              centerP - center
+ *              longP, shortP - both half axes
+ *              start, length - angles
+ * RETURN:      void
+ ***********************************************************************/
+static void _pascal
+DxfAddChords(DxfImport *importP, DxfMatrix *matrixP, CadVector *centerP,
+             CadVector *longP, CadVector *shortP, sdword start, sdword length)
+{
+    CadVector unit;
+    CadVector point;
+    CadVector last;
+    word count = max((word) (length / DXF_CHORD), 15) + 1;
+    word i;
+
+    for (i = 0; i <= count; i++) {
+        CadPointGetDirection(DxfFixAngle(start + CadMulDiv(length, i, count)),
+                             &unit);
+        unit.CV_y = -unit.CV_y;
+        point.CV_x = centerP->CV_x +
+                     CadMulDiv(longP->CV_x, unit.CV_x, CAD_UNIT_ONE) +
+                     CadMulDiv(shortP->CV_x, unit.CV_y, CAD_UNIT_ONE);
+        point.CV_y = centerP->CV_y +
+                     CadMulDiv(longP->CV_y, unit.CV_x, CAD_UNIT_ONE) +
+                     CadMulDiv(shortP->CV_y, unit.CV_y, CAD_UNIT_ONE);
+        if (!DxfMovePoint(matrixP, &point, &point)) {
+            return;
+        }
+        if (i) {
+            DxfAddLine(importP, &last, &point);
+        }
+        last = point;
+    }
+}
+
+/***********************************************************************
+ *              DxfMakeArc
+ ***********************************************************************
+ * SYNOPSIS:    Draw a circle or an arc.
+ * PARAMETERS:  importP - state
+ *              matrixP - matrix
+ *              centerP, radius - circle
+ *              start, length - angles
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+DxfMakeArc(DxfImport *importP, DxfMatrix *matrixP, CadVector *centerP,
+           sdword radius, sdword start, sdword length)
+{
+    CadVector center;
+    CadVector sides[2];
+    PointDWFixed paper;
+    CadCurve circle;
+    Boolean mirrored;
+    sdword scale;
+    sdword turn;
+    sdword size = 0;
+
+    if (radius <= 0 || radius > DXF_LARGEST / 2 ||
+        !DxfMovePoint(matrixP, centerP, &center)) {
+        return;
+    }
+    scale = DxfGetScale(matrixP, &turn, &mirrored);
+    if (scale && !importP->DI_measure) {
+        size = DxfGetPaperSize(importP, radius, scale);
+    }
+    if (!size) {
+        /* An ellipse, a very large circle, or only the bounds */
+        sides[0].CV_x = sides[1].CV_y = radius;
+        sides[0].CV_y = sides[1].CV_x = 0;
+        DxfAddChords(importP, matrixP, centerP, &sides[0], &sides[1], start,
+                     length);
+        return;
+    }
+    DxfGetPaper(importP, &center, &paper);
+    start = mirrored ? turn - start - length : turn + start;
+    CadCurveSetCircle(&circle, &paper, size, DxfFixAngle(start), length);
+    DxfAddObject(importP, CadDrawMakeCurve(&circle, FALSE), FALSE);
+}
+
+/***********************************************************************
+ *              DxfMakeEllipse
+ ***********************************************************************
+ * SYNOPSIS:    Draw an ELLIPSE.
+ * PARAMETERS:  importP - state
+ *              matrixP - matrix
+ *              entityP - entity. Point 1 is the end of the long half axis, and
+ *                      the angles are in radians.
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+DxfMakeEllipse(DxfImport *importP, DxfMatrix *matrixP, DxfEntity *entityP)
+{
+    CadVector *longP = &entityP->DE_points[1];
+    CadVector side;
+    sdword start = CadMulDiv(entityP->DE_factor.CV_x, CAD_RADIAN,
+                             DXF_FACTOR_ONE);
+    sdword length = DxfFixAngle(CadMulDiv(entityP->DE_bulge, CAD_RADIAN,
+                                          DXF_FACTOR_ONE) - start);
+
+    /* 2 * pi is rounded, thus a full ellipse is not exactly 0 */
+    if (length < CAD_DEGREE / 100 ||
+        length > CAD_FULL_TURN - CAD_DEGREE / 100) {
+        length = CAD_FULL_TURN;
+    }
+    if (CadAbs(longP->CV_x) > DXF_LARGEST / 4 ||
+        CadAbs(longP->CV_y) > DXF_LARGEST / 4 ||
+        CadAbs(entityP->DE_ratio) > DXF_FACTOR_ONE) {
+        return;
+    }
+    side.CV_x = -CadMulDiv(longP->CV_y, entityP->DE_ratio, DXF_FACTOR_ONE);
+    side.CV_y = CadMulDiv(longP->CV_x, entityP->DE_ratio, DXF_FACTOR_ONE);
+    DxfAddChords(importP, matrixP, &entityP->DE_points[0], longP, &side,
+                 start, length);
+}
+
+/***********************************************************************
+ *              DxfMakeLine
+ ***********************************************************************
+ * SYNOPSIS:    Draw a line, or the arc of a polyline.
+ * PARAMETERS:  importP - state
+ *              matrixP - matrix
+ *              startP, endP - ends
+ *              bulge - 0 for a line, see DxfGetBulge
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+DxfMakeLine(DxfImport *importP, DxfMatrix *matrixP, CadVector *startP,
+            CadVector *endP, sdword bulge)
+{
+    CadVector points[3];
+    PointDWFixed papers[3];
+    CadCurve arc;
+    word i;
+
+    if (!DxfMovePoint(matrixP, startP, &points[0]) ||
+        !DxfMovePoint(matrixP, endP, &points[2])) {
+        return;
+    }
+    if (bulge) {
+        DxfGetBulge(startP, endP, bulge, &points[1]);
+        if (!DxfMovePoint(matrixP, &points[1], &points[1])) {
+            return;
+        }
+        if (importP->DI_measure) {
+            /* Not exact for more than a half circle, but it is enough */
+            DxfAddBounds(importP, &points[1]);
+        } else {
+            for (i = 0; i < 3; i++) {
+                DxfGetPaper(importP, &points[i], &papers[i]);
+            }
+            if (CadDrawGetArc(papers, &arc) && arc.CCV_radius > 0 &&
+                arc.CCV_radius < (sdword) DXF_MAX_RADIUS << 16) {
+                DxfAddObject(importP, CadDrawMakeCurve(&arc, FALSE), FALSE);
+                return;
+            }
+        }
+    }
+    DxfAddLine(importP, &points[0], &points[2]);
+}
+
+/***********************************************************************
+ *              DxfMakeRectangle
+ ***********************************************************************
+ * SYNOPSIS:    Draw a closed polyline with four corners as a rectangle.
+ * PARAMETERS:  importP - state
+ *              matrixP - matrix
+ *              pointsP - 4 corners
+ * RETURN:      FALSE if it is not a rectangle with horizontal sides
+ ***********************************************************************/
+Boolean _pascal
+DxfMakeRectangle(DxfImport *importP, DxfMatrix *matrixP, CadVector *pointsP)
+{
+    CadVector points[4];
+    PointDWFixed first;
+    PointDWFixed second;
+    CadVector way;
+    GrObjInitializeData data;
+    word i;
+    word side;
+
+    for (i = 0; i < 4; i++) {
+        if (!DxfMovePoint(matrixP, &pointsP[i], &points[i])) {
+            return FALSE;
+        }
+    }
+    side = (points[0].CV_y != points[1].CV_y);  /* 0: the first is horizontal */
+    for (i = 0; i < 4; i++) {
+        if (((i + side) & 1) ? points[i].CV_x != points[(i + 1) & 3].CV_x :
+                               points[i].CV_y != points[(i + 1) & 3].CV_y) {
+            return FALSE;
+        }
+    }
+    if (importP->DI_measure) {
+        DxfAddBounds(importP, &points[0]);
+        DxfAddBounds(importP, &points[2]);
+        return TRUE;
+    }
+
+    way.CV_x = min(points[0].CV_x, points[2].CV_x);     /* left, top */
+    way.CV_y = max(points[0].CV_y, points[2].CV_y);
+    DxfGetPaper(importP, &way, &first);
+    way.CV_x = max(points[0].CV_x, points[2].CV_x);
+    way.CV_y = min(points[0].CV_y, points[2].CV_y);
+    DxfGetPaper(importP, &way, &second);
+    CadGeomGetVector(&first, &second, &way);
+    if (!way.CV_x || !way.CV_y) {
+        return FALSE;
+    }
+    data.GOID_position = first;
+    CadFixedToDWord(data.GOID_width) = way.CV_x;
+    CadFixedToDWord(data.GOID_height) = way.CV_y;
+    DxfAddObject(importP,
+                 CadDrawStartObject((ClassStruct *) &RectClass, &data,
+                                    FALSE),
+                 FALSE);
+    return TRUE;
+}
+
+/***********************************************************************
+ *              DxfMakeText
+ ***********************************************************************
+ * SYNOPSIS:    Draw a text, one object for each line.
+ * PARAMETERS:  importP - state
+ *              matrixP - matrix
+ *              entityP - TEXT, ATTRIB or MTEXT
+ *              multi - TRUE: MTEXT
+ * RETURN:      void
+ ***********************************************************************/
+void _pascal
+DxfMakeText(DxfImport *importP, DxfMatrix *matrixP, DxfEntity *entityP,
+            Boolean multi)
+{
+    CadVector *pointP = &entityP->DE_points[0];
+    CadVector point;
+    CadVector unit;
+    CadVector down;
+    PointDWFixed paper;
+    TCHAR *lineP = entityP->DE_text;
+    TCHAR *endP;
+    Boolean mirrored;
+    sdword angle = entityP->DE_angle;
+    sdword scale;
+    sdword turn;
+    sdword size;
+    word lines = 1;
+    word across = entityP->DE_flags72;      /* 0 left, 1 center, 2 right */
+    word along = entityP->DE_flags73;       /* 1 bottom, 2 middle, 3 top */
+    word i;
+
+    if (multi) {
+        i = (entityP->DE_flags71 >= 1 && entityP->DE_flags71 <= 9) ?
+            entityP->DE_flags71 - 1 : 0;
+        across = i % 3;
+        along = 3 - i / 3;
+        if (entityP->DE_hasDirection) {
+            unit = entityP->DE_points[1];
+            unit.CV_y = -unit.CV_y;
+            angle = CadGeomGetAngle(&unit);
+        }
+    } else if (across == 4) {
+        across = 1;                         /* center of the text */
+        along = 2;
+        pointP = &entityP->DE_points[1];
+    } else if (across > 2) {
+        across = 0;                         /* fit between two points */
+    } else if (across || along) {
+        pointP = &entityP->DE_points[1];
+    }
+
+    if (!DxfMovePoint(matrixP, pointP, &point)) {
+        return;
+    }
+    if (importP->DI_measure) {
+        DxfAddBounds(importP, &point);
+        return;
+    }
+    DxfFixText(lineP, importP->DI_utf8, multi);
+    LocalCodePageToGeos(lineP, 0, CODE_PAGE_LATIN_1, '_');
+
+    scale = DxfGetScale(matrixP, &turn, &mirrored);
+    if (!scale) {
+        scale = CadAbs(matrixP->DM_e22);
+        turn = 0;
+    }
+    size = DxfGetPaperSize(importP, entityP->DE_size, scale);
+    if (!size) {
+        return;
+    }
+    DxfGetPaper(importP, &point, &paper);
+    CadPointGetDirection(DxfFixAngle(mirrored ? turn - angle : turn + angle),
+                         &unit);
+    down.CV_x = -unit.CV_y;
+    down.CV_y = unit.CV_x;
+
+    for (i = 0; lineP[i]; i++) {
+        lines += (lineP[i] == C_CR);
+    }
+    if (multi && lines > 1 && along < 3) {
+        /* Start higher: by all lines, or by the half of them */
+        CadGeomGoAlong(&paper, &down, -DXF_LINE_HEIGHT(size) / (along ? along
+                       : 1) * (lines - 1), &paper);
+    }
+    for (; lines; lines--) {
+        endP = lineP;
+        while (*endP && *endP != C_CR) {
+            endP++;
+        }
+        *endP = 0;
+        if (*lineP) {
+            DxfAddObject(importP, CadDrawMakeText(lineP, size, &paper, &unit,
+                                                  across, along), TRUE);
+        }
+        CadGeomGoAlong(&paper, &down, DXF_LINE_HEIGHT(size), &paper);
+        lineP = endP + 1;
+    }
+}
