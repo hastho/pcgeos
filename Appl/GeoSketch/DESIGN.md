@@ -192,7 +192,7 @@ Not measured: text, curves, filled objects.
 
 ### 0.11 Thin lines on the screen
 
-Options, Thin Lines on Screen: all lines have a width of 1 pixel on the screen. Colors, fill and text do not change. Print, export and copy use the real widths.
+View, Thin Lines on Screen: all lines have a width of 1 pixel on the screen. Colors, fill and text do not change. Print, export and copy use the real widths.
 
 GrObj has no switch for this. The quick view of GrObj (draft mode of GeoDraw) also draws thin lines, but all in black and without fill, thus the colors of the layers are lost.
 
@@ -501,13 +501,13 @@ Each file header has: purpose, author, and one of three levels of AI use: AI-gen
 
 - File: document control, Import DXF, Export DXF, Page Setup, Print
 - Edit: edit control (undo, cut, copy, paste, delete, select all), Select by Window, Paste at Point
-- View: view control, zoom commands, rulers, grid, cross-hair
-- Draw: line, connected lines, rectangle, circles, ellipse, arcs, polygon (radius to a corner or to a side), text at a point, parts
+- View: view control, zoom commands, cross-hair, length and angle, thin lines, grid, guidelines, handles
+- Insert: line, connected lines, rectangle, circles, ellipse, arcs, polygon (radius to a corner or to a side), text at a point, parts
 - Modify: move, copy, rotate, mirror, scale, match attributes, trim, extend, break, fillet, chamfer, offset, stretch, explode, make area, arrays
 - Measure: distance, angle, area, point, properties, and the dimensions with their settings
-- Layer: layer dialog, current layer
+- Layer: layer dialog (small, can stay open; names in dialogs of their own)
 - Format: line, area, color, arrowheads, text controllers
-- Options: units and scale, snap, Customize Toolbars, Save Options
+- Options: ortho, object snap, units and scale, origin, Customize Tool Bars, Save Options
 - Window, Help
 
 Toolbars: function bar on top, Object Tools on the left, layer and snap bar, status line below the drawing.
@@ -520,7 +520,7 @@ Hatching uses the system hatch patterns of the area attributes (vertical, horizo
 
 ### 7.3 Parts (symbols)
 
-A library of parts is a scrapbook file. The system program Scrapbook makes and changes it: copy objects, paste them there, type a name. Objects in a scrapbook keep the GrObj format, thus nothing is lost. GeoSketch inserts a part with the dialog Insert Part. It reads the file for a moment, puts the part into the quick-transfer item, and sends MSG_GB_QUICK_PASTE, thus the clipboard does not change. An inserted part is a group of normal objects, without a link to the library.
+A library of parts is a scrapbook file. The system program Scrapbook makes and changes it: copy objects, paste them there, type a name. Objects in a scrapbook keep the GrObj format, thus nothing is lost. GeoSketch inserts a part with Part in the Insert menu. It reads the file for a moment, puts the part into the quick-transfer item, and sends MSG_GB_QUICK_PASTE, thus the clipboard does not change. An inserted part is a group of normal objects, without a link to the library.
 
 Scale: the document notes of the scrapbook contain it, for example "Furniture, 1:50". The notes are a standard attribute of each GEOS file, and Scrapbook has a dialog for them. Thus a user can give a library a scale without a new file format. Without a scale the parts keep their size on paper.
 

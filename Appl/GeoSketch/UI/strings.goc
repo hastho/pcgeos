@@ -50,14 +50,14 @@
 
 @chunk TCHAR AreaOpenError[] = "These objects are not a closed outline. Please select lines and arcs that connect at their ends.";
 @chunk TCHAR AreaLargeError[] = "The outline has too many parts. Please select fewer objects.";
-@chunk TCHAR TextEmptyError[] = "There is no text. Please enter a text in Insert Text in the Draw menu.";
+@chunk TCHAR TextEmptyError[] = "There is no text. Please enter a text in Text in the Insert menu.";
 @chunk TCHAR ArcPointsError[] = "These three points are on a straight line. Please use other points.";
 @chunk TCHAR NoCircleError[] = "This command needs a circle or an arc. Please click one.";
 @chunk TCHAR NoAngleError[] = "This command needs two lines that are not parallel. Please click other lines.";
 
 @chunk TCHAR PasteEmptyError[] = "There is nothing to paste. Please copy objects first, for example from a scrapbook.";
 
-@chunk TCHAR PartSelectError[] = "Please use Insert Part in the Draw menu and select a scrapbook file and a part first.";
+@chunk TCHAR PartSelectError[] = "Please use Part in the Insert menu and select a scrapbook file and a part first.";
 @chunk TCHAR PartFileError[] = "GeoSketch cannot open this scrapbook file. If the Scrapbook program uses it, please close it there first.";
 
 @chunk TCHAR ImportFileError[] = "GeoSketch cannot read this file. Please select a DXF file in the text format.";
@@ -297,6 +297,15 @@
 /* Layer controller */
 @chunk TCHAR LayerControlName[] = "Layers";
 @chunk TCHAR LayerListName[] = "Layer List";
-@chunk TCHAR NewLayerName[] = "New Layer";
+
+/* Bubble help for the icons of the Layers dialog */
+@chunk TCHAR LayerNewHelp[] = "New Layer";
+@chunk TCHAR LayerRenameHelp[] = "Rename Layer";
+@chunk TCHAR LayerDeleteHelp[] = "Delete Layer";
+@chunk TCHAR LayerCurrentHelp[] = "Make Current";
+@chunk TCHAR LayerMoveHelp[] = "Move Selection Here";
+@chunk TCHAR LayerLineHelp[] = "Use Current Line";
+@chunk TCHAR LayerHideHelp[] = "Hide or Show";
+@chunk TCHAR LayerLockHelp[] = "Lock or Unlock";
 
 @end StringResource;

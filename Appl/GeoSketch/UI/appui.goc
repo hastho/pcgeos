@@ -68,7 +68,7 @@
     GI_attrs = @default | GA_KBD_SEARCH_PATH;
     GI_comp = @CadFileMenu, @CadEditMenu, @CadViewMenu,
               @CadLayerMenu, @CadFormatMenu, @CadTextMenu,
-              @CadDrawMenu, @CadModifyMenu, @CadMeasureMenu,
+              @CadInsertMenu, @CadModifyMenu, @CadMeasureMenu,
               @CadArrangeMenu, @CadOptionsMenu,
               @CadDisplayControl, @CadTopToolbar, @CadMiddleGroup,
               @CadStatusLine,
@@ -190,7 +190,7 @@
     @CadFormatMenu, @CadLayerMenu, @CadModifyMenu, @CadUnitsTrigger,
     @CadOriginTrigger, @CadGridDialog,
     @CadTextMenu, @CadArrangeMenu, @CadPageControl, @CadPrintControl,
-    @CadDrawMenu, @CadMeasureMenu, @CadPartDialog, @CadPasteTrigger, @CadZoomGroup,
+    @CadInsertMenu, @CadMeasureMenu, @CadPartDialog, @CadPasteTrigger, @CadZoomGroup,
     @CadImportDialog, @CadExportDialog
 };
 
@@ -255,7 +255,8 @@
 
 @object GenInteractionClass CadViewMenu = {
     GI_attrs = @default | GA_KBD_SEARCH_PATH;
-    GI_comp = @CadViewControl, @CadZoomGroup;
+    GI_comp = @CadViewControl, @CadZoomGroup, @CadViewOptions,
+              @CadGridDialog, @CadGuideControl, @CadHandleControl;
     GII_visibility = GIV_POPUP;
     ATTR_GEN_INTERACTION_GROUP_TYPE = (GIGT_VIEW_MENU);
 }
@@ -298,6 +299,80 @@
     ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_ZOOM_DRAWING);
 }
 
+@object GenBooleanGroupClass CadViewOptions = {
+    GI_comp = @CadCrossHairOption, @CadPolarOption, @CadThinLinesOption;
+    GBGI_selectedBooleans = CAD_VO_CROSS_HAIR | CAD_VO_POLAR;
+    GBGI_destination = process;
+    GBGI_applyMsg = MSG_CAD_PROCESS_USE_OPTIONS;
+    ATTR_GEN_INIT_FILE_KEY = "viewOptions";
+}
+
+@object GenBooleanClass CadCrossHairOption = {
+    GI_visMoniker = 'C', "Cross-Hair";
+    GBI_identifier = CAD_VO_CROSS_HAIR;
+}
+
+/* Only while a CAD command waits for the next point */
+@object GenBooleanClass CadPolarOption = {
+    GI_visMoniker = 'n', "Length and Angle";
+    GBI_identifier = CAD_VO_POLAR;
+}
+
+@object GenBooleanClass CadThinLinesOption = {
+    GI_visMoniker = 'h', "Thin Lines on Screen";
+    GBI_identifier = CAD_VO_THIN_LINES;
+}
+
+/* Not RulerGridControlClass: its distance is a size on the paper, and without
+ * RGCF_GRID_SPACING the system stops, because the controller always sends the
+ * distance to its own field. */
+@object GenInteractionClass CadGridDialog = {
+    GI_visMoniker = 'G', "Grid";
+    GI_states = @default & ~GS_ENABLED;
+    GI_comp = @CadGridField, @CadGridOptions;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_PROPERTIES;
+}
+
+@object GenTextClass CadGridField = {
+    GI_visMoniker = 'D', "Distance Between Lines:";
+    GTXI_maxLength = CAD_NUMBER_LENGTH - 1;
+    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
+    GTXI_destination = (TO_APP_MODEL);
+    GTXI_applyMsg = MSG_CAD_DOCUMENT_USE_GRID;
+    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 12, 0, 0 };
+}
+
+@object GenBooleanGroupClass CadGridOptions = {
+    GI_comp = @CadGridShowOption, @CadGridSnapOption;
+    GBGI_destination = (TO_APP_MODEL);
+    GBGI_applyMsg = MSG_CAD_DOCUMENT_SET_GRID_OPTIONS;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+}
+
+@object GenBooleanClass CadGridShowOption = {
+    GI_visMoniker = 'h', "Show Grid";
+    GBI_identifier = GO_SHOW_GRID;
+}
+
+@object GenBooleanClass CadGridSnapOption = {
+    GI_visMoniker = 'S', "Snap to Grid";
+    GBI_identifier = GO_SNAP_TO_GRID;
+}
+
+@object RulerGuideControlClass CadGuideControl = {
+    GI_visMoniker = 'u', "Guidelines";
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_PROPERTIES;
+}
+
+/* Size of the selection handles. Invisible handles are faster when many objects
+ * are selected. */
+@object GrObjHandleControlClass CadHandleControl = {
+    GI_visMoniker = 'a', "Handles";
+    GII_visibility = GIV_POPUP;
+}
+
 @object GenInteractionClass CadLayerMenu = {
     GI_visMoniker = 'L', "Layer";
     GI_comp = @CadLayerControl;
@@ -307,6 +382,9 @@
 @object CadLayerControlClass CadLayerControl = {
     GI_visMoniker = 'L', "Layers";
     GII_visibility = GIV_DIALOG;
+    /* At the right side: the user draws while the dialog is open */
+    HINT_POSITION_WINDOW_AT_RATIO_OF_PARENT = { SWSS_RATIO | PCT_65,
+                                                SWSS_RATIO | PCT_15 };
 }
 
 @object GenInteractionClass CadFormatMenu = {
@@ -396,9 +474,9 @@
 }
 
 /* Each entry starts a tool. The action data is the command. */
-@object GenInteractionClass CadDrawMenu = {
+@object GenInteractionClass CadInsertMenu = {
     GI_attrs = @default | GA_KBD_SEARCH_PATH;
-    GI_visMoniker = 'D', "Draw";
+    GI_visMoniker = 'I', "Insert";
     GI_states = @default & ~GS_ENABLED;
     GI_comp = @CadLineTrigger, @CadLinesTrigger, @CadRectangleTrigger,
               @CadCircleTrigger, @CadCircleTwoTrigger,
@@ -483,7 +561,7 @@
 }
 
 @object GenTriggerClass CadPolygonTrigger = {
-    GI_visMoniker = 'P', "Polygon";
+    GI_visMoniker = 'o', "Polygon";
     GTI_destination = process;
     GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
     ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_POLYGON);
@@ -794,21 +872,11 @@
 
 @object GenInteractionClass CadOptionsMenu = {
     GI_attrs = @default | GA_KBD_SEARCH_PATH;
-    GI_comp = @CadViewOptions, @CadAssistOptions, @CadSnapMenu,
-              @CadUnitsTrigger, @CadOriginTrigger, @CadGridDialog,
-              @CadGuideControl, @CadHandleControl, @CadToolControl,
-              @CadSpeedTrigger,
+    GI_comp = @CadAssistOptions, @CadSnapMenu, @CadUnitsTrigger,
+              @CadOriginTrigger, @CadToolControl, @CadSpeedTrigger,
               @CadSaveOptionsTrigger;
     GII_visibility = GIV_POPUP;
     ATTR_GEN_INTERACTION_GROUP_TYPE = (GIGT_OPTIONS_MENU);
-}
-
-@object GenBooleanGroupClass CadViewOptions = {
-    GI_comp = @CadCrossHairOption, @CadPolarOption, @CadThinLinesOption;
-    GBGI_selectedBooleans = CAD_VO_CROSS_HAIR | CAD_VO_POLAR;
-    GBGI_destination = process;
-    GBGI_applyMsg = MSG_CAD_PROCESS_USE_OPTIONS;
-    ATTR_GEN_INIT_FILE_KEY = "viewOptions";
 }
 
 @object GenBooleanGroupClass CadAssistOptions = {
@@ -884,30 +952,7 @@
     GBI_identifier = CST_NEAREST;
 }
 
-@object GenBooleanClass CadCrossHairOption = {
-    GI_visMoniker = 'C', "Cross-Hair";
-    GBI_identifier = CAD_VO_CROSS_HAIR;
-}
-
-/* Only while a CAD command waits for the next point */
-@object GenBooleanClass CadPolarOption = {
-    GI_visMoniker = 'L', "Length and Angle";
-    GBI_identifier = CAD_VO_POLAR;
-}
-
-@object GenBooleanClass CadThinLinesOption = {
-    GI_visMoniker = 'h', "Thin Lines on Screen";
-    GBI_identifier = CAD_VO_THIN_LINES;
-}
-
 /* For the development only, see Speed/speed.goh */
-/* Size of the selection handles. Invisible handles are faster when many objects
- * are selected. */
-@object GrObjHandleControlClass CadHandleControl = {
-    GI_visMoniker = 'a', "Handles";
-    GII_visibility = GIV_POPUP;
-}
-
 @object GenTriggerClass CadSpeedTrigger = {
     GI_visMoniker = 'e', "Speed Test";
     GTI_destination = @CadSpeed;
@@ -927,49 +972,6 @@
     GTI_destination = process;
     GTI_actionMsg = MSG_CAD_PROCESS_START_COMMAND;
     ATTR_GEN_TRIGGER_ACTION_DATA = (CTC_ORIGIN);
-}
-
-/* Not RulerGridControlClass: its distance is a size on the paper, and without
- * RGCF_GRID_SPACING the system stops, because the controller always sends the
- * distance to its own field. */
-@object GenInteractionClass CadGridDialog = {
-    GI_visMoniker = 'G', "Grid";
-    GI_states = @default & ~GS_ENABLED;
-    GI_comp = @CadGridField, @CadGridOptions;
-    GII_visibility = GIV_DIALOG;
-    GII_type = GIT_PROPERTIES;
-}
-
-@object GenTextClass CadGridField = {
-    GI_visMoniker = 'D', "Distance Between Lines:";
-    GTXI_maxLength = CAD_NUMBER_LENGTH - 1;
-    GTXI_attrs = @default | GTA_SINGLE_LINE_TEXT;
-    GTXI_destination = (TO_APP_MODEL);
-    GTXI_applyMsg = MSG_CAD_DOCUMENT_USE_GRID;
-    HINT_FIXED_SIZE = { SST_AVG_CHAR_WIDTHS | 12, 0, 0 };
-}
-
-@object GenBooleanGroupClass CadGridOptions = {
-    GI_comp = @CadGridShowOption, @CadGridSnapOption;
-    GBGI_destination = (TO_APP_MODEL);
-    GBGI_applyMsg = MSG_CAD_DOCUMENT_SET_GRID_OPTIONS;
-    HINT_ORIENT_CHILDREN_VERTICALLY;
-}
-
-@object GenBooleanClass CadGridShowOption = {
-    GI_visMoniker = 'h', "Show Grid";
-    GBI_identifier = GO_SHOW_GRID;
-}
-
-@object GenBooleanClass CadGridSnapOption = {
-    GI_visMoniker = 'S', "Snap to Grid";
-    GBI_identifier = GO_SNAP_TO_GRID;
-}
-
-@object RulerGuideControlClass CadGuideControl = {
-    GI_visMoniker = 'u', "Guidelines";
-    GII_visibility = GIV_DIALOG;
-    GII_type = GIT_PROPERTIES;
 }
 
 @object GenToolControlClass CadToolControl = {
@@ -1174,7 +1176,7 @@
 /* Insert Text: the tool reads the text at each click. Not targetable: the
  * drawing must keep the target, else the tool stops. */
 @object GenInteractionClass CadTextDialog = {
-    GI_visMoniker = 'x', "Insert Text";
+    GI_visMoniker = 'x', "Text";
     GI_attrs = @default & ~GA_TARGETABLE;
     GI_comp = @CadTextField, @CadTextPlaceList, @CadTextAngleValue,
               @CadTextPlaceTrigger;
@@ -1234,7 +1236,7 @@
 /* Insert Part: select a scrapbook and a part, see Part/part.goc. The process
  * draws the picture. */
 @object GenInteractionClass CadPartDialog = {
-    GI_visMoniker = 'I', "Insert Part";
+    GI_visMoniker = 'P', "Part";
     GI_comp = @CadPartGroup, @CadPartOptionGroup, @CadPartTrigger;
     GII_visibility = GIV_DIALOG;
     GII_type = GIT_COMMAND;

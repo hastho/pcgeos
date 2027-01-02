@@ -36,7 +36,9 @@ typedef enum {
     CLC_SET_LINE,               /* give it the line of new objects */
     CLC_DELETE,                 /* only an empty layer */
     CLC_NEW,                    /* with the current attributes */
-    CLC_RENAME
+    CLC_RENAME,
+    CLC_ASK_NAME                /* open the dialog for CLC_RENAME. Only for
+                                 * MSG_CLC_COMMAND. */
 } CadLayerCommand;
 
 /* Record of the layer table */

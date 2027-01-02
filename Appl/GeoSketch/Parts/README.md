@@ -1,6 +1,6 @@
 # Part libraries of GeoSketch
 
-A part library is a scrapbook file. The system program Scrapbook makes and changes it, and Insert Part in the Draw menu of GeoSketch uses it. There is no own file format.
+A part library is a scrapbook file. The system program Scrapbook makes and changes it, and Part in the Insert menu of GeoSketch uses it. There is no own file format.
 
 Written by AI (Claude), not yet reviewed by a person. All parts are own drawings from common sizes.
 

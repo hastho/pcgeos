@@ -17,7 +17,7 @@
 /* Manufacturer ID of the tokens and of our notifications (Breadbox) */
 #define CAD_MANUFACTURER_ID     16431
 
-/* View options, the booleans in the Options menu */
+/* View options, the booleans in the View menu */
 #define CAD_VO_CROSS_HAIR       0x0001
 #define CAD_VO_THIN_LINES       0x0002   /* all lines have 1 pixel */
 #define CAD_VO_POLAR            0x0004   /* show length and angle */

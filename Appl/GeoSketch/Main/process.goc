@@ -54,7 +54,7 @@ GlobalData global = { NullOptr, CAD_VO_CROSS_HAIR | CAD_VO_POLAR,
 /***********************************************************************
  *              MSG_CAD_PROCESS_USE_OPTIONS for CadProcessClass
  ***********************************************************************
- * SYNOPSIS:    The user changed a switch in the Options menu. Read all. Also
+ * SYNOPSIS:    The user changed a switch in the View or Options menu. Read all. Also
  *              at the start of the program, from the saved options.
  * PARAMETERS:  void
  * RETURN:      void

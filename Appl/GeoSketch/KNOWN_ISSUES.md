@@ -21,7 +21,8 @@ GeoSketch:
 - Insert Part: in a new drawing with the scale 1:1, furniture in real size is larger than the page. Set the scale first.
 - The part libraries have English names only.
 - A part in the drawing has no link to its library and no item number. A list of parts is not possible yet, see DESIGN.md 0.8.
-- Seen once: the EC version stopped with KR-06 while the program started. 19 more starts in two series had no error, 8 of them with mouse clicks during the start. The cause is not known.
+- The icons of the tool bars and of the Layers dialog show their names only with ISUI, with a click of the right button. Motif has no bubble help.
+- Seen two times: the EC version stopped with KR-06 while the program started, before a drawing was open. More than 30 other starts had no error, 8 of them with mouse clicks during the start. The cause is not known.
 - Zoom Box and Set Origin stay active after use. Select another tool to continue.
 - Zoom Last goes back one step. The second call returns to the area before.
 - CAD Line keeps its last line selected. Commands that need a selection then use this line. Press Esc to select other objects.
@@ -78,4 +79,4 @@ SDK errors that GeoSketch avoids (not corrected there):
 - Library/Ruler/rulerC.asm, RULERSCALEDOCTOWINCOORDS and RULERSCALEWINTODOCCOORDS: found by reading, not tested. They pass a pointer to the instance data, but the routines need an object.
 - CInclude/ruler.goh: MSG_VIS_RULER_DRAW_GUIDE_INDICATORS has no gstate parameter. Units/unitrulr.goh has a prototype.
 - mkext writes "@extern chunkArray", which GOC does not accept. In UI/doctempl.goh it was changed to "@extern chunk".
-- A selection of many objects is slow on a 386: approximately 75 ms for each object. Please use Options, Handles, Invisible Handles for this (19 ms).
+- A selection of many objects is slow on a 386: approximately 75 ms for each object. Please use View, Handles, Invisible Handles for this (19 ms).

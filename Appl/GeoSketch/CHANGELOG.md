@@ -1,5 +1,21 @@
 # GeoSketch - Changes
 
+## 2027-01-02, step 16: menus and Layers dialog after the first review
+
+Written by AI (Claude), not yet reviewed by a person. Reviewed in use by Thomas Hass: the names of the menus and the size of the dialog.
+
+- The menu Draw has the new name Insert, because Text and Part do not draw. Its entries Insert Text and Insert Part are now Text and Part.
+- Cross-Hair, Length and Angle, Thin Lines on Screen, Grid, Guidelines and Handles are now in the View menu. Options has the settings for the input and for the program: Ortho, Object Snap, Units and Scale, Set Origin, tool bars. The saved options stay valid.
+- The Layers dialog is small, so that it can stay open during the work: a list and one row of icons. It opens at the right side. Before, it had eight text buttons and a field for the name.
+- New Layer and Rename Layer ask for the name in a dialog of their own. Rename Layer starts with the old name.
+- The selected row of the Layers dialog stays after a command, if the current layer is the same. Before, it always went back to the current layer.
+
+Design: the icons are from other GEOS programs, see Art/layericn.goh. Only the eye and the icon for Move Selection Here are new. No new class and no new message, dgroup stays at 1008 of 1024.
+
+Tested in Basebox. EC with Motif: Cross-Hair, Thin Lines, Grid, Guidelines, Text and Part at their new place, a shortcut key, save and load of the options, the icons New, Rename, Hide, Lock, Move and Delete, a name that exists, Cancel, draw with the open dialog. EC with ISUI: layout and bubble help. NC with Motif: the three menus, a plan with parts, a drawing with dimensions, the icons New, Rename, Hide, Make Current and Delete. DXF test files: the same result as before.
+
+Not tested: 386 and real PC, 640x480, black and white display, the submenu Handles at its new place, the result of Use Current Line with the new icon.
+
 ## 2027-01-02, step 15: part libraries
 
 Written by AI (Claude), not yet reviewed by a person.

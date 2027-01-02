@@ -28,9 +28,8 @@
     @default GCI_output = (TO_APP_TARGET);
 
 /* Features of the dialog */
-#define CLCF_LAYERS             0x0002
-#define CLCF_NEW                0x0001
-#define CLC_DEFAULT_FEATURES    (CLCF_LAYERS | CLCF_NEW)
+#define CLCF_LAYERS             0x0001
+#define CLC_DEFAULT_FEATURES    CLCF_LAYERS
 
 /* Features of the toolbar */
 #define CLCTF_LIST              0x0001

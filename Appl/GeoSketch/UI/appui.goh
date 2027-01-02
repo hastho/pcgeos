@@ -69,7 +69,7 @@
 @extern object CadDimRadiusTrigger;
 @extern object CadDimDiameterTrigger;
 @extern object CadLeaderTrigger;
-@extern object CadDrawMenu;
+@extern object CadInsertMenu;
 @extern object CadMeasureMenu;
 @extern object CadSizeGroup;
 @extern object CadDimensionGroup;

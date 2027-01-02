@@ -42,7 +42,14 @@
 @extern chunk LockedLayerError;
 @extern chunk LayerControlName;
 @extern chunk LayerListName;
-@extern chunk NewLayerName;
+@extern chunk LayerNewHelp;
+@extern chunk LayerRenameHelp;
+@extern chunk LayerDeleteHelp;
+@extern chunk LayerCurrentHelp;
+@extern chunk LayerMoveHelp;
+@extern chunk LayerLineHelp;
+@extern chunk LayerHideHelp;
+@extern chunk LayerLockHelp;
 @extern chunk PickError;
 @extern chunk ExplodeFirstError;
 @extern chunk NoIntersectionError;
