@@ -1015,7 +1015,8 @@ CALLED BY:	INTERNAL
 PASS:		ss:bp	- GPL_local stack frame (GetBounds is done)
 		ds	- segment of the points
 
-RETURN:		carry set if the polygon is not convex: nothing done
+RETURN:		carry set if the polygon is not convex, or has too many
+			lines for one block: nothing done
 		carry clear: as PolygonAfterTrans, region in a new block
 			GPL_handleReg	- its handle
 			ds	- its segment
@@ -1044,6 +1045,7 @@ REVISION HISTORY:
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 CONVEX_MAX_COORD	equ	2000h
+CONVEX_MAX_LINES	equ	4096		; 8 bytes a line: a 32K block
 CONVEX_FIRST_LINE	equ	12		; after bounds and "yMin-1"
 CONVEX_NO_LEFT		equ	7fffh
 CONVEX_NO_RIGHT		equ	8000h
@@ -1051,6 +1053,10 @@ CONVEX_NO_RIGHT		equ	8000h
 ConvexRegion	proc	near
 	cmp	GPL_local.GPL_numDisjointPolylines, 1
 	jne	notConvex
+	mov	ax, GPL_local.GPL_boundYMax
+	sub	ax, GPL_local.GPL_boundYMin
+	cmp	ax, CONVEX_MAX_LINES
+	jae	notConvex		; too big for one block
 	mov	si, GPL_local.GPL_offsetToPoints
 	call	IsConvexPolygon		; cx = number of points
 	jc	exit

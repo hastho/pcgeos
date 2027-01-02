@@ -55,6 +55,13 @@ include gcnlist.def
 include	geoworks.def
 include Objects/metaC.def
 
+; The math and conic code keeps values in 32-bit registers, so each thread
+; must have its own: the kernel must save them in a context switch.
+;
+if not SUPPORT_32BIT_DATA_REGS
+	ErrMessage <The graphics code needs SUPPORT_32BIT_DATA_REGS = TRUE>
+endif
+
 
 ;--------------------------------------
 
