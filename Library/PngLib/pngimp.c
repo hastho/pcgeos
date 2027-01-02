@@ -95,7 +95,7 @@ int _pascal _export pngImportProcessChunks(FileHandle file, pngIHDRData* ihdrDat
     pngIDATChunkEntry* idatChunks;
     unsigned int bytesRead = 0;
     unsigned int headerSize = sizeof(pngIHDRData);
-    unsigned int lineSize = 0;
+    unsigned long lineSize = 0;     /* 16 bits would wrap for very wide images */
 
 	 /* make sure we start at the beginning, but after the PNG header */
 	FilePos(file, sizeof(PNG_SIGNATURE), FILE_POS_START);
@@ -121,6 +121,11 @@ int _pascal _export pngImportProcessChunks(FileHandle file, pngIHDRData* ihdrDat
 
                 ihdrData->width = swapEndian(ihdrData->width);
                 ihdrData->height = swapEndian(ihdrData->height);
+
+                /* a GEOS bitmap has a 16-bit width; this also keeps the */
+                /* calculation of the line size within 32 bits */
+                if (ihdrData->width > 0xFFFFUL)
+                    return 0;
 
                 lineSize = pngCalcBytesPerRow(ihdrData->width, ihdrData->colorType, ihdrData->bitDepth);
                 if (lineSize > PNG_MAX_SCANLINE_SIZE)
