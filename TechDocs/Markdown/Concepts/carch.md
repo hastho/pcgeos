@@ -1,3 +1,10 @@
+---
+title: "3 System Architecture"
+description: "This chapter describes the structure of GEOS and the various system components and services used by applications. Nearly all programmers will want at least to browse this chapter before continuing with GEOS application development. The"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 3 System Architecture
 
 This chapter describes the structure of GEOS and the various system 

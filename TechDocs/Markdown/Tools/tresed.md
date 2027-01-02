@@ -1,3 +1,10 @@
+---
+title: "8 Resource Editor"
+description: "The Resource Editor is a tool created by Geoworks to translate the existing English language GEOS executables into your local language."
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 # 8 Resource Editor
 
 The Resource Editor is a tool created by Geoworks to translate the existing 

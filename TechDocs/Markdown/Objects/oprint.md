@@ -1,3 +1,10 @@
+---
+title: "17 The Spool Library"
+description: "Any geode can work with printers, fax machines, and other print devices by including the spool library and instantiating a PrintControl object to handle system interactions. The PrintControlClass provides the printing interface. It"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 17 The Spool Library
 Any geode can work with printers, fax machines, and other print devices by 
 including the spool library and instantiating a PrintControl object to handle 

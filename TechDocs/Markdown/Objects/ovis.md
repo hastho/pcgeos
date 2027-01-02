@@ -1,3 +1,10 @@
+---
+title: "23 VisClass"
+description: "The visible classes - VisClass, VisCompClass, VisContentClass, and VisTextClass - can be extremely useful to application developers. They provide a flexibility of display and use that is unavailable with the generic UI objects. Among other"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 23 VisClass
 The visible classes - **VisClass**, **VisCompClass**, **VisContentClass**, and 
 **VisTextClass** - can be extremely useful to application developers. They 

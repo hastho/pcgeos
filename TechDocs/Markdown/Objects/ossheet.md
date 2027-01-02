@@ -1,3 +1,10 @@
+---
+title: "20 Spreadsheet Objects"
+description: "The spreadsheet objects provide most of the functionality that any spreadsheet will need. They let the user enter information in cells without direct involvement by the application. They also manage all interaction with the Parse library."
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 20 Spreadsheet Objects
 The spreadsheet objects provide most of the functionality that any 
 spreadsheet will need. They let the user enter information in cells without 
@@ -956,7 +963,7 @@ cached data from the file. For example, if you revert the file to its last-saved
 state, the spreadsheet will have to reread all its cached data. To do this, send 
 MSG_SPREADSHEET_READ_CACHED_DATA to the spreadsheet object. This 
 message takes two arguments: the file handle, and the spreadsheet map 
-block's **VMBlockHandle**. These supercede the handles stored in the 
+block's **VMBlockHandle**. These supersede the handles stored in the 
 spreadsheet's instance data. The spreadsheet responds to this message by 
 opening the specified map block and rereading its instance data from this 
 block. Applications which use the Document Control objects should send this 

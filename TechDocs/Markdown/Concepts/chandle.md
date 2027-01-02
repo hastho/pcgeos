@@ -1,3 +1,10 @@
+---
+title: "14 Handles"
+description: "One of the most important data types in GEOS is the handle. There are many different types of handles serving many different purposes. However, they all have one or both of these traits: they provide an unchanging reference to a changing"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 14 Handles
 
 One of the most important data types in GEOS is the handle. There are many 

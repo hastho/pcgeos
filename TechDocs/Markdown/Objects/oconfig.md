@@ -1,3 +1,10 @@
+---
+title: "22 Config Library"
+description: "Not all users are the same; not all computing environments are the same. Often some part of an application allows the user to tailor the UI to his wishes. The user may wish to specify some preferences at a system level rather than on an"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 22 Config Library
 Not all users are the same; not all computing environments are the same. 
 Often some part of an application allows the user to tailor the UI to his 

@@ -1,3 +1,10 @@
+---
+title: "2 System Configuration"
+description: "This chapter details how your software layout should look after installation. This information is provided both so that you can confirm your setup and so that you can make appropriate modifications later."
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 # 2 System Configuration
 
 This chapter details how your software layout should look after installation. This information is provided both so that you can confirm your setup and so that you can make appropriate modifications later.
@@ -153,7 +160,7 @@ development machine should have the following additions.
 
     PTTY=comPort,baudRate[,inter]
 
-where comPort is the number of the development machine's serial port you are using, baudRate is a baud rate (e.g. 38400 or 19200), and inter is the number representing the interrupt level at which your serial port is operating. If this is the standard interrupt level for that serial port, this value need not be specified. These fields are separated by commas only; there should be no spaces. A typical PTTY setup is
+where comPort is the number of the development machine's serial port you are using, baudRate is a baud rate (300 up to 115200, e.g. 115200, 38400 or 19200; 57600 and 115200 need a 16550 UART on the target), and inter is the number representing the interrupt level at which your serial port is operating. If this is the standard interrupt level for that serial port, this value need not be specified. These fields are separated by commas only; there should be no spaces. A typical PTTY setup is
 
     PTTY = 2,38400
 
@@ -274,7 +281,7 @@ SUBUI   Demonstrates the subclassing of a Generic UI gadget. In this case, a new
 
 TICTAC  Demonstrates the manipulation of Vis objects, illustrated by a number of game pieces which the user may move with the mouse on the game board.
 
-TRIGGERD    Demonstrates how a simple trigger can be made much more versatile by fitting it with a trigger data area.
+TRIGGERED   Demonstrates how a simple trigger can be made much more versatile by fitting it with a trigger data area.
 
 TUTORIAL    This directory contains the application developed in the Tutorial book. The tutorial shows how the application was developed in several stages. Each subdirectory shows a stage of development.
 

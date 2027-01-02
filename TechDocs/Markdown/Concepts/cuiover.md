@@ -1,3 +1,10 @@
+---
+title: "10 The GEOS User Interface"
+description: "The GEOS user interface (UI) is an integral part of the system software and does an amazing amount of work for applications. The UI is a sophisticated and powerful object library that includes everything from simple buttons to"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 10 The GEOS User Interface
 
 The GEOS user interface (UI) is an integral part of the system software and 

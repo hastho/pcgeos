@@ -1,3 +1,10 @@
+---
+title: "8 GenValue"
+description: "GenValueClass allows the user to retrieve or set a numerical value for use in your application. The GenValue object offers a display for the current value and the means to either increase or decrease this value. The GenValue object also"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 8 GenValue
 **GenValueClass** allows the user to retrieve or set a numerical value for use 
 in your application. The GenValue object offers a display for the current 

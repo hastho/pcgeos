@@ -1,3 +1,10 @@
+---
+title: "3 Structures"
+description: "Global data structures and types are listed alphabetically below. Some data structures used by only a few routines or by only one or two classes are documented within those routines or classes."
+category: "Asmref"
+tags: [sdk-docs, asmref]
+---
+
 # 3 Structures
 Global data structures and types are listed alphabetically below. Some data structures used by only a few routines or by only one or two classes are documented within those routines or classes.
 

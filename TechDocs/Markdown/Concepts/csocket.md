@@ -1,3 +1,10 @@
+---
+title: "25 Socket Library"
+description: "This chapter describes interactions with the Socket library, used for managing communications between threads -- threads on different machines or two GEOS threads on the same machine (via the \"loopback\" communication domain). It provides"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 25 Socket Library
 
 This chapter describes interactions with the Socket library, used for managing communications between threads -- threads on different machines or two GEOS threads on the same machine (via the "loopback" communication domain). It provides an API which is mostly independent of the medium used for inter-machine communication.
@@ -110,7 +117,7 @@ The connection was lost, probably due to some low-level link failure. There may 
 
 SE\_CONNECTION\_RESET
 
-The connection was lost, probably due to this side of the connection intentially making a low-level disconnection; *e.g.* , the sort of disconnection that results from `SocketCloseDomainMedium()` or the Socket's owning thread exiting.
+The connection was lost, probably due to this side of the connection intentionally making a low-level disconnection; *e.g.* , the sort of disconnection that results from `SocketCloseDomainMedium()` or the Socket's owning thread exiting.
 
 SE\_TIMED\_OUT
 

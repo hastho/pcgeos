@@ -1,6 +1,11 @@
 ---
 nav_order: 6
+title: "Quick Reference"
+description: "1 GOC Keywords"
+category: "overview"
+tags: [sdk-docs, overview]
 ---
+
 ### Quick Reference
 
 **[1 GOC Keywords](QuickRef/qr_kword.md)**

@@ -1,3 +1,10 @@
+---
+title: "D The Math Library"
+description: "The Math Library allows high precision computations not available through standard integer operations. Floating Point (FP) numbers use decimal representation to express fractional quantities. This format also allows scientific notation to"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # D The Math Library
 
 The Math Library allows high precision computations not available 

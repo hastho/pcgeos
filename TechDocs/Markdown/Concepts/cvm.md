@@ -1,3 +1,10 @@
+---
+title: "18 Virtual Memory"
+description: "Most disk-operating systems provide minimal file functionality. A file is simply treated as a sequence of bytes; applications can copy data from files to memory or vice versa, but nothing more elaborate. GEOS provides much more elaborate"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 18 Virtual Memory
 
 Most disk-operating systems provide minimal file functionality. A file is 
@@ -462,6 +469,13 @@ VMO_CREATE_TRUNCATE
 If this is passed, the file will be created if it does not already 
 exist; otherwise, it will be opened and truncated (all data 
 blocks will be freed).
+
+In a standard path made of several directories, VMO_CREATE_ONLY and 
+VMO_CREATE_TRUNCATE look for an existing file only in the directory in 
+which the new file would be created (normally the local one); a file of the 
+same name in a later, e.g. read-only, directory is ignored and hidden by the 
+new file. VMO_CREATE opens an existing file in any of the directories. See 
+["Standard Paths"](cfile.md#1741-standard-paths).
 
 VMO_OPEN  
 Open an existing file. If the file does not exist, return an error 
@@ -1127,7 +1141,7 @@ you create such a VM chain and pass it to a chain utility, the results are
 undefined. It is your responsibility to make sure no loops occur.
 
 A VM chain block is the same as any other VM block, with one exception: The 
-block must begin with a **VMChain** structure. This structure contains a 
+block must begin with a **VMChainLink** structure. This structure contains a 
 single data field, VMC_next, which is the handle of the next block in the chain. 
 If the block is in a chain but has no next link, VMC_next is a null handle. This 
 means, for example, that LMem heaps cannot belong to a VM chain (since 
@@ -1139,7 +1153,7 @@ Figure 18-6. A tree block begins with a **VMChainTree** structure. This
 structure has three fields:
 
 VMCT_meta  
-This is a **VMChain** structure. Every block in a VM chain, 
+This is a **VMChainLink** structure. Every block in a VM chain, 
 including a tree block, must begin with such a structure. 
 However, to indicate that this is a tree block, the VMC_next field 
 must be set to the special value VM_CHAIN_TREE.

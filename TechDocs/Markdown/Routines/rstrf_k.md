@@ -1,3 +1,10 @@
+---
+title: "4.2 Data Structures F-K"
+description: "When you open a file for bytewise access, you must pass a record of FileAccessFlags. The FileAccessFlags record specifies two things: what kind of access the caller wants, and what type of access is permitted to other geodes. A set of"
+category: "Routines"
+tags: [sdk-docs, routines]
+---
+
 ## 4.2 Data Structures F-K
 ----------
 ### FALSE
@@ -2906,7 +2913,7 @@ the Ink Database routines.
         /* Return this value if the object under the point is run by a different
          * thread and you want to hold up input (don't do anything with the incoming
          * MSG_META_START_SELECT) `til obj sends MSG_GEN_APPLICATION_INK_QUERY_REPLY
-         * to the applicaiton object. */
+         * to the application object. */
     } InkReturnValue;
 
 This enumerated type is used by objects to let the system know whether 

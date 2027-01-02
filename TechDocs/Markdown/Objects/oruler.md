@@ -1,3 +1,10 @@
+---
+title: "19 Ruler Object Library"
+description: "The ruler library provides objects that act as rulers. These rulers may be linked up with a GenView object so that when the user scrolls around within the GenView, the rulers update accordingly. The rulers work with a variety of"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 19 Ruler Object Library
 The ruler library provides objects that act as rulers. These rulers may be 
 linked up with a GenView object so that when the user scrolls around within 

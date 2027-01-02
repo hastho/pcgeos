@@ -1,3 +1,10 @@
+---
+title: "13 Sound Library"
+description: "GEOS includes a powerful sound library. The library allows users to play individual notes, sequences of notes, and sampled sounds. It also provides support for those sound devices which allow the sampling and playback of digitized sounds."
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 13 Sound Library
 
 GEOS includes a powerful sound library. The library allows users to play 
@@ -207,7 +214,7 @@ and a duration in ticks. The sound will be played immediately, played using
 the instrument patch IP_REED_ORGAN if the sound device supports 
 simulated instruments. The note will play with medium loudness.
 
-To play a note at a lower priority (so it won't neccessarily interrupt other 
+To play a note at a lower priority (so it won't necessarily interrupt other 
 sounds), or with a different loudness, or as if by an instrument other than a 
 reed organ, you will create and play a custom note.
 

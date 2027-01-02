@@ -1,3 +1,10 @@
+---
+title: "25 VisContent"
+description: "VisContentClass provides objects that can be used to head visible trees and interact with the GenView. The VisContent is a necessary class for any application that plans on displaying visible objects in a view."
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 25 VisContent
 **VisContentClass** provides objects that can be used to head visible trees and 
 interact with the GenView. The VisContent is a necessary class for any 

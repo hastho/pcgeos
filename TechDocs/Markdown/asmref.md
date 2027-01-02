@@ -1,6 +1,11 @@
 ---
 nav_order: 8
+title: "Assembly Reference"
+description: "1 Parameters File Keywords"
+category: "overview"
+tags: [sdk-docs, overview]
 ---
+
 ### Assembly Reference
 
 **[1 Parameters File Keywords](Asmref/agp.md)**

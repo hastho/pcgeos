@@ -1,3 +1,10 @@
+---
+title: "2 Setting Up"
+description: "Setting up your system involves setting up your hardware and installing software on it. This chapter explains how to do both and then provides a sequence of steps and troubleshooting tips to test your setup."
+category: "Tutorial"
+tags: [sdk-docs, tutorial]
+---
+
 # 2 Setting Up
 
 Setting up your system involves setting up your hardware and installing 

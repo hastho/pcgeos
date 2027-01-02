@@ -1,3 +1,10 @@
+---
+title: "1 System Classes"
+description: "GEOS provides three high-level classes which operate mostly behind the scenes. Your application will never include an object of any of these classes, though it will include objects of their subclasses. MetaClass is the root of the GEOS"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 
 # 1 System Classes
 

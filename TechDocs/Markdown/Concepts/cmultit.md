@@ -1,3 +1,10 @@
+---
+title: "B Threads and Semaphores"
+description: "One of the most impressive features of GEOS is its ability to perform several tasks simultaneously, even on the least powerful PCs. Of course, the PC has only one processor and can execute only one instruction at a time. GEOS keeps track"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # B Threads and Semaphores
 
 One of the most impressive features of GEOS is its ability to perform 
@@ -338,7 +345,7 @@ ThreadAttachToQueue()
 To create an event-driven thread (one that handles messages sent to 
 certain objects), send a MSG_PROCESS_CREATE_EVENT_THREAD to your 
 application's primary thread, passing as arguments the object class for the 
-new thread (a sublass of **ProcessClass**) and the stack size for the new 
+new thread (a subclass of **ProcessClass**) and the stack size for the new 
 thread (1 K bytes is usually a good value, or around 3 K bytes for threads 
 that will handle keyboard navigation or manage a text object). This 
 message is detailed in ["System Classes", Chapter 1 of the Object Reference 

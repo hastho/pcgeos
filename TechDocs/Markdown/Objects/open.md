@@ -1,3 +1,10 @@
+---
+title: "21 Pen Object Library"
+description: "The Pen Library provides routines and object classes which work together to form the backbone of a note-book style database storing pen input."
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 21 Pen Object Library
 The Pen Library provides routines and object classes which work together to 
 form the backbone of a note-book style database storing pen input. 

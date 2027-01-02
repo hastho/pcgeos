@@ -1,3 +1,10 @@
+---
+title: "E Mixing C and Assembly"
+description: "You may sometimes wish to combine Goc and Esp code in a single application. There are two main times when you may want to do this. You may be writing an application in Goc, but find that the application is spending a lot of time in a few"
+category: "Esp"
+tags: [sdk-docs, esp]
+---
+
 # E Mixing C and Assembly
 
 You may sometimes wish to combine Goc and Esp code in a single application. 

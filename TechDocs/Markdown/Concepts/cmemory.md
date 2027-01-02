@@ -1,3 +1,10 @@
+---
+title: "15 Memory Management"
+description: "Managing memory in a multitasking system is complex because many different entities-the kernel, libraries, and applications-are all trying to use the same memory space. To ensure that each gets all the memory it needs, without having to"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 15 Memory Management
 
 Managing memory in a multitasking system is complex because many 
@@ -383,7 +390,7 @@ which the memory manager assigns to it directly (via calls to memory
 routines or data-space assigned at startup) or indirectly (through other 
 libraries, such as the VM library). This also means that you should not save 
 pointers to movable memory after unlocking the memory block. If you are not 
-careful, you can accidently access memory which no longer contains your 
+careful, you can accidentally access memory which no longer contains your 
 data, with sometimes-fatal results.
 
 Another rule is to minimize the amount of memory you keep locked at a time. 

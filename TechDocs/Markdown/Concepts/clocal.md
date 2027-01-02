@@ -1,3 +1,10 @@
+---
+title: "8 Localization"
+description: "Localization is the means by which GEOS adapts to foreign environments. The kernel automatically accounts for such country-dependent items as currencies and keyboard layouts. Your geodes can work with foreign character sets and formatting"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 8 Localization
 
 Localization is the means by which GEOS adapts to foreign environments. 

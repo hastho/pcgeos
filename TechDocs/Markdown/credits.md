@@ -1,6 +1,11 @@
 ---
 nav_order: 11
+title: "Credits"
+description: "Original credits of the GEOS Software Development Kit Library 2.0:"
+category: "overview"
+tags: [sdk-docs, overview]
 ---
+
 ### Credits
 
 Original credits of the GEOS Software Development Kit Library 2.0:

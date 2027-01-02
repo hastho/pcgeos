@@ -1,3 +1,10 @@
+---
+title: "1 Introduction"
+description: "Congratulations on taking the first step towards programming for GEOS. This system will most likely be unlike anything you have programmed for before; among the main goals of the system design were to simplify development of applications"
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 1 Introduction
 
 Congratulations on taking the first step towards programming for GEOS. 
@@ -443,7 +450,7 @@ This introduces you to Swat, the powerful system debugger supplied in
 the SDK. This chapter also gives you the most popular Swat commands 
 and explains how you can put them to use for you.
 
-4. [Swat Referenc](../Tools/tswta_i.md)  
+4. [Swat Reference](../Tools/tswta_i.md)  
 This gives detailed command reference entries for each Swat command. 
 You should use this section when you need to know the specifics of one or 
 more Swat commands.

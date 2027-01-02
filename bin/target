@@ -21,6 +21,10 @@
 #	If you give the argument "-n", the target in gbuild.nc is launched,
 #  otherwise the target in gbuild.
 #
+#	With USE_86BOX set to the 86Box executable (absolute path), the target
+#	runs in 86Box instead (bin/box86.pl);
+#	TARGET_PLATFORM (rm16, pm16, pm32 = default) selects the machine.
+#
 #	$Id: clean,v 1.18 97/02/12 17:08:40 stevey Exp $
 #
 ###############################################################################
@@ -34,14 +38,30 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-if [ ! -f ${LOCAL_ROOT}/.bbxxip/.bbxxip.nt.${TYPE} ]; then
+if [ "$TARGET" = "" ]; then
+    TARGET=nt
+fi
+#
+# USE_86BOX=<86Box executable>: run the target in 86Box (bootable disk
+# image, swat over the emulated serial port) instead of DOSBox/basebox.
+# See bin/box86.pl.
+#
+if [ "$USE_86BOX" != "" ]; then
+    if [ "$TYPE" = "nec" ]; then
+        exec perl "$ROOT_DIR/bin/box86.pl" run -n
+    fi
+    exec perl "$ROOT_DIR/bin/box86.pl" run
+fi
+if [ ! -f ${LOCAL_ROOT}/.bbxxip/.bbxxip.${TARGET}.${TYPE} ]; then
    echo "*** Target type ${TYPE} not built."
    exit 1
 fi
-eval $(cat ${LOCAL_ROOT}/.bbxxip/.bbxxip.nt.${TYPE})
-if [ ! -f ${destdir}/localpc/ensemble/ENSEMBLE.BAT ]; then
-   echo "*** Target at ${destdir} not usable."
-   exit 1
+eval $(cat ${LOCAL_ROOT}/.bbxxip/.bbxxip.${TARGET}.${TYPE})
+if [ ! -f ${destdir}/localpc/ENSEMBLE/ENSEMBLE.BAT ]; then
+    if [ ! -f ${destdir}/localpc/ENSEMBLE/SETUP.BAT ]; then
+        echo "*** Target at ${destdir} not usable."
+        exit 1
+    fi
 fi
 if [ "$BASEBOX" = "" ]; then
     BASEBOX=dosbox
@@ -49,19 +69,19 @@ fi
 OLD_PATH=$PWD
 cd ${destdir}/localpc
 rm ${destdir}/localpc/IPX_STAT.TXT
-rm ensemble/init.bat
+rm ENSEMBLE/INIT.BAT
 if [ "$GEOS_CENTRAL_STORAGE" != "" ]; then
-   echo mount s: %GEOS_CENTRAL_STORAGE% >> ensemble/init.bat
+   echo mount s: %GEOS_CENTRAL_STORAGE% >> ENSEMBLE/INIT.BAT
 fi
 if [ "$GEOS_CDROM_DRIVE" != "" ]; then
    if [ -f "$GEOS_CDROM_DRIVE" ]; then
-      echo imgmount r "$GEOS_CDROM_DRIVE" -t iso >> ensemble/init.bat
+      echo imgmount r "$GEOS_CDROM_DRIVE" -t iso >> ENSEMBLE/INIT.BAT
    else
-      echo mount r $GEOS_CDROM_DRIVE -t cdrom >> ensemble/init.bat
+      echo mount r $GEOS_CDROM_DRIVE -t cdrom >> ENSEBMLE/INIT.BAT
    fi
 fi
-if [ -f "ensemble/init.bat" ]; then
-   echo swatgo >> ensemble/init.bat
+if [ -f "ENSEMBLE/INIT.BAT" ]; then
+   echo swatgo >> ENSEMBLE/INIT.BAT
 fi
 set -m
 $BASEBOX -conf $ROOT_DIR/bin/basebox.conf -conf $LOCAL_ROOT/basebox_user.conf >/dev/null 2>&1 &

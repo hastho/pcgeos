@@ -1,3 +1,10 @@
+---
+title: "24 Drawing Graphics"
+description: "This chapter describes the commands used to draw things on a display. \"Graphics Environment,\" Chapter 23, explains how to set up the display necessary to use these commands."
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # 24 Drawing Graphics
 
 This chapter describes the commands used to draw things on a display. 

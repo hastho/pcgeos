@@ -1,3 +1,10 @@
+---
+title: "A Machine Architecture"
+description: "The GEOS operating system is state-of-the art technology based on the Intel 80x86 microprocessor. This chapter discusses some of the elements of the 80x86 design and history."
+category: "Concepts"
+tags: [sdk-docs, concepts]
+---
+
 # A Machine Architecture
 
 The GEOS operating system is state-of-the art technology based on the 

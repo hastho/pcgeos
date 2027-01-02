@@ -1,6 +1,11 @@
 ---
 nav_order: 10
+title: "Device Specifics"
+description: "Zoomer Programmer's Guide - First Look"
+category: "overview"
+tags: [sdk-docs, overview]
 ---
+
 ### Device Specifics
 
 **[Zoomer Programmer's Guide](Devices/zoomer1.md#zoomer-programmers-guide)**  

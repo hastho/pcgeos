@@ -1,3 +1,10 @@
+---
+title: "2.4 Routines H-L"
+description: "Modifies the owner of a block. If passed a process handle, changes the parent process instead of the owner."
+category: "Asmref"
+tags: [sdk-docs, asmref]
+---
+
 ## 2.4 Routines H-L
 
 ----------
@@ -3048,7 +3055,7 @@ expressing hexadecimal numbers.
 ax - Character to check.
 
 **Returns:**  
-ZF - Clear if character is a hexidecimal digit.
+ZF - Clear if character is a hexadecimal digit.
 
 **Library:** localize.def
 

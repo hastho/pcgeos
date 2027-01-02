@@ -1,3 +1,10 @@
+---
+title: "1 Driver Development"
+description: "There are three kinds of geode: applications, libraries, and drivers. Most programmers will only write applications. A few will write libraries, either for their own use or for other programmers’. A very few will write device drivers."
+category: "Ddk"
+tags: [sdk-docs, ddk]
+---
+
 # 1 Driver Development
 
 There are three kinds of geode: applications, libraries, and drivers. Most
@@ -63,7 +70,7 @@ is more likely to tolerate a larger size to get faster response. (This depends,
 of course, on the driver. A print driver, for example, doesn’t need to be nearly
 as efficient as a video driver.)
 
-Drivers may also disable interrupts to perfrom their functions. They are the
+Drivers may also disable interrupts to perform their functions. They are the
 only geodes permitted to do this. However, drivers should do this only when
 absolutely necessary. Very few GEOS system routines may be called with
 interrupts disabled. In practice, you should re-enable interrupts before

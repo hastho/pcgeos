@@ -1,3 +1,10 @@
+---
+title: "1 Introduction"
+description: "This book will help you set up your development stations, install your development kit software, and begin writing GEOS applications quickly. It is more than a simple tutorial for using the tools; it takes you step-by-step through a GEOS"
+category: "Tutorial"
+tags: [sdk-docs, tutorial]
+---
+
 # 1 Introduction
 
 This book will help you set up your development 

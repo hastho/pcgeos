@@ -1,3 +1,10 @@
+---
+title: "3.8 Structures V-Z"
+description: "This structure is used as an entry in a class' vardata handler table. Usually, several of these structures will make up a table. For each entry within this table, specific vardata routines will call the VDCHhandler* routine with the"
+category: "Asmref"
+tags: [sdk-docs, asmref]
+---
+
 ## 3.8 Structures V-Z
 
 ----------

@@ -1,3 +1,10 @@
+---
+title: "13 GenDocument"
+description: "The GEOS document control objects let the programmer ignore most of the details of opening, closing, and saving files. The programmer just specifies the characteristics the application will expect of its documents. The document control"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 13 GenDocument
 The GEOS document control objects let the programmer ignore most of the 
 details of opening, closing, and saving files. The programmer just specifies 

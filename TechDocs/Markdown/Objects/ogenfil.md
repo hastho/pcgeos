@@ -1,3 +1,10 @@
+---
+title: "14 GenFile Selector"
+description: "The GenFileSelector provides the user interface and functionality to allow a user to traverse directories and volumes (disks) and view the files contained therein. It can be customized to limit the displayed file names or to expand the"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 14 GenFile Selector
 The GenFileSelector provides the user interface and functionality to allow a 
 user to traverse directories and volumes (disks) and view the files contained 

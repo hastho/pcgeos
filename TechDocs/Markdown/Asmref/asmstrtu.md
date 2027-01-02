@@ -1,3 +1,10 @@
+---
+title: "3.7 Structures T-U"
+description: "Library: text.def"
+category: "Asmref"
+tags: [sdk-docs, asmref]
+---
+
 ## 3.7 Structures T-U
 
 ----------

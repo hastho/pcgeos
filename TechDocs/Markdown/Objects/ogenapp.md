@@ -1,3 +1,10 @@
+---
+title: "3 GenApplication"
+description: "The GenApplication object is used as the top object in every application geode. It acts as the head of the generic object tree, and it provides all the functionality necessary for launching and shutting down the application. It is a"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 3 GenApplication
 
 The GenApplication object is used as the top object in every application 

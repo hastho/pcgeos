@@ -1,3 +1,10 @@
+---
+title: "5 GenTrigger"
+description: "The GenTrigger object allows a user to initiate an action. In most graphical user interfaces, a GenTrigger is represented by a button; clicking on the button initiates the action. This action sends a pre-specified message to a"
+category: "Objects"
+tags: [sdk-docs, objects]
+---
+
 # 5 GenTrigger
 The GenTrigger object allows a user to initiate an action. In most graphical 
 user interfaces, a GenTrigger is represented by a button; clicking on the 

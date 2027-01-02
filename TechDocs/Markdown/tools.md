@@ -1,6 +1,11 @@
 ---
 nav_order: 3
+title: "Tools"
+description: "1 Welcome"
+category: "overview"
+tags: [sdk-docs, overview]
 ---
+
 ### Tools
 
 **[1 Welcome](Tools/twelcome.md)**
@@ -57,13 +62,21 @@ nav_order: 3
 [6.1 Changing Platforms](Tools/tdebug.md#61-changing-platforms)  
 [6.2 Switching Kernels](Tools/tdebug.md#62-switching-kernels)
 
-**[7 Icon Editor](Tools/ticoned.md)**  
+**[7 Icon Editor](Tools/ticoned.md#7-icon-editor)**  
 [7.1 Creating Icons](Tools/ticoned.md#71-creating-icons)  
-[7.2 Importing Icons](Tools/ticoned.md#72-importing-icons)  
-[7.3 Editing Icons](Tools/ticoned.md#73-editing-icons)  
-[7.4 Writing Source Code](Tools/ticoned.md#74writing-source-code)  
-[7.5 Icon Databases](Tools/ticoned.md#75-icon-databases)  
-[7.6 Exporting to Database](Tools/ticoned.md#76-exporting-to-database)
+[7.1.1 Basic](Tools/ticoned.md#711-basics)  
+[7.1.2 Creating a New Icon Set](Tools/ticoned.md#712-creating-a-new-icon-set)  
+[7.1.3 Creating a New Icon](Tools/ticoned.md#713-creating-a-new-icon)  
+[7.1.4 Importing Icons](Tools/ticoned.md#714-importing-icons)  
+[7.2 Editing Icons](Tools/ticoned.md#72-editing-icons)  
+[7.2.1 Basic Functions](Tools/ticoned.md#721-basic-functions)  
+[7.2.2 Changing Colors and Size](Tools/ticoned.md#722-changing-colors-and-size)  
+[7.2.3 Icon Preview](Tools/ticoned.md#723-icon-preview)  
+[7.3 Write Source Code](Tools/ticoned.md#73-write-source-code)  
+[7.3.1 Writing the Code](Tools/ticoned.md#731-writing-the-code)  
+[7.3.2 Using VisMonikers, Bitmaps and GStrings in your Program](Tools/ticoned.md#732-using-vismonikers-bitmaps-and-gstrings-in-your-program)  
+[7.4 Exporting to the Token Database](Tools/ticoned.md#74-exporting-to-the-token-database)  
+[7.5 Additional Features](Tools/ticoned.md#75-additional-features)  
 
 **[8 Resource Editor](Tools/tresed.md)**  
 [8.1 Glossary](Tools/tresed.md#81-glossary)  
@@ -88,6 +101,7 @@ nav_order: 3
 
 **[9 The INI File](Tools/tini.md)**  
 [9.1 How to Use the INI File](Tools/tini.md#91-how-to-use-the-ini-file)  
+[9.1.1 Deleted Keys in Layered INI Files](Tools/tini.md#911-deleted-keys-in-layered-ini-files)\
 [9.2 Categories in the INI File](Tools/tini.md#92-categories-in-the-ini-file)  
 [9.2.1 cards](Tools/tini.md#921-cards)  
 [9.2.2 configure](Tools/tini.md#922-configure)  
@@ -148,4 +162,19 @@ nav_order: 3
 [10.13.5 Advanced pmake Techniques](Tools/ttools.md#10135-advanced-pmake-techniques)  
 [10.13.6 The Way Things Work](Tools/ttools.md#10136-the-way-things-work)  
 [10.14 Swat Stub](Tools/ttools.md#1014-swat-stub)
+
+**[11 Target Environment](Tools/ttarget.md)**  
+[11.1 DOSBox and basebox](Tools/ttarget.md#111-dosbox-and-basebox)  
+[11.1.1 Setup](Tools/ttarget.md#1111-setup)  
+[11.1.2 Starting the Target](Tools/ttarget.md#1112-starting-the-target)  
+[11.1.3 Customizing the Target Environment](Tools/ttarget.md#1113-customizing-the-target-environment)  
+[11.2 86Box](Tools/ttarget.md#112-86box)  
+[11.2.1 Requirements](Tools/ttarget.md#1121-requirements)  
+[11.2.2 Setup and Activation](Tools/ttarget.md#1122-setup-and-activation)  
+[11.2.3 Emulated Machines](Tools/ttarget.md#1123-emulated-machines)  
+[11.2.4 First Start of a New Machine](Tools/ttarget.md#1124-first-start-of-a-new-machine)  
+[11.2.5 Settings](Tools/ttarget.md#1125-settings)  
+[11.2.6 How It Works](Tools/ttarget.md#1126-how-it-works)  
+[11.2.7 Files](Tools/ttarget.md#1127-files)  
+[11.2.8 Troubleshooting](Tools/ttarget.md#1128-troubleshooting)
 

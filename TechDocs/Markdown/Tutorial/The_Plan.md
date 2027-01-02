@@ -1,3 +1,10 @@
+---
+title: "3 The Plan"
+description: "The body of our tutorial consists of the step-by-step construction of an application. The first step when you set out on any software development project is to plan. Thus, we will start with a simple specification."
+category: "Tutorial"
+tags: [sdk-docs, tutorial]
+---
+
 # 3 The Plan
 
 The body of our tutorial consists of the step-by-step construction of an 

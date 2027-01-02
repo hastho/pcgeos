@@ -1,3 +1,10 @@
+---
+title: "10 Using Tools"
+description: "This chapter gives a reference of the tools included in this development kit. This chapter is not intended to teach you how to use the tools; it provides a reference only. To learn how to use most of the tools, see the Tutorial included in"
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 # 10 Using Tools
 
 This chapter gives a reference of the tools included in this development kit. 
@@ -2758,4 +2765,4 @@ running GEOS session and Swat on the host machine. It has one flag:
 argument is P for sending via a serial port in a PCMCIA card.
 
 
-[The INI File](tini.md) <-- &nbsp;&nbsp; [Table of Contents](../tools.md)
+[The INI File](tini.md) <-- &nbsp;&nbsp; [Table of Contents](../tools.md) &nbsp;&nbsp; --> [Target Environment](ttarget.md)

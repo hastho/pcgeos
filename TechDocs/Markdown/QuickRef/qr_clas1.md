@@ -1,3 +1,10 @@
+---
+title: "2 Classes: Arc - GenTrigger"
+description: "Instance Data"
+category: "QuickRef"
+tags: [sdk-docs, quickref]
+---
+
 # 2 Classes: Arc - GenTrigger
 ## ArcClass
 

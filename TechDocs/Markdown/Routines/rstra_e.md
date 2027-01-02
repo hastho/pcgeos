@@ -1,3 +1,10 @@
+---
+title: "4 Data Structures"
+description: "Global data structures and types are listed alphabetically below. Some data structures used by only a few routines or by only one or two classes are documented within those routines or classes."
+category: "Routines"
+tags: [sdk-docs, routines]
+---
+
 # 4 Data Structures
 Global data structures and types are listed alphabetically below. Some data structures used by only a few routines or by only one or two classes are documented within those routines or classes.
 
@@ -39,7 +46,7 @@ AAF_STATE_FILE_PASSED will also be set.
     typedef struct {
         /* AIR_fileName:
          * Application being launched. Pathname is relative to application 
-         * directory (which, of course, may be overriden with a direct path
+         * directory (which, of course, may be overridden with a direct path
          * to the application). */
         PathName                AIR_fileName;
         /* AIR_stateFile:

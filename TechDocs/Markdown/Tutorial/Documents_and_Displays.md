@@ -1,3 +1,10 @@
+---
+title: "7 Documents and Displays"
+description: "In this chapter, the application starts maintaining real document files and allows the user to have more than one document open at a time. This turns out to be a rather far-reaching change. Several values can no longer be stored in global"
+category: "Tutorial"
+tags: [sdk-docs, tutorial]
+---
+
 # 7 Documents and Displays
 
 In this chapter, the application starts maintaining real document files and 

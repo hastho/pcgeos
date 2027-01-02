@@ -1,3 +1,10 @@
+---
+title: "1 Welcome"
+description: "This manual provides full information about the GEOS development tools. It also details your system configuration (directory tree, files, etc.) after you've finished installing the tools. This manual is intended as a reference guide. You"
+category: "Tools"
+tags: [sdk-docs, tools]
+---
+
 # 1 Welcome
 
 This manual provides full information about the GEOS 
