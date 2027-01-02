@@ -4,11 +4,11 @@
  * FILE:	geoaccel.goc
  *
  * DESCRIPTION:
- *	Screen saver: the logo of the pack glides over the screen, or the
- *	picture of the Last Words saver:
- *
- *	    [geoaccel]
- *	    lastWordsPicture = true
+ *	Screen saver: a logo glides over the screen and shows whether the
+ *	graphics chip draws.  If it does, this is the logo of the pack.  If
+ *	not (another driver, acceleration switched off, or the chip did not
+ *	pass the test of the driver), it is the picture of the Last Words
+ *	saver.  Without such a picture the screen stays black.
  *
  *	The monitor can go to sleep after some minutes of this, if the card
  *	has DPMS; the video driver does it.  0 or no key: never.
@@ -50,7 +50,11 @@
 #define SLEEP_TICKS	60		/* between two looks at the clock */
 
 extern Boolean _pascal GAWaitRetrace(void);	/* garetrace.asm */
-extern word _pascal GAMonitorPower(word request); /* gapower.asm */
+extern word _pascal GAVideoEscape(word code, word request); /* gapower.asm */
+
+/* escape functions of the video driver, as in Internal/monPower.def */
+#define ESC_MONITOR_POWER	0xc4d0
+#define ESC_ACCELERATION	0xc4d1
 
 /* power states of the monitor, as in Internal/monPower.def.  They are bits,
    the deepest is the highest. */
@@ -64,7 +68,6 @@ extern word _pascal GAMonitorPower(word request); /* gapower.asm */
 
 /* the options in Lights Out write this: Appl/Saver/GAPref */
 #define INI_CATEGORY	"geoaccel"
-#define INI_PICTURE	"lastWordsPicture"
 #define INI_MONITOR	"monitor"
 #define MONITOR_LEN	10
 #define INI_SCREEN	"screen0"	/* GEOS ignores the space */
@@ -352,14 +355,14 @@ static void SetPower(optr oself, word state)
 
     if (state != pself->GAI_power) {
 	pself->GAI_power = state;
-	GAMonitorPower(state);
+	GAVideoEscape(ESC_MONITOR_POWER, state);
     }
 }
 
 /* the state itself, or the next lighter one that the card has */
 static word CardState(word state)
 {
-    word states = GAMonitorPower(POWER_QUERY);
+    word states = GAVideoEscape(ESC_MONITOR_POWER, POWER_QUERY);
 
     while (state != POWER_ON && (state & states) == 0) {
 	state >>= 1;
@@ -463,9 +466,15 @@ static void StartTimer(optr oself, word ticks)
     winWidth = pself->SAI_bounds.R_right - pself->SAI_bounds.R_left;
     winHeight = pself->SAI_bounds.R_bottom - pself->SAI_bounds.R_top;
 
-    InitFileReadBoolean(INI_CATEGORY, INI_PICTURE, &picture);
-    if (picture) {
+    if (GAVideoEscape(ESC_ACCELERATION, 0) == 0) {
 	picture = OpenPicture(&pic);
+	if (!picture) {			/* black, but the monitor can sleep */
+	    pself = ObjDerefGen(oself);
+	    pself->GAI_width = 0;
+	    pself->GAI_drawn = TRUE;
+	    StartTimer(oself, SLEEP_TICKS);
+	    return;
+	}
     }
     if (picture) {
 	scale = PictureScale(&pic, winWidth, winHeight);
@@ -534,6 +543,10 @@ static void StartTimer(optr oself, word ticks)
     state = WantedState(pself, now);
     if (state != POWER_ON) {
 	SetPower(oself, CardState(state));
+	StartTimer(oself, SLEEP_TICKS);
+	return;
+    }
+    if (pself->GAI_width == 0) {	/* there is nothing to move */
 	StartTimer(oself, SLEEP_TICKS);
 	return;
     }

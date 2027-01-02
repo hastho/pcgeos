@@ -12,8 +12,7 @@
  *	The saver reads these keys of the ini file each time it starts:
  *
  *	    [geoaccel]
- *	    lastWordsPicture = false	picture of Last Words, not the logo
- *	    monitor = standby		or suspend, off: no picture, the
+ *	    monitor = standby		or suspend, off: no logo, the
  *					monitor sleeps at once
  *	    [screen 0]
  *	    monitorStandby = 10		minutes of the saver, 0 = never
@@ -28,7 +27,6 @@
 @include <stdapp.goh>
 @include <config.goh>
 #include <initfile.h>
-#include <file.h>
 #include <Ansi/string.h>
 
 /* GEOS ignores spaces in section names: this is also [screen 0] */
@@ -38,20 +36,14 @@
 #define INI_OFF		"monitorOff"
 
 #define INI_SAVER	"geoaccel"
-#define INI_PICTURE	"lastWordsPicture"
 #define INI_MONITOR	"monitor"	/* one of sleepNames[], or no key */
-
-/* the file in which Last Words keeps its picture */
-#define LW_FILE		"LastWords Graphics File"
-#define LW_TOKEN	"LWDS"
 
 #define STATE_LEN	10		/* longer than all sleepNames[] */
 #define MAX_MINUTES	999
 
 /* what the screen saver shows */
 #define SV_LOGO		0
-#define SV_PICTURE	1
-#define SV_SLEEP	2		/* and up: nothing, the monitor sleeps */
+#define SV_SLEEP	1		/* and up: nothing, the monitor sleeps */
 #define SLEEP_STATES	3
 /* the states in the ini file; the bit of a state is 1 << index */
 static const char * const sleepNames[SLEEP_STATES] = {
@@ -83,7 +75,7 @@ static MemHandle uiBlock;
 
 @object GenItemGroupClass GPSaverList = {
     GI_visMoniker = "Screen saver shows";
-    GI_comp = @GPSaver0, @GPSaver1, @GPSaver2, @GPSaver3, @GPSaver4;
+    GI_comp = @GPSaver0, @GPSaver1, @GPSaver2, @GPSaver3;
     GIGI_selection = SV_LOGO;
     GIGI_destination = @GPRoot;
     ATTR_GEN_ITEM_GROUP_STATUS_MSG = MSG_GP_SAVER_TYPE;
@@ -93,22 +85,18 @@ static MemHandle uiBlock;
     HINT_EXPAND_WIDTH_TO_FIT_PARENT;
 }
 @object GenItemClass GPSaver0 = {
-    GI_visMoniker = "GeoAccelerator logo";
+    GI_visMoniker = "Logo: GeoAccelerator, or Last Words if not accelerated";
     GII_identifier = SV_LOGO;
 }
 @object GenItemClass GPSaver1 = {
-    GI_visMoniker = "Picture of the Last Words saver";
-    GII_identifier = SV_PICTURE;
-}
-@object GenItemClass GPSaver2 = {
     GI_visMoniker = "Nothing, monitor on standby";
     GII_identifier = SV_SLEEP;
 }
-@object GenItemClass GPSaver3 = {
+@object GenItemClass GPSaver2 = {
     GI_visMoniker = "Nothing, monitor suspended";
     GII_identifier = SV_SLEEP + 1;
 }
-@object GenItemClass GPSaver4 = {
+@object GenItemClass GPSaver3 = {
     GI_visMoniker = "Nothing, monitor off";
     GII_identifier = SV_SLEEP + 2;
 }
@@ -194,27 +182,11 @@ static void SavePower(void)
     WriteMinutes(INI_OFF, off);
 }
 
-/* has the user given Last Words a picture? */
-static Boolean HavePicture(void)
-{
-    GeodeToken	token;
-    Boolean	have;
-
-    FilePushDir();
-    FileSetStandardPath(SP_PRIVATE_DATA);
-    have = FileGetPathExtAttributes(LW_FILE, FEA_TOKEN, &token,
-						sizeof(token)) == 0
-	&& strncmp(token.GT_chars, LW_TOKEN, TOKEN_CHARS_LENGTH) == 0;
-    FilePopDir();
-    return have;
-}
-
-/* what the ini file says; without a picture the saver shows the logo */
-static word ReadSaver(Boolean havePicture)
+/* what the ini file says */
+static word ReadSaver(void)
 {
     char	text[STATE_LEN];
     word	i, len;
-    Boolean	b = FALSE;
 
     if (!InitFileReadStringBuffer(INI_SAVER, INI_MONITOR, text,
 		IFCC_DOWNCASE << IFRF_CHAR_CONVERT_OFFSET | sizeof(text),
@@ -225,8 +197,7 @@ static word ReadSaver(Boolean havePicture)
 	    }
 	}
     }
-    return havePicture && !InitFileReadBoolean(INI_SAVER, INI_PICTURE, &b)
-						&& b ? SV_PICTURE : SV_LOGO;
+    return SV_LOGO;
 }
 
 /* the times count for a saver that shows something */
@@ -252,14 +223,12 @@ static void ShowSaver(optr item, word saver, Boolean have)
 
 static void LoadSaver(void)
 {
-    Boolean	havePicture = HavePicture();
-    word	states = GPPowerStates();
+    word states = GPPowerStates();
 
-    loadedSaver = ReadSaver(havePicture);
-    ShowSaver(@UI(@GPSaver1), SV_PICTURE, havePicture);
-    ShowSaver(@UI(@GPSaver2), SV_SLEEP, (states & 1) != 0);
-    ShowSaver(@UI(@GPSaver3), SV_SLEEP + 1, (states & 2) != 0);
-    ShowSaver(@UI(@GPSaver4), SV_SLEEP + 2, (states & 4) != 0);
+    loadedSaver = ReadSaver();
+    ShowSaver(@UI(@GPSaver1), SV_SLEEP, (states & 1) != 0);
+    ShowSaver(@UI(@GPSaver2), SV_SLEEP + 1, (states & 2) != 0);
+    ShowSaver(@UI(@GPSaver3), SV_SLEEP + 2, (states & 4) != 0);
     @call @UI(@GPSaverList)::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(
 						loadedSaver, FALSE);
     EnableTimes(loadedSaver);
@@ -277,7 +246,6 @@ static void SaveSaver(void)
 					sleepNames[saver - SV_SLEEP]);
     } else {
 	InitFileDeleteEntry(INI_SAVER, INI_MONITOR);
-	InitFileWriteBoolean(INI_SAVER, INI_PICTURE, saver == SV_PICTURE);
     }
     loadedSaver = saver;
 }

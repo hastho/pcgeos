@@ -30,7 +30,14 @@ DESCRIPTION:
 
 include	vidcomPower.asm			; power states of the monitor
 
+ifdef	ACC_ENGINE
+DefEscapeTable	3
+else
 DefEscapeTable	2
+endif
 
     DefEscape	VidQEscape, 	DRV_ESC_QUERY_ESC	; query esc capability
     DefEscape	VidEscMonitorPower, VID_ESC_MONITOR_POWER	; DPMS
+ifdef	ACC_ENGINE
+    DefEscape	VidEscAcceleration, VID_ESC_ACCELERATION	; chip draws?
+endif

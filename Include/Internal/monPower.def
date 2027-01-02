@@ -4,9 +4,9 @@ PROJECT:	GeoAccelerator Pack
 FILE:		monPower.def
 
 DESCRIPTION:
-	Power states of the monitor (VESA DPMS).  The video drivers of the
-	pack offer them as an escape function, the GeoAccelerator screen saver
-	uses it.
+	Escape functions of the video drivers of the pack, for the
+	GeoAccelerator screen saver: power states of the monitor (VESA DPMS),
+	and whether the graphics chip draws.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 
@@ -26,3 +26,13 @@ MONITOR_POWER_ON	=	0
 MONITOR_POWER_STANDBY	=	1
 MONITOR_POWER_SUSPEND	=	2
 MONITOR_POWER_OFF	=	4
+
+; Does the graphics chip draw?  Only the accelerated drivers have this one.
+;
+;	PASS:		di	- VID_ESC_ACCELERATION
+;	RETURN:		ax	- what the chip draws, as AEO_ bits of the
+;				  driver; 0: nothing, because it is switched
+;				  off, did not pass its test, or hung
+;	DESTROYS:	nothing
+
+VID_ESC_ACCELERATION	=	0xc4d1

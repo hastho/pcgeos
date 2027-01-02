@@ -6,7 +6,8 @@ FILE:		vidcomPower.asm
 
 DESCRIPTION:
 	Escape function for the power states of the monitor (DPMS).  It uses
-	function 4F10h of the VESA BIOS (VBE/PM 1.0).
+	function 4F10h of the VESA BIOS (VBE/PM 1.0).  And one that tells
+	whether the graphics chip draws.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
 
@@ -91,3 +92,25 @@ haveResult:
 		FastPSem2	cs, videoSem, MP_P1, MP_P2
 		FastVSem2	cs, videoSem, MP_V1, MP_V2
 VidEscMonitorPower	endp
+
+ifdef	ACC_ENGINE
+
+COMMENT @%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+		VidEscAcceleration
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYNOPSIS:	Tell what the graphics chip draws in the current mode.
+
+CALLED BY:	VidEscape
+PASS:		nothing
+RETURN:		ax	- AEO_ bits, 0 if the CPU draws everything
+DESTROYED:	nothing
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%@
+VidEscAcceleration	proc	near
+		clr	ah
+		mov	al, cs:[accEngineUsable]
+		ret
+VidEscAcceleration	endp
+
+endif
