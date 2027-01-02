@@ -22,7 +22,8 @@ GIF_INTRODUCER_CHARACTER = 0x21  ; Leading byte for each introducer
 LOCAL_IMAGE_SEPERATOR = 0x2C     ; Prefix to LocalImageDescriptor
 GIF_TRAILER = 0x3B               ; Final trialer required in all GIFs
 MAX_SIZE_DICTIONARY = 4097       ; Number of ImpGIFDictionaryEntries
-MAX_SIZE_UNCOMPRESS_PATTERN = 2048          ; Size of pattern buffer
+MAX_SIZE_UNCOMPRESS_PATTERN = 4098 ; Size of pattern buffer: the longest
+                                   ; string, and the character added to it
 MAX_NUM_CODE_BITS = 12           ; Number of bits per code max
 
 ;----------------------------------------------------------------------------

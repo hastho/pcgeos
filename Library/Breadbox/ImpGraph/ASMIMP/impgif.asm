@@ -1988,6 +1988,188 @@ output_pixel_done:
 IOutputPixel endp
 
 ;----------------------------------------------------------------------------
+; Routine:  IOutputPattern
+;----------------------------------------------------------------------------
+; Description:
+;    Output a string of pixels.  The result is the same as that of calling
+;    IOutputPixel for each of them.  With 8 or 4 bits per pixel, the
+;    pixels before the last one of a line are output together;
+;    IOutputPixel does the last one and everything at the end of a line.
+;
+; Inputs:
+;    DS:0          - ImpGIFStruct
+;    ES:DI         - Colors (changed if they are remapped)
+;    CX            - Number of pixels, not 0
+;
+; Outputs:
+;    carry         - clear if more to output, set if image filled
+;
+; Destroys:        AX, BX, CX, DX, SI, DI
+;
+;----------------------------------------------------------------------------
+IOutputPattern proc near
+        ; AL = mask for the number of pixels: pairs with 4 bits per pixel
+        mov al, 0xFF
+        cmp [IGS_outputPixelFunction], offset IOutput8Bit
+        je pattern_format_ok
+        cmp [IGS_outputPixelFunction], offset IOutput4Bit
+        jne pattern_single_pixel_near
+        test [IGS_xPos], 1
+        jne pattern_single_pixel_near
+        mov al, 0xFE
+pattern_format_ok:
+
+        ; How many pixels can be output before the last one of the line
+        ; or the clip position?
+        mov bx, [IGS_localImage.GLID_width]
+        dec bx
+        cmp bx, [IGS_xClip]
+        jle pattern_limit_found
+        mov bx, [IGS_xClip]
+pattern_limit_found:
+        sub bx, [IGS_xPos]
+        jle pattern_single_pixel_near
+        cmp bx, cx
+        jbe pattern_run
+        mov bx, cx
+pattern_run:
+        and bl, al
+        jne pattern_run_not_empty
+        or bh, bh
+        jne pattern_run_not_empty
+pattern_single_pixel_near:
+        jmp pattern_single_pixel
+
+pattern_run_not_empty:
+        ; BX = pixels to output now, CX = pixels left after that
+        sub cx, bx
+        push cx
+        mov cx, bx
+        cmp [IGS_outputTransparentFunction], offset IOutputTransparent
+        jne pattern_mask_done
+        call IOutputPatternMask
+pattern_mask_done:
+        test [IGS_useSystemPalette], 1
+        je pattern_colors_done
+
+        ; Remap the colors in the buffer
+        push cx, di
+        mov bx, IGS_remapColors
+pattern_remap:
+        mov al, es:[di]
+        xlatb
+        stosb
+        loop pattern_remap
+        pop cx, di
+
+pattern_colors_done:
+        ; Copy the pixels to the raster
+        mov si, di
+        add si, cx                      ; the pixels after these
+        push si, ds, es
+        mov si, di
+        mov di, [IGS_rasterOffset]
+        add di, [IGS_outputPixelPos]
+        add [IGS_xPos], cx
+        mov ax, [IGS_rasterSegment]
+        cmp [IGS_outputPixelFunction], offset IOutput8Bit
+        jne pattern_copy_4bit
+        add [IGS_outputPixelPos], cx
+        segmov ds, es
+        mov es, ax
+        shr cx, 1
+        rep movsw
+        adc cx, cx
+        rep movsb
+        jmp pattern_copied
+
+pattern_copy_4bit:
+        mov bx, cx
+        shr bx, 1                       ; 2 pixels for each byte
+        add [IGS_outputPixelPos], bx
+        segmov ds, es
+        mov es, ax
+        mov cl, 4
+pattern_copy_pair:
+        lodsw
+        and ax, 0x0F0F
+        shl al, cl
+        or al, ah
+        stosb
+        dec bx
+        jnz pattern_copy_pair
+pattern_copied:
+        pop di, ds, es
+        pop cx
+        jcxz pattern_done
+
+pattern_single_pixel:
+        mov al, es:[di]
+        inc di
+        push es, di
+        call IOutputPixel               ; does not change CX
+        pop es, di
+        jc pattern_filled
+        dec cx
+        LONG jnz IOutputPattern
+pattern_done:
+        clc
+pattern_filled:
+        ret
+IOutputPattern endp
+
+
+;----------------------------------------------------------------------------
+; Routine:  IOutputPatternMask
+;----------------------------------------------------------------------------
+; Description:
+;    Output the mask bits of a string of pixels, like IOutputTransparent.
+;
+; Inputs:
+;    DS:0          - ImpGIFStruct
+;    ES:DI         - Colors
+;    CX            - Number of pixels, not 0
+;
+; Destroys:        AX, BX, DX, SI
+;
+;----------------------------------------------------------------------------
+IOutputPatternMask proc near
+        uses cx, di
+        .enter
+        mov si, [IGS_rasterOffset]
+        add si, [IGS_outputMaskPos]
+        mov dl, [IGS_outputMaskByte]
+        mov dh, [IGS_outputMask]
+        mov ah, [IGS_transparentColor]
+pattern_mask_pixel:
+        mov al, es:[di]
+        inc di
+        cmp al, ah
+        je pattern_mask_next
+        or dl, dh
+pattern_mask_next:
+        shr dh, 1
+        jnc pattern_mask_same_byte
+
+        ; The byte is complete
+        mov dh, 0x80
+        push ds
+        mov ds, [IGS_rasterSegment]
+        mov ds:[si], dl
+        pop ds
+        inc si
+        inc [IGS_outputMaskPos]
+        clr dl
+pattern_mask_same_byte:
+        loop pattern_mask_pixel
+        mov [IGS_outputMaskByte], dl
+        mov [IGS_outputMask], dh
+        .leave
+        ret
+IOutputPatternMask endp
+
+
+;----------------------------------------------------------------------------
 ; Routine:  IOutputNotTransparent
 ;----------------------------------------------------------------------------
 ; Description:
@@ -2714,9 +2896,21 @@ IUncompressGetCode proc near
 check_again:
         mov al, [IGS_codeBufferBits]
         cmp al, [IGS_codeSize]
-        jge got_enough
-        call IDataBlockGetByte
-        jc data_block_empty
+        LONG jge got_enough
+
+        ; The same as IDataBlockGetByte, without the calls
+        cmp [IGS_uncompressCount], 0
+        LONG je data_block_empty
+        mov bx, [IGS_inBufPos]
+        cmp bx, [IGS_inBufEnd]
+        LONG je get_byte_at_end
+        dec [IGS_uncompressCount]
+        mov al, [bx].IGS_inBuffer
+        inc bx
+        and bx, INBUFFER_SIZE-1
+        mov [IGS_inBufPos], bx
+        dec [IGS_inBufCount]
+got_byte:
 
         ; Is there room to store the byte?
         cmp [IGS_codeBufferBits], 8
@@ -2783,8 +2977,14 @@ got_enough:
         clc
         ret
 
+get_byte_at_end:
+        ; The data is cut off
+        call IDataBlockGetByte
+        jmp got_byte
+
 data_block_empty:
         ; Just report an error
+        stc
         ret
 IUncompressGetCode endp
 
@@ -2837,7 +3037,7 @@ IDictionaryAddCode proc near
         uses es, di, ax, bx
         .enter
         mov bx, [IGS_codeFree]
-        cmp bx, MAX_SIZE_DICTIONARY-2
+        cmp bx, MAX_SIZE_DICTIONARY-1
         jge dict_add_too_big
 
         ; Get the dictionary out
@@ -2901,7 +3101,10 @@ IUncompressCode proc near
          push ax
          push es
          mov es, [IGS_patternSegment]
-         mov di, 0
+
+         ; The pattern comes out backwards, so store it from the end.
+         mov di, MAX_SIZE_UNCOMPRESS_PATTERN
+         mov cx, di
 
          ; Is this a special case pattern of C[...]C
          ; where C is the character and [...] is the pattern?
@@ -2910,9 +3113,11 @@ IUncompressCode proc near
          jl uncompress_not_special_case
 
          ; This is the special C[...]C case, just add a C
-         ; at the beginning and process like normal.
+         ; at the end and process like normal.
          mov al, [IGS_charFin]
-         stosb
+         dec di
+         mov es:[di], al
+         dec cx
          mov ax, [IGS_codeOld]
 uncompress_not_special_case:
 
@@ -2926,46 +3131,32 @@ uncompress_not_special_case:
          shl si, 1
          add si, ax
 
-         mov cx, MAX_SIZE_UNCOMPRESS_PATTERN-1
 uncompress_main_loop:
          ; Copy over the suffix
-         movsb
+         mov al, [si].IGDE_suffix
+         dec di
+         mov es:[di], al
 
          ; Get the next address in the table
-         mov si, [si]
+         mov si, [si].IGDE_prefix
 
          ; Keep going through the table if there is more
          ; and our pattern is not overflowed.
          test si, 0x8000
          loope uncompress_main_loop
 
-; uncompress_overflowed_pattern:
-         ; What was the last character output?
-         ; Record it for later.
-         mov al, es:[di-1]
+         ; AL is the first character of the pattern.  Record it for later.
          pop ds
          mov [IGS_charFin], al
 
-         ; At this point, we have DI uncompressed bytes to output
-         ; as pixels, but they are in reverse order.
-uncompress_output_pixels:
-         or di, di
-         je uncompress_output_done
-         dec di
-         mov al, es:[di]
-         push es
-         push di
-         call IOutputPixel
-         pop di
-         pop es
+         ; Output the pattern from ES:DI to the end of the buffer.
+         mov cx, MAX_SIZE_UNCOMPRESS_PATTERN
+         sub cx, di
+         call IOutputPattern
 
          ; If we are told the image is filled, stop!  We're done somehow
          jc uncompress_end_of_image
 
-         ; Otherwise, keep outputting this pattern
-         jmp uncompress_output_pixels
-
-uncompress_output_done:
          ; We are done outputing the pattern,
          ; now update the dictionary.
          call IDictionaryAddCode

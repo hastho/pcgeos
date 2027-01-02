@@ -17,6 +17,8 @@
 extern void FreeViaProgress(_ImportProgressParams_, VMFileHandle vmFile, VMBlockHandle bitmap);
 #endif
 
+#define MAX_ANIMATION_FRAMES    100
+
 typedef struct {
 #ifdef DO_DBCS
     TCHAR picFilename[300] ;
@@ -41,6 +43,9 @@ typedef struct {
     word frameNum;
 #endif
     MimeStatus *mimeStatus ;
+    /* too big for the stack, which is in conventional memory */
+    VMChain animation[MAX_ANIMATION_FRAMES] ;
+    AnimationFrame frames[MAX_ANIMATION_FRAMES] ;
 } GIFAnimWorkStruct ;
 
 /*-------------------------------------------------------------------------
@@ -749,6 +754,122 @@ void (_near ISetPixel1)(byte *p_raster, word offset, byte pixel)
 }
 
 /*-------------------------------------------------------------------------
+ | Routine:  ICopyRowTo8Bit
+ *-------------------------------------------------------------------------
+ |
+ | Description:
+ |    Copy 8-bit or 4-bit pixels to a row with 8-bit pixels.
+ |
+ | Inputs:
+ |    byte *p_to                  -- first destination pixel
+ |    byte *p_from                -- start of the source row (pixels)
+ |    word fromX                  -- first source pixel
+ |    word width                  -- Number of pixels to copy
+ |    Boolean is4Bit              -- TRUE if the source has 4-bit pixels
+ |
+ *-----------------------------------------------------------------------*/
+static void ICopyRowTo8Bit(
+         byte *p_to,
+         byte *p_from,
+         word fromX,
+         word width,
+         Boolean is4Bit)
+{
+    byte pair ;
+
+    if (!is4Bit)  {
+        memcpy(p_to, p_from+fromX, width) ;
+        return ;
+    }
+    p_from += fromX>>1 ;
+    if ((fromX & 1) && width)  {
+        *p_to++ = *p_from++ & 0xF ;
+        width-- ;
+    }
+    for (; width >= 2; width -= 2)  {
+        pair = *p_from++ ;
+        *p_to++ = pair>>4 ;
+        *p_to++ = pair & 0xF ;
+    }
+    if (width)
+        *p_to = *p_from>>4 ;
+}
+
+/*-------------------------------------------------------------------------
+ | Routine:  ICopyMaskedRowTo8Bit
+ *-------------------------------------------------------------------------
+ |
+ | Description:
+ |    Copy the opaque pixels of a row with 8-bit or 4-bit pixels to a row
+ |    with 8-bit pixels, and mark them as opaque there.
+ |
+ | Inputs:
+ |    byte *p_to, *p_maskTo       -- destination row: pixels and mask
+ |    word toX                    -- first destination pixel
+ |    byte *p_from, *p_maskFrom   -- source row: pixels and mask
+ |    word fromX                  -- first source pixel
+ |    word width                  -- Number of pixels to copy
+ |    Boolean is4Bit              -- TRUE if the source has 4-bit pixels
+ |
+ | Outputs:
+ |    Boolean                     -- TRUE if a pixel is still transparent
+ |
+ *-----------------------------------------------------------------------*/
+static Boolean ICopyMaskedRowTo8Bit(
+         byte *p_to,
+         byte *p_maskTo,
+         word toX,
+         byte *p_from,
+         byte *p_maskFrom,
+         word fromX,
+         word width,
+         Boolean is4Bit)
+{
+    Boolean isEverTransparent = FALSE ;
+    byte bitFrom = 0x80>>(fromX&7) ;
+    byte bitTo = 0x80>>(toX&7) ;
+    byte maskFrom, maskTo ;
+
+    p_to += toX ;
+    p_maskTo += toX>>3 ;
+    p_maskFrom += fromX>>3 ;
+    maskFrom = *p_maskFrom ;
+    maskTo = *p_maskTo ;
+    while (width--)  {
+        if (maskFrom & bitFrom)  {
+            if (!is4Bit)
+                *p_to = p_from[fromX] ;
+            else if (fromX & 1)
+                *p_to = p_from[fromX>>1] & 0xF ;
+            else
+                *p_to = p_from[fromX>>1]>>4 ;
+            maskTo |= bitTo ;
+        } else if (!(maskTo & bitTo))  {
+            isEverTransparent = TRUE ;
+        }
+        p_to++ ;
+        fromX++ ;
+        bitFrom >>= 1 ;
+        if (!bitFrom)  {
+            bitFrom = 0x80 ;
+            p_maskFrom++ ;
+            if (width)
+                maskFrom = *p_maskFrom ;
+        }
+        bitTo >>= 1 ;
+        if (!bitTo)  {
+            bitTo = 0x80 ;
+            *p_maskTo++ = maskTo ;
+            if (width)
+                maskTo = *p_maskTo ;
+        }
+    }
+    if (bitTo != 0x80)
+        *p_maskTo = maskTo ;
+    return isEverTransparent ;
+}
+
+/*-------------------------------------------------------------------------
  | Routine:  ICopyRaster
  *-------------------------------------------------------------------------
  |
@@ -792,6 +913,7 @@ Boolean ICopyRaster(
     word x, left, count ;
     byte mask ;
     Boolean opaque ;
+    Boolean is4Bit ;
     InternalGetPixelCommand _near *getPixel ;
     InternalSetPixelCommand _near *setPixel ;
     Boolean isEverTransparent = FALSE ;
@@ -847,10 +969,11 @@ Boolean ICopyRaster(
         }
 
         /*
-         * Bulk-copy 8-bit pixels when the entire source range is opaque.
+         * Bulk-copy 8-bit and 4-bit pixels when the entire source range is opaque.
          * Check opacity before changing any destination pixels or mask bits.
          */
-        if (((fromFormat & BMT_FORMAT) == BMF_8BIT) &&
+        is4Bit = ((fromFormat & BMT_FORMAT) == BMF_4BIT) ;
+        if ((((fromFormat & BMT_FORMAT) == BMF_8BIT) || is4Bit) &&
                 ((toFormat & BMT_FORMAT) == BMF_8BIT)) {
             opaque = TRUE;
             if (p_maskFrom) {
@@ -873,7 +996,8 @@ Boolean ICopyRaster(
                 }
             }
             if (opaque) {
-                memcpy(p_rasterTo + toX, p_rasterFrom + fromX, width);
+                ICopyRowTo8Bit(p_rasterTo + toX, p_rasterFrom, fromX, width,
+                               is4Bit);
                 if (p_maskTo) {
                     /* Mark copied pixels opaque, preserving other mask bits. */
                     x = toX;
@@ -890,6 +1014,10 @@ Boolean ICopyRaster(
                     }
                 }
                 return FALSE; /* No transparency in the copied range. */
+            }
+            if (p_maskTo && width) {
+                return ICopyMaskedRowTo8Bit(p_rasterTo, p_maskTo, toX,
+                    p_rasterFrom, p_maskFrom, fromX, width, is4Bit);
             }
         }
 
@@ -1247,8 +1375,6 @@ void IAttachPaletteToBitmap(
     VMUnlock(mem) ;
 }
 
-#define MAX_ANIMATION_FRAMES    100
-
 /*-------------------------------------------------------------------------
  | Routine:  ImpGIFProcessAnimationFile
  *-------------------------------------------------------------------------
@@ -1300,8 +1426,8 @@ ImpBmpStatus _pascal ImpGIFProcessAnimationFile(
 {
     VMBlockHandle workBitmap = NullHandle ;
     GIFAnimWorkStruct *p_work ;
-    VMChain animation[MAX_ANIMATION_FRAMES] ;
-    AnimationFrame frames[MAX_ANIMATION_FRAMES] ;
+    VMChain *animation ;
+    AnimationFrame *frames ;
     ImpBmpStatus status = IBS_SYS_ERROR ;
 
     word numFrames = 0 ;
@@ -1327,6 +1453,8 @@ ImpBmpStatus _pascal ImpGIFProcessAnimationFile(
         return status ;
     }
     p_work = MemLock(workHandle) ;
+    animation = p_work->animation ;
+    frames = p_work->frames ;
 
     p_work->vmFile = params->IBP_dest ;
     p_work->watcher = watcher ;
