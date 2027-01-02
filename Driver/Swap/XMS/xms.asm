@@ -162,17 +162,28 @@ XmsFlags	record
 				;  NIH DOS5 protocol.
 XmsFlags	end
 
-XMS_PAGE_SIZE	equ	1024
+;
+; The swap map is a fixed block in conventional memory with one word for each
+; page, so the page size depends on the amount of extended memory. It starts
+; at 1K and doubles until the map has no more than XMS_MAX_PAGES entries (plus
+; those for the HMA). More pages are of no use: the kernel has fewer handles
+; than that, and most blocks fit in a single page. With 1K pages the map took
+; almost 64K on a machine with 64Mb.
+;
+XMS_MIN_PAGE_SIZE	equ	1024
+XMS_MAX_PAGES		equ	4096
+XMS_MAX_PAGE_SHIFT	equ	4	; 16K pages are enough for the 65535K
+					;  the XMM can report
+CheckHack <(65535 shr XMS_MAX_PAGE_SHIFT) le XMS_MAX_PAGES>
 
 XMS_TEST_SIZE	equ	128	; Number of bytes to copy in and out of the
 				;  first K in the final 64K of any extended
 				;  memory block we allocate.
 
-NUM_HMA_PAGES	equ (64 * 1024 - 16) / XMS_PAGE_SIZE
+HMA_USABLE_K	equ	(64 * 1024 - 16) / 1024	; whole Kb in the HMA
 
 HMA_SEGMENT	equ	0xffff
 HMA_BASE	equ	0x10
-HMA_SIZE	equ	(NUM_HMA_PAGES * XMS_PAGE_SIZE)
 
 MAX_UMBS	equ	8	; Largest number of upper memory blocks we
 				;  can allocate and give to the heap.
@@ -224,6 +235,12 @@ xmsAllocSize	word			; Kb to try and allocate for each
 xmsAllocPages	word			; # pages in xmsAllocSize, so we don't
 					;  try and allocate beyond our swap
 					;  map.
+xmsPageSize	word			; Bytes in a page
+xmsPageShift	byte			; log2(Kb in a page)
+		even
+xmsHMAPages	word			; # pages in the HMA, 0 if we don't
+					;  have it
+xmsHMASize	word			; # bytes in those pages
 ;
 ; Entry point for the Extended Memory Manager, if it's around.
 ;
@@ -659,11 +676,10 @@ EC <		pop	es						>
 		call	ds:xmsAddr
 
 	;
-	; Note that we have the HMA and a purpose, adding the number of
-	; pages in the HMA to our total.
+	; Note that we have the HMA and a purpose. Its pages are added to our
+	; total once we know how big a page is.
 	; 
 		ornf	ds:xmsFlags, mask XF_HAVE_HMA or mask XF_HAVE_PURPOSE
-		add	numPages, NUM_HMA_PAGES
 
 tryForEMB:
 	;
@@ -702,46 +718,32 @@ haveEMB:
 		call	ds:[xmsAddr]
 		pop	ax
 	;
-	; If not working in Kb pages, adjust AX to reflect the number of
-	; pages, given it's the number of Kb available.
+	; Double the page size until the map is small enough, turning AX from
+	; the number of Kb available into the number of pages.
 	;
-IF XMS_PAGE_SIZE LT 1024
-		; smaller than a K, must multiply by ratio
-		mov	di, 1024/XMS_PAGE_SIZE
-		mul	di
-ELSEIF XMS_PAGE_SIZE GT 1024
-		; more than a K, must divide by ratio
-		mov	di, XMS_PAGE_SIZE/1024
-		clr	dx
-		div	di
-ENDIF
-
+		clr	cl
+pageSizeLoop:
+		cmp	ax, XMS_MAX_PAGES
+		jbe	havePageSize
+		shr	ax
+		inc	cl
+		jmp	pageSizeLoop
+havePageSize:
+		mov	ds:[xmsPageShift], cl
 		;
 		; All pages are free at this point.
 		;
-		add	numPages, ax
+		mov	numPages, ax
 	;
 	; Figure the number to allocate for each EMB
 	; 
 		add	ax, MAX_EMBS-1
-IF MAX_EMBS ne 8
-   		cbw
-		mov	cx, MAX_EMBS
-		div	cx
-ELSE
+CheckHack <MAX_EMBS eq 8>
 		shr	ax
 		shr	ax
 		shr	ax
-ENDIF
 		mov	ds:[xmsAllocPages], ax
-IF XMS_PAGE_SIZE ne 1024
-   		mov	dx, XMS_PAGE_SIZE
-		mul	dx
-		add	ax, 1023	; round allocation up to be sure
-		adc	dx, 0 		;  all pages will fit
-		mov	cx, 1024
-		div	cx
-ENDIF
+		shl	ax, cl			; pages -> Kb
 		mov	ds:[xmsAllocSize], ax
 
 checkUMB:
@@ -810,6 +812,24 @@ seeIfUseful:
 		ornf	ds:[xmsFlags], mask XF_INITIALIZED
 
 	;
+	; Now the page size is known (1K if there's no extended memory), figure
+	; the size of a page in bytes and the pages that fit in the HMA.
+	;
+		mov	cl, ds:[xmsPageShift]
+		mov	ax, XMS_MIN_PAGE_SIZE
+		shl	ax, cl
+		mov	ds:[xmsPageSize], ax
+		test	ds:[xmsFlags], mask XF_HAVE_HMA
+		jz	haveHMAPages
+		mov	ax, HMA_USABLE_K
+		shr	ax, cl
+		mov	ds:[xmsHMAPages], ax
+		add	numPages, ax
+		mul	ds:[xmsPageSize]	; always < 64K
+		mov	ds:[xmsHMASize], ax
+haveHMAPages:
+
+	;
 	; Allocate a swap map if we actually have some swap space.
 	;
 		mov	ax, numPages
@@ -818,7 +838,7 @@ seeIfUseful:
 
 		push	bp
 		mov	bx, handle 0
-		mov	cx, XMS_PAGE_SIZE
+		mov	cx, ds:[xmsPageSize]
 		mov	si, segment XmsWritePage
 		mov	di, offset XmsWritePage
 		mov	dx, segment XmsReadPage
@@ -1225,23 +1245,13 @@ XmsCompact	proc	near
 		mov	ax, es:[SM_total]
 
 	;
-	; don't count the HMA pages
+	; don't count the HMA pages, and convert to Kb
 	;
-		test	ds:xmsFlags, mask XF_HAVE_HMA
-		jz	havePages
-		sub	ax, NUM_HMA_PAGES
-havePages:
-
-IF XMS_PAGE_SIZE LT 1024
-		; smaller than a K, must multiply by ratio
-		mov	di, 1024/XMS_PAGE_SIZE
-		mul	di
-ELSEIF XMS_PAGE_SIZE GT 1024
-		; more than a K, must divide by ratio
-		mov	di, XMS_PAGE_SIZE/1024
-		clr	dx
-		div	di
-ENDIF
+		sub	ax, ds:[xmsHMAPages]
+		push	cx
+		mov	cl, ds:[xmsPageShift]
+		shl	ax, cl
+		pop	cx
 	;
 	; What is the maximum space this swap device can occupy?
 	;
@@ -1301,23 +1311,13 @@ if 0
 		mov	ax, es:[SM_total]
 		sub	ax, es:[SM_numFree]	;ax = total pages used
 	;
-	; don't count the HMA pages
+	; don't count the HMA pages, and convert to Kb
 	;
-		test	ds:xmsFlags, mask XF_HAVE_HMA
-		jz	havePages
-		sub	ax, NUM_HMA_PAGES
-havePages:
-
-IF XMS_PAGE_SIZE LT 1024
-		; smaller than a K, must multiply by ratio
-		mov	di, 1024/XMS_PAGE_SIZE
-		mul	di
-ELSEIF XMS_PAGE_SIZE GT 1024
-		; more than a K, must divide by ratio
-		mov	di, XMS_PAGE_SIZE/1024
-		clr	dx
-		div	di
-ENDIF
+		sub	ax, ds:[xmsHMAPages]
+		push	cx
+		mov	cl, ds:[xmsPageShift]
+		shl	ax, cl
+		pop	cx
 
 		cmp	ax, bx
 		ERROR_NE ERR_XMS_USED_SPACE_MISMATCH
@@ -1421,7 +1421,7 @@ SYNOPSIS:	Figure the XMS handle to use for a transfer, as well as the
 
 CALLED BY:	XmsTransfer
 PASS:		ax	= page number (always from the start of the extended
-			  area, i.e. if we've got the HMA, NUM_HMA_PAGES
+			  area, i.e. if we've got the HMA, xmsHMAPages
 			  will have been subtracted from what the Swap
 			  library passed us)
 		xmsMoveParams.XMSMP_count.low total bytes left in the transfer
@@ -1569,18 +1569,11 @@ allocNew:
 		jbe	allocIt
 		sub	dx, ax
 allocIt:
-IF XMS_PAGE_SIZE ne 1024
 	;
 	; Convert pages to Kb
 	; 
-		mov	ax, XMS_PAGE_SIZE
-		mul	dx
-		add	ax, 1023
-		adc	dx, 0
-		mov	cx, 1024
-		div	cx
-		mov	dx, ax
-ENDIF
+		mov	cl, ds:[xmsPageShift]
+		shl	dx, cl
 	;
 	; See if there's that much around. We'll settle for less if that's
 	; all we'll get.
@@ -1590,7 +1583,11 @@ ENDIF
 		call	ds:[xmsAddr]	; ax <- largest free block
 		cmp	ax, cx		; more than we need?
 		jae	doAlloc		; yup.
-		mov_trash	cx, ax	; reduce our expectations
+		mov_trash	dx, ax	; reduce our expectations to a whole
+		mov	cl, ds:[xmsPageShift]	;  number of pages
+		shr	dx, cl
+		shl	dx, cl
+		mov	cx, dx
 doAlloc:
 	;
 	; Allocate however much we've decided on.
@@ -1600,29 +1597,15 @@ doAlloc:
 		call	ds:[xmsAddr]
 		tst	ax		; alloc successful?
 		pop	ax, bx
-		jz	fail		; nope -- transfer fails
+		LONG jz	fail		; nope -- transfer fails
 	;
 	; Store away the handle and the number of pages we actually allocated.
 	; 
 		mov	ds:[si].XMSEMB_handle, dx
-if XMS_PAGE_SIZE ne 1024
-	;
-	; Compute pages from Kb...
-	; 
-		push	ax
-		mov_trash	ax, cx
-		mov	cx, 1024
-		mul	cx
-		mov	cx, XMS_PAGE_SIZE
-		div	cx
-		mov	ds:[si].XMSEMB_pages, ax
-		pop	ax
-else
-	;
-	; Pages & Kb are one and the same, so just store the size we alloced
-	; 
-		mov	ds:[si].XMSEMB_pages, cx
-endif
+		mov	dx, cx			; dx <- Kb
+		mov	cl, ds:[xmsPageShift]
+		shr	dx, cl
+		mov	ds:[si].XMSEMB_pages, dx
 	;
 	; Go see if that was enough.
 	; 
@@ -1675,7 +1658,7 @@ XmsTransfer	proc	near	uses dx, ds, si
 	;
 		test	ds:[xmsFlags], mask XF_HAVE_HMA
 		jz	doEMB
-		sub	ax, NUM_HMA_PAGES
+		sub	ax, ds:[xmsHMAPages]
 		jae	doEMB
 
 		push	ds, es, di, bx		; Save additional registers
@@ -1683,7 +1666,7 @@ XmsTransfer	proc	near	uses dx, ds, si
 	; Accessing the HMA, but might overlap into the EMB. Do as much
 	; as we can in real mode, then fall through, if necessary.
 	;
-		add	ax, NUM_HMA_PAGES	; Bring it back up...
+		add	ax, ds:[xmsHMAPages]	; Bring it back up...
 		mul	es:[SM_page]		; Figure offset in HMA
 		mov	si, ax			;  adjusting for starting
 		add	si, HMA_BASE		;  offset of the HMA itself
@@ -1705,7 +1688,7 @@ XmsTransfer	proc	near	uses dx, ds, si
 		add	ax, cx			; dx:ax = ending offset
 		adc	dx, 0
 		jnz	overflow		; => carried into high word
-		cmp	ax, HMA_SIZE		; bigger than HMA?
+		cmp	ax, cs:[xmsHMASize]	; bigger than HMA?
 		jae	overflow		; ja...
 doHMA:
 		shr	cx			; move words please
@@ -1764,7 +1747,7 @@ fail:
 overflow:
 	;
 	; Handle boundary crossing:
-	;	- subtract HMA_SIZE from the ending offset to get the number of
+	;	- subtract xmsHMASize from the ending offset to get the number of
 	;	  bytes in the EMB affected by the move, storing this as the
 	;	  count for the move (for when we fall into doEMB).
 	;	- Reduce the number of bytes affected in the HMA by the same
@@ -1776,7 +1759,7 @@ overflow:
 	; Note: conventional XMSAddr offset was shifted into BX for our
 	; use up above.
 	;
-		sub	ax, HMA_SIZE
+		sub	ax, cs:[xmsHMASize]
 		mov	cs:xmsMoveParams.XMSMP_count.low, ax
 		sub	cx, ax		; adjust amt to move by amt not moved
 		mov	dx, cx		; signal overflow/record amt moved
