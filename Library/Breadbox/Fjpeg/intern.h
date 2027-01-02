@@ -440,7 +440,13 @@ CHECK_386(dct, OFFSET_386(jpeg_component_info, dct_table) == 42);
 CHECK_386(lim, OFFSET_386(struct jpeg_decompress_struct,
 			  sample_range_limit) == 368);
 CHECK_386(tbl, OFFSET_386(d_derived_tbl, look) == 178);
-CHECK_386(ycc, OFFSET_386(ycc_table, limit) == 3072);
+CHECK_386(ycc, OFFSET_386(ycc_table, cr_r) == 0 &&
+	       OFFSET_386(ycc_table, cr_g_low) == 512 &&
+	       OFFSET_386(ycc_table, cr_g_high) == 1024 &&
+	       OFFSET_386(ycc_table, cb_b) == 1536 &&
+	       OFFSET_386(ycc_table, cb_g_low) == 2048 &&
+	       OFFSET_386(ycc_table, cb_g_high) == 2560 &&
+	       OFFSET_386(ycc_table, limit) == 3072);
 CHECK_386(st1, OFFSET_386(bitread_working_state, bytes_in_buffer) == 4);
 CHECK_386(st2, OFFSET_386(bitread_working_state, unread_marker) == 6);
 CHECK_386(st3, OFFSET_386(bitread_working_state, get_buffer) == 8);

@@ -40,6 +40,16 @@ EXTERN(void) jpeg_fs_dither_row JPP((JSAMPROW in, JSAMPROW out,
 #define PARA_SEG(mem)	((word) ((dword) (mem) >> 16) + \
 			 (((word) (dword) (mem) + 15) >> 4))
 
+/* jdcolor.c: the order of the fields that the assembler code expects */
+#define YCC_TABLE_OK_386 \
+	(OFFSET_386(ycc_table, cr_r) == 0) && \
+	(OFFSET_386(ycc_table, cr_g_low) == 512) && \
+	(OFFSET_386(ycc_table, cr_g_high) == 1024) && \
+	(OFFSET_386(ycc_table, cb_b) == 1536) && \
+	(OFFSET_386(ycc_table, cb_g_low) == 2048) && \
+	(OFFSET_386(ycc_table, cb_g_high) == 2560) && \
+	(OFFSET_386(ycc_table, limit) == 3072)
+
 /* jdcolor.c: make the table for jpeg_ycc_rgb_row, return its segment */
 EXTERN(word) jpeg_make_ycc_table JPP((j_decompress_ptr cinfo));
 

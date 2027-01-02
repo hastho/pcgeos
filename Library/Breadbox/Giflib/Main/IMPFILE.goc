@@ -496,6 +496,7 @@ GifImportBitmapFHandle(FileHandle srcfile, VMFileHandle destfile,
 	byte pixsize;
 	RGBValue *palette;
 	word pixSize, colMapSize;
+	dword lineSize;
 
 // PROGRESS START NOTIFICATION here
 //	if(params->IBP_status != NULL)
@@ -640,6 +641,21 @@ GifImportBitmapFHandle(FileHandle srcfile, VMFileHandle destfile,
 	if(transparent != 0xFFFF)
 		bmformat |= BMT_MASK;
 
+	/* The line buffer holds the mask, the packed line and a line with one
+	   byte for each pixel.  It must fit in one block. */
+	lineSize = (transparent != 0xFFFF) ? ((dword) pd.GPD_width + 7) / 8 : 0;
+	out_stream.GIOS_lineOff = (word) lineSize;
+	if(pixsize != 8)
+		lineSize += ((dword) pd.GPD_width * pixsize + 7) / 8;
+	out_stream.GIOS_pixelOff = (word) lineSize;
+	lineSize += pd.GPD_width;
+	if(lineSize > GIF_MAX_LINE_BUF_SIZE)
+	{
+		MemFree(palmem);
+		stat = GE_OUT_OF_MEMORY;
+		goto end;
+	};
+
 	out_stream.GIOS_block =
 		GrCreateBitmap(bmformat|BMT_PALETTE|BMT_COMPLEX,
 			pd.GPD_width, pd.GPD_height,
@@ -686,13 +702,7 @@ GifImportBitmapFHandle(FileHandle srcfile, VMFileHandle destfile,
 	out_stream.GIOS_file = destfile;
 	out_stream.GIOS_format = bmformat & ~BMT_MASK;
 	out_stream.GIOS_transparent = transparent;
-	out_stream.GIOS_lineOff = (transparent != 0xFFFF) ?
-						((pd.GPD_width+7)/8) : 0;
-	out_stream.GIOS_pixelOff = out_stream.GIOS_lineOff;
-	if(pixsize != 8)
-		out_stream.GIOS_pixelOff += (pixsize*pd.GPD_width+7)/8;
-	out_stream.GIOS_mem = MemAlloc(out_stream.GIOS_pixelOff + pd.GPD_width,
-		HF_SWAPABLE, 0);
+	out_stream.GIOS_mem = MemAlloc((word) lineSize, HF_SWAPABLE, 0);
 
 	if(out_stream.GIOS_mem == NULL)
 		stat = GE_OUT_OF_MEMORY;

@@ -126,7 +126,7 @@ typedef struct {
   JSAMPLE limit[768];		/* for -256...511 */
 } ycc_table;
 
-CHECK_386(ycc, OFFSET_386(ycc_table, limit) == 3072);
+CHECK_386(ycc, YCC_TABLE_OK_386);
 
 GLOBAL(word)
 jpeg_make_ycc_table (j_decompress_ptr cinfo)
