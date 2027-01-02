@@ -23,10 +23,17 @@ DESCRIPTION:
 
 EMS_BANK_SIZE		equ	16384		;16 Kbytes
 
-EMS_PAGE_SIZE		equ	1024		;1024 bytes in a page
+EMS_PAGE_SIZE		equ	1024		;1024 bytes in the pages that
+						; EmsDeviceInit counts
 						; NOTE: THERE ARE VARIOUS
 						; PIECES OF CODE THAT
 						; RELY ON THIS...
+
+EMS_MAX_MAP_PAGES	equ	4096		;most pages in the swap map,
+						; which is a fixed block with
+						; a word for each page. With
+						; more memory the pages of the
+						; map get larger, see EmsInit
 
 EMS_MAX_BANKS		equ	4
 

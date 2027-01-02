@@ -60,7 +60,8 @@ Glossary (some terms differ from regular pc-geos usage):
 		swapping.
 	Page:
 		The smallest amount of space allocatable in the swap area.
-		Currently set at 1024 bytes.
+		1024 bytes, or 2K or 4K if there are too many of them for a
+		small swap map (see EmsInit).
 	Page address:
 		The offset of the page from the start of expanded memory
 		(starting at 0).
@@ -76,9 +77,9 @@ Some implementation details:
 	of 65536 units. Since a v4.0 manager can handle 32 Meg of memory,
 	a minimum unit size of 512 bytes is imposed.
 
-Unit address:
+Unit address (page address shifted left by emsPageShift):
 	bits 15:4	- bank in which a page is located
-	bits 3:0	- offset (number of pages) to page within a bank
+	bits 3:0	- offset (number of Kb) to page within a bank
 
 To do:
 	* if version 4.0 (and using a manager), use MoveRegion call (function
@@ -134,6 +135,8 @@ endif
 
 emsSwapMap		sptr.SwapMap	;pointer to swap map for the device
 
+emsPageShift		byte	0	;log2(Kb in a page of the swap map)
+			even
 
 udata	ends
 
@@ -303,9 +306,29 @@ EmsInit		proc	far	uses di, si, cx, dx, bp
 	
 	push	bx, cx
 	;
+	; The swap map is a fixed block in conventional memory with one word
+	; for each page, so double the page size until the map is small enough.
+	; More pages are of no use: the kernel has fewer handles than that.
+	; AX is a multiple of 16K, as is the start of our swap space, and pages
+	; are never larger than 4K, so they always fit in a bank.
+	;
+CheckHack <EMS_PAGE_SIZE eq 1024>
+CheckHack <EMS_MAX_PAGES le EMS_MAX_MAP_PAGES * 4>
+	clr	cl
+	mov	dx, EMS_PAGE_SIZE
+pageSizeLoop:
+	cmp	ax, EMS_MAX_MAP_PAGES
+	jbe	havePageSize
+	shr	ax
+	shl	dx
+	inc	cl
+	jmp	pageSizeLoop
+havePageSize:
+	mov	ds:[emsPageShift], cl
+	;
 	; Create a swap map for our use.
 	;
-	mov	cx, EMS_PAGE_SIZE
+	mov	cx, dx
 	mov	bx, handle 0
 	mov	si, segment EmsWritePage
 	mov	di, offset EmsWritePage
@@ -547,17 +570,10 @@ EmsCompact	proc	near
 	;
 		mov	es, ds:[emsSwapMap]
 		mov	ax, es:[SM_total]
-
-IF EMS_PAGE_SIZE LT 1024
-		; smaller than a K, must multiply by ratio
-		mov	di, 1024/XMS_PAGE_SIZE
-		mul	di
-ELSEIF EMS_PAGE_SIZE GT 1024
-		; more than a K, must divide by ratio
-		mov	di, XMS_PAGE_SIZE/1024
-		clr	dx
-		div	di
-ENDIF
+		push	cx
+		mov	cl, ds:[emsPageShift]
+		shl	ax, cl			;ax = total Kbytes
+		pop	cx
 	;
 	; What is the maximum space this swap device can occupy?
 	;

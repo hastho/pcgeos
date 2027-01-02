@@ -1623,6 +1623,9 @@ RETURN:		ax	= offset into EMS bank
 DESTROYED:	nothing
 
 PSEUDO CODE/STRATEGY:
+	The pages of the swap map may be larger than 1K, so first convert to
+	1K pages.
+
 	This needs a little explaining. Since there are 16 pages in a bank,
 	we convert from the passed page to a swap bank by shifting the page
 	right four bits. We need to add the base bank to this value, of
@@ -1648,6 +1651,8 @@ REVISION HISTORY:
 EmsCvtPageToEms	proc	near
 		.enter
 				CheckHack <EMS_PAGE_SIZE eq 1024>
+		mov	cl, ds:[emsPageShift]	; swap page -> Kb
+		shl	ax, cl
 		mov	ch, al
 		mov	cl, 4			; figure logical page
 		shr	ax, cl			;  based on swap page
