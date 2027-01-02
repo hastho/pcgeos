@@ -54,9 +54,14 @@ DIR (ENVAR(layoutCoreRoot)) {
 
 		Appl/Launcher/launcher{ec}.geo GFS LOCALPC
 
-		DIR (shared) {
-			# shared token db seed intentionally remains read-only
-			Tools/build/product/bbxensem/Images/{dbcs}/TOKEN_DA.000 GFS LOCALPC
+		# GFS builds: the token database seed is the read-only shared
+		# database (sharedTokenDatabase in the [paths] of their ini).
+		# Classic builds ship it as the local PRIVDATA\TOKEN_DA.000,
+		# see the initial writable user world below.
+		IF (fg) {
+			DIR (shared) {
+				Tools/build/product/bbxensem/Images/{dbcs}/TOKEN_DA.000 GFS LOCALPC
+			}
 		}
 		DIR (sounds) {
 			# do we need these sounds?  out for now - jfh
@@ -1761,6 +1766,13 @@ DIR (ENVAR(layoutInstallRoot)) {
 		# runtime-generated mutable files must be in writable GEOS
 		Tools/build/product/bbxensem/Images/lastword.000 LOCALPC
 		Tools/build/product/bbxensem/Images/TTF_CACH.000 LOCALPC
+
+		# classic builds: the flat GEOS.INI has no sharedTokenDatabase
+		# key, so the UI uses only PRIVDATA\TOKEN_DA.000.  Without the
+		# seed there, every application gets the generic icon.
+		IF (fg == "") {
+			Tools/build/product/bbxensem/Images/{dbcs}/TOKEN_DA.000 LOCALPC
+		}
 
 		# the browser cache folders
 		DIR (cache) {
