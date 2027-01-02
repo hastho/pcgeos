@@ -1,6 +1,56 @@
 #ifndef WEBP_HOST_TEST
 @include <stdapp.goh>
 #include "IMPBMP/impwebp.h"
+#include <library.h>
+#include <resource.h>
+#include <Ansi/string.h>
+#include "implib.h"
+
+/* WebPLib is only loaded while a WebP picture is decoded. */
+#define WEBP_ENTRY_BEGIN	0
+#define WEBP_ENTRY_NEXT		1
+#define WEBP_ENTRY_DESTROY	2
+
+typedef WebPResult _pascal pcfm_WebPImportBegin(FileHandle sourceFile,
+    VMFileHandle outputFile, WebPImportHandle *importer,
+    VMBlockHandle *bitmap, WebPImageInfo *info, void *pf);
+typedef WebPResult _pascal pcfm_WebPImportNext(WebPImportHandle importer,
+    word *firstLine, word *lineCount, void *pf);
+typedef void _pascal pcfm_WebPImportDestroy(WebPImportHandle importer,
+    void *pf);
+
+#define CALL_BEGIN(source, vmf, decoder, bitmap, info) \
+    ((pcfm_WebPImportBegin *)ProcCallFixedOrMovable_pascal) \
+        (source, vmf, decoder, bitmap, info, \
+         ProcGetLibraryEntry(library, WEBP_ENTRY_BEGIN))
+#define CALL_NEXT(decoder, firstLine, lineCount) \
+    ((pcfm_WebPImportNext *)ProcCallFixedOrMovable_pascal) \
+        (decoder, firstLine, lineCount, \
+         ProcGetLibraryEntry(library, WEBP_ENTRY_NEXT))
+#define CALL_DESTROY(decoder) \
+    ((pcfm_WebPImportDestroy *)ProcCallFixedOrMovable_pascal) \
+        (decoder, ProcGetLibraryEntry(library, WEBP_ENTRY_DESTROY))
+
+/* Is it a WebP file?  The library is not needed to find that out. */
+static Boolean IsWebP(FileHandle file)
+{
+    char header[12];
+
+    if (FileRead(file, header, sizeof(header), FALSE) != sizeof(header) ||
+        memcmp(header, "RIFF", 4) != 0 ||
+        memcmp(header + 8, "WEBP", 4) != 0) {
+        return FALSE;
+    }
+    FilePos(file, 0, FILE_POS_START);
+    return TRUE;
+}
+
+#else	/* The host test has the library linked in. */
+
+#define CALL_BEGIN	WebPImportBegin
+#define CALL_NEXT	WebPImportNext
+#define CALL_DESTROY	WebPImportDestroy
+
 #endif
 
 static ImpBmpStatus _pascal
@@ -46,6 +96,9 @@ ImpWebP(TCHAR *file, VMFileHandle vmf, ImageAdditionalData *iad,
     word firstLine;
     word lineCount;
     Boolean reserved;
+#ifndef WEBP_HOST_TEST
+    GeodeHandle library;
+#endif
 
     source = NullHandle;
     decoder = NullHandle;
@@ -62,7 +115,19 @@ ImpWebP(TCHAR *file, VMFileHandle vmf, ImageAdditionalData *iad,
     if (source == NullHandle) {
         return IBS_WRONG_FILE;
     }
-    result = WebPImportBegin(source, vmf, &decoder, &localBitmap, &info);
+#ifndef WEBP_HOST_TEST
+    if (!IsWebP(source)) {
+        FileClose(source, TRUE);
+        return IBS_UNKNOWN_FORMAT;
+    }
+    library = ImpUseLibrary(WEBPLIB_NAME, WEBPLIB_PROTO_MAJOR,
+                            WEBPLIB_PROTO_MINOR);
+    if (library == NullHandle) {
+        FileClose(source, TRUE);
+        return IBS_NO_MEMORY;
+    }
+#endif
+    result = CALL_BEGIN(source, vmf, &decoder, &localBitmap, &info);
     if (result != WEBP_RESULT_OK) {
         status = WebPMapResult(result);
         goto cleanup;
@@ -84,7 +149,7 @@ ImpWebP(TCHAR *file, VMFileHandle vmf, ImageAdditionalData *iad,
             status = IBS_IMPORT_STOPPED;
             break;
         }
-        result = WebPImportNext(decoder, &firstLine, &lineCount);
+        result = CALL_NEXT(decoder, &firstLine, &lineCount);
         if (mimeStatus->MS_mimeFlags & MIME_STATUS_ABORT) {
             status = IBS_IMPORT_STOPPED;
             break;
@@ -101,7 +166,10 @@ ImpWebP(TCHAR *file, VMFileHandle vmf, ImageAdditionalData *iad,
     }
 
 cleanup:
-    WebPImportDestroy(decoder);
+    CALL_DESTROY(decoder);
+#ifndef WEBP_HOST_TEST
+    GeodeFreeLibrary(library);
+#endif
     if (source != NullHandle) {
         FileClose(source, TRUE);
     }

@@ -10,6 +10,9 @@
 #include "IMPBMP/imppng.h"
 #include "IMPBMP/impwebp.h"
 #include <svgLib.h>
+#include <library.h>
+#include <resource.h>
+#include "implib.h"
 
 @include <impex.goh>
 #include <Ansi/string.h>
@@ -59,6 +62,24 @@ void InitGlobals(void)
       InitFileReadBoolean("impgraph", "allowAnimations", &allowAnimations) ;
     #endif
   }
+}
+
+
+/*****************************************************************************
+ *  Load a library for a rare format                                         *
+ *****************************************************************************/
+
+GeodeHandle _pascal ImpUseLibrary(const char *name, word protoMajor,
+                                  word protoMinor)
+{
+    GeodeHandle library;
+    GeodeLoadError err;
+
+    FilePushDir();
+    FileSetStandardPath(SP_SYSTEM);
+    library = GeodeUseLibrary(name, protoMajor, protoMinor, &err);
+    FilePopDir();
+    return library;
 }
 
 
@@ -342,6 +363,13 @@ ImpBmpStatus ImpPNG(TCHAR *file, VMFileHandle vmf, ImageAdditionalData *iad,
  *  SVG import - main routine                                                *
  *****************************************************************************/
 
+/* SvgLib is only loaded while an SVG picture is converted. */
+#define SVG_ENTRY_IMPORT	0
+
+typedef TransError _pascal pcfm_SvgImport(FileHandle srcFile,
+    VMFileHandle destFile, VMChain *gstring, RectDWord *bounds,
+    SvgProgressCallback *progress, const volatile Boolean *cancel, void *pf);
+
 #if PROGRESS_DISPLAY
 ImpBmpStatus _pascal ImpSVG(TCHAR *file, VMFileHandle vmf, ImageAdditionalData *iad,
           MimeRes resolution, AllocWatcherHandle watcher, dword *usedMem,
@@ -362,6 +390,7 @@ ImpBmpStatus _pascal ImpSVG(TCHAR *file, VMFileHandle vmf, ImageAdditionalData *
     sdword width;
     sdword height;
     TransError error;
+    GeodeHandle library;
 
     (void)resolution;
     (void)watcher;
@@ -386,9 +415,18 @@ ImpBmpStatus _pascal ImpSVG(TCHAR *file, VMFileHandle vmf, ImageAdditionalData *
 
     /* ATTENTION: Boolean is sword; MS_mimeFlags is word with only ABORT.
      * If other flags are added, supply a separate live Boolean. */
-    error = SvgImport(srcFile, vmf, &gstringChain, &bounds,
-                      (SvgProgressCallback *)0,
-                      (const volatile Boolean *)&mimeStatus->MS_mimeFlags);
+    library = ImpUseLibrary(SVGLIB_NAME, SVGLIB_PROTO_MAJOR,
+                            SVGLIB_PROTO_MINOR);
+    if (library == NullHandle)
+    {
+        FileClose(srcFile, TRUE);
+        return IBS_NO_MEMORY;
+    }
+    error = ((pcfm_SvgImport *)ProcCallFixedOrMovable_pascal)
+        (srcFile, vmf, &gstringChain, &bounds, (SvgProgressCallback *)0,
+         (const volatile Boolean *)&mimeStatus->MS_mimeFlags,
+         ProcGetLibraryEntry(library, SVG_ENTRY_IMPORT));
+    GeodeFreeLibrary(library);
     if (error != TE_NO_ERROR)
     {
         FileClose(srcFile, TRUE);

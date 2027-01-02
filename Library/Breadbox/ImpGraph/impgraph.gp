@@ -16,8 +16,7 @@ else
 library ijgjpeg
 endif
 library pnglib
-library webplib
-library svglib
+# webplib and svglib are loaded when they are needed, see implib.h
 
 export MIMEDRVGRAPHIC
 export MIMEDRVINFO

@@ -178,7 +178,8 @@ impwebp.eobj: geos.h heap.h geode.h resource.h ec.h object.h lmem.h \
                 driver.h thread.h print.h Internal/spoolInt.h serialDr.h \
                 parallDr.h hugearr.h fileEnum.h IMPBMP/impwebp.h \
                 IMPBMP/ibcommon.h product.h htmldrv.h math.h htmlfstr.h \
-                awatcher.h htmlprog.h webplib.h
+                awatcher.h htmlprog.h webplib.h library.h Ansi/string.h \
+                implib.h
 awatcher.obj \
 awatcher.eobj: stdapp.goh object.goh ui.goh Objects/metaC.goh \
                 Objects/inputC.goh Objects/clipbrd.goh \
@@ -239,6 +240,6 @@ impgraph.eobj: geos.h heap.h geode.h resource.h ec.h object.h lmem.h \
                 IMPBMP/impgif.h IMPBMP/ibcommon.h IMPBMP/impjpeg.h \
                 IMPBMP/imppng.h pnglib.h Ansi/stdio.h Ansi/stdlib.h \
                 Ansi/string.h zlib.h zconf.h IMPBMP/impwebp.h webplib.h \
-                svgLib.h xlatLib.h ieCommon.h
+                svgLib.h xlatLib.h library.h implib.h ieCommon.h
 
-impgraphEC.geo impgraph.geo : geos.ldf ansic.ldf fjpeg.ldf ijgjpeg.ldf ijgjpeg.ldf pnglib.ldf webplib.ldf svglib.ldf 
+impgraphEC.geo impgraph.geo : geos.ldf ansic.ldf fjpeg.ldf ijgjpeg.ldf ijgjpeg.ldf pnglib.ldf 
