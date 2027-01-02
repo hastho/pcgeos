@@ -496,7 +496,7 @@ GifImportBitmapFHandle(FileHandle srcfile, VMFileHandle destfile,
 	byte pixsize;
 	RGBValue *palette;
 	word pixSize, colMapSize;
-	dword lineSize;
+	dword lineSize, bitmapLineSize;
 
 // PROGRESS START NOTIFICATION here
 //	if(params->IBP_status != NULL)
@@ -648,8 +648,12 @@ GifImportBitmapFHandle(FileHandle srcfile, VMFileHandle destfile,
 	if(pixsize != 8)
 		lineSize += ((dword) pd.GPD_width * pixsize + 7) / 8;
 	out_stream.GIOS_pixelOff = (word) lineSize;
+	bitmapLineSize = lineSize;	/* mask and packed line */
 	lineSize += pd.GPD_width;
-	if(lineSize > GIF_MAX_LINE_BUF_SIZE)
+	if(pixsize == 8)
+		bitmapLineSize = lineSize;
+	if((lineSize > GIF_MAX_LINE_BUF_SIZE) ||
+		(bitmapLineSize > GIF_MAX_BITMAP_LINE_SIZE))
 	{
 		MemFree(palmem);
 		stat = GE_OUT_OF_MEMORY;
